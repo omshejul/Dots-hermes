@@ -1,0 +1,35 @@
+package app.dotshermes
+
+import android.app.Application
+import android.content.Intent
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.ColorDrawable
+import androidx.compose.ui.graphics.toArgb
+import app.dotshermes.ui.AppearanceStore
+import app.dotshermes.ui.theme.DotPalettes
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [32, 35], application = Application::class)
+class LauncherIconTest {
+    @Test fun oneMatchingIconAfterEachChange() {
+        val app = RuntimeEnvironment.getApplication()
+        val pm = app.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
+        val prefs = AppearanceStore(app)
+        assertEquals(DotPalettes.Sky, prefs.state.value.palette)
+        for (palette in listOf(DotPalettes.Sky) + DotPalettes.all + DotPalettes.Sky) {
+            prefs.setPalette(palette)
+            repeat(2) { LauncherIcon.sync(app, AppearanceStore(app).state.value.palette.id) }
+            val entry = pm.queryIntentActivities(intent, 0).single().activityInfo
+            assertEquals("app.dotshermes.Launcher_${palette.id}", entry.name)
+            val icon = app.getDrawable(entry.icon) as AdaptiveIconDrawable
+            assertEquals(palette.base.toArgb(), (icon.background as ColorDrawable).color)
+        }
+    }
+}

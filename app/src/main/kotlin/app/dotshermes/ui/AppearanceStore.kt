@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.update
 /** Personnalisation du dot : nom affiché, couleur, accessoire. */
 data class DotAppearance(
     val name: String = DEFAULT_AGENT_NAME,
-    val palette: DotPalette = DotPalettes.Bubblegum,
+    val palette: DotPalette = DotPalettes.Sky,
     val accessory: DotAccessory = DotAccessory.None,
     val species: DotSpecies = DotSpecies.Menaka,
     val theme: ThemeMode = ThemeMode.System,
@@ -34,7 +34,7 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
     private val _state = MutableStateFlow(
         DotAppearance(
             name = prefs.getString(KEY_NAME, null) ?: DEFAULT_AGENT_NAME,
-            palette = DotPalettes.all.firstOrNull { it.id == prefs.getString(KEY_PALETTE, null) } ?: DotPalettes.Bubblegum,
+            palette = DotPalettes.all.firstOrNull { it.id == prefs.getString(KEY_PALETTE, null) } ?: DotPalettes.Sky,
             zenMode = prefs.getBoolean(KEY_ZEN, true),
             theme = ThemeMode.entries.firstOrNull { it.name == prefs.getString(KEY_THEME, null) } ?: ThemeMode.System,
         ),

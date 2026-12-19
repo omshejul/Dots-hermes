@@ -2,7 +2,7 @@
 <!-- Textes de l'interface en anglais (langue par défaut). Traduction française : values-fr/strings.xml. -->
 <resources>
     <string name="app_name" translatable="false">Menaka</string>
-    <color name="ic_launcher_background">#FFFFE5EE</color>
+    <color name="ic_launcher_background">#FF2F8CFF</color>
 
     <!-- Profil de l'agent -->
     <string name="profile_tagline_gateway">Your personal assistant</string>
@@ -450,4 +450,9 @@
     <string name="web_revoke">Revoke</string>
     <string name="web_revoke_title">Revoke this browser?</string>
     <string name="web_revoke_text">“%1$s” will be disconnected from %2$s right away. It will need a new QR code to come back.</string>
+    <color name="ic_launcher_bubblegum">#FFC42B70</color>
+    <color name="ic_launcher_tangerine">#FFFF8A3D</color>
+    <color name="ic_launcher_grape">#FF8E6BFF</color>
+    <color name="ic_launcher_lime">#FF9AD83A</color>
+    <color name="ic_launcher_sun">#FFFFC531</color>
 </resources>

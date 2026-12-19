@@ -38,6 +38,13 @@ class HermesApplication : Application() {
     }
 
     private fun onVisibility(foreground: Boolean) {
+        if (!foreground) {
+            try {
+                LauncherIcon.sync(this, AppContainer.agents.activeAppearance.value.palette.id)
+            } catch (e: RuntimeException) {
+                android.util.Log.w("Menaka", "Launcher update deferred", e)
+            }
+        }
         AppContainer.inForeground = foreground
         AppContainer.chatRepository.setForeground(foreground)
         if (foreground) {

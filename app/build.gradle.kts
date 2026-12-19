@@ -1,3 +1,6 @@
+import javax.imageio.ImageIO
+import kotlin.math.roundToInt
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -119,4 +122,38 @@ dependencies {
 }
 tasks.withType<Test>().configureEach {
     systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+}
+
+// Render the approved Bold launcher treatment from the original portrait.
+// CSS filter order: saturate(1.85) contrast(1.39) brightness(.93).
+abstract class RenderLauncher : DefaultTask() {
+    @get:InputFile abstract val portrait: RegularFileProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction fun render() {
+        val image = ImageIO.read(portrait.get().asFile)
+        for (y in 0 until image.height) for (x in 0 until image.width) {
+            val pixel = image.getRGB(x, y)
+            val red = pixel shr 16 and 255
+            val green = pixel shr 8 and 255
+            val blue = pixel and 255
+            val luma = .213 * red + .715 * green + .072 * blue
+            fun channel(value: Int): Int {
+                val saturated = luma + (value - luma) * 1.85
+                return (((saturated - 127.5) * 1.39 + 127.5) * .93).roundToInt().coerceIn(0, 255)
+            }
+            image.setRGB(x, y, (pixel and -0x1000000) or (channel(red) shl 16) or
+                (channel(green) shl 8) or channel(blue))
+        }
+        val file = output.file("drawable-nodpi/menaka_bold.png").get().asFile
+        file.parentFile.mkdirs()
+        ImageIO.write(image, "png", file)
+    }
+}
+val renderLauncher = tasks.register<RenderLauncher>("renderLauncher") {
+    portrait.set(layout.projectDirectory.file("src/main/res/drawable-nodpi/menaka.png"))
+    output.set(layout.buildDirectory.dir("generated/launcher/res"))
+}
+androidComponents.onVariants { variant ->
+    variant.sources.res?.addGeneratedSourceDirectory(renderLauncher, RenderLauncher::output)
 }
