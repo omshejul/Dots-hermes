@@ -676,6 +676,7 @@ class DotsAdapter(BasePlatformAdapter):
             return False
         app = web.Application()
         app.router.add_get(WS_PATH, self._handle_ws)
+        app.router.add_post("/dots/activate", self._activate)
         app.router.add_post(SEND_PATH, self._handle_local_send)
         app.router.add_get("/dots/health", lambda _req: web.json_response({"ok": True, "agent_id": self._agent_id}))
         self._runner = web.AppRunner(app, access_log=None)
@@ -713,6 +714,32 @@ class DotsAdapter(BasePlatformAdapter):
         logger.info("[%s] Disconnected", self.name)
 
     # -- HTTP / WebSocket ------------------------------------------------------------------------
+
+    async def _activate(self, request: "web.Request") -> "web.Response":
+        auth = request.headers.get("Authorization", "")
+        if not re.fullmatch(r"Bearer [0-9a-f]{64}", auth) or request.content_length != 36:
+            raise web.HTTPGone()
+        device = await request.read()
+        if not re.fullmatch(rb"[0-9a-f-]{36}", device):
+            raise web.HTTPGone()
+        path = get_hermes_home() / "platforms" / "dots" / "phone-invite.json"
+        # No await during the claim. A single gateway owns this file.
+        if not path.is_file():
+            raise web.HTTPGone()
+        invite = json.loads(path.read_text())
+        digest = hashlib.sha256(auth[7:].encode()).hexdigest()
+        client = hashlib.sha256(device).hexdigest()
+        if time.time() >= invite["expires"] or not hmac.compare_digest(invite["digest"], digest):
+            raise web.HTTPGone()
+        if "client" in invite:
+            if not hmac.compare_digest(invite["client"], client):
+                raise web.HTTPGone()
+        else:
+            invite.update(client=client, expires=min(invite["expires"], time.time() + 600))
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(invite))
+            tmp.replace(path)
+        return web.Response(text=self._token, headers={"Cache-Control": "no-store"})
 
     def _authorized(self, request: "web.Request") -> bool:
         """The master token in ``Authorization`` (the phone, the loopback cron sender)."""
