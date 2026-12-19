@@ -13,14 +13,13 @@ from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
 log = logging.getLogger(__name__)
-GUIDE = """For actionable personal commitments and reminders use the menaka_tasks tool. If unavailable,
-run python3 ~/.hermes/plugins/dots/reminders.py with the JSON object on stdin via a quoted heredoc.
-List first to avoid duplicates and resolve 'done', 'called', 'after lunch', 'tomorrow' from the last reminder.
-Use action list, add (title, at as local ISO date or datetime in Asia/Kolkata, priority 0-2,
-explicit true ONLY for a specifically requested timed alert), done, later (id and at), or cancel (id).
-Capture concrete commitments automatically, never hypotheticals or unrelated project work. Respect opt-outs.
-For unclear references ask briefly. Only confirm success after checking the result. Keep titles short and private.
-A date alone starts morning checks. Never create a duplicate cron job. Never run a task merely because it's due."""
+GUIDE = """Use menaka_personal tools directly for everyday requests. Use add_task for Google Tasks,
+add_event for scheduled Google Calendar events, and phone_reminder for explicitly requested alerts.
+If both a task and a timed reminder were requested, verify each separately. Check open_tasks for duplicates.
+Never substitute the phone list for Google Tasks. Never use shell commands to write the reminder database.
+For a correction use the existing item, not a duplicate. Do not act on mere mentions or old requests.
+When a tool fails say briefly what remains unsaved. Never infer the user declined an approval from a tool failure.
+For project-specific work follow the T3 routing instructions."""
 SCHEMA = {
     "name": "menaka_tasks",
     "description": "Manage Shruti's main chat reminders in India time.",
