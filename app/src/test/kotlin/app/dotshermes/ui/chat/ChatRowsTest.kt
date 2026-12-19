@@ -93,6 +93,10 @@ class ChatRowsTest {
 
     @Test
     fun `zen recognizes saved commands without hiding user messages or answers`() {
+        val notice = "⚡ Interrupting current task. I'll respond to your message shortly."
+        assertTrue(msg(notice + "\n\nTip", Sender.Agent, 9, 0).isCommandProgress())
+        assertFalse(msg(notice, Sender.User, 9, 0).isCommandProgress())
+        assertFalse(msg("Upload interrupted. Please retry.", Sender.Agent, 9, 0).isCommandProgress())
         val command = "⚙️ exec_command: ls"
         assertTrue(msg(command, Sender.Agent, 9, 0).isCommandProgress())
         assertFalse(msg(command, Sender.User, 9, 0).isCommandProgress())

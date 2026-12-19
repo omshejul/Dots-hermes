@@ -1716,6 +1716,10 @@ class DotsAdapter(BasePlatformAdapter):
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
         chat = self._known(chat_id)
+        # A follow-up already replaces the running turn. Skip only the stock
+        # acknowledgement (including its optional onboarding tip), never failures.
+        if content.partition("\n")[0].strip() == "⚡ Interrupting current task. I'll respond to your message shortly.":
+            return SendResult(success=True, message_id=self._turns.get(chat))
         if await self._attach_transcript(chat, content):
             return SendResult(success=True, message_id=self._turns.get(chat))
         event = self._history.add({

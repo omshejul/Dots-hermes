@@ -146,5 +146,6 @@ private val commandProgress = Regex("""⚙️? (?:exec_command|write_stdin|apply
 internal fun ChatMessage.isCommandProgress(): Boolean {
     if (sender != Sender.Agent) return false
     val text = (content as? MessageContent.Text)?.text ?: return false
+    if (text.substringBefore('\n').trim() == "⚡ Interrupting current task. I'll respond to your message shortly.") return true
     return text.trim().lineSequence().all(commandProgress::matches)
 }
