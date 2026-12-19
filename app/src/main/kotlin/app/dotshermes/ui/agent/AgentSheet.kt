@@ -154,14 +154,16 @@ fun AgentSettings(
                 }
             }
 
-            SectionLabel(stringResource(R.string.settings_accessory))
-            GroupedCard {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    DotAccessory.entries.forEach { accessory ->
-                        AccessoryOption(accessory, appearance.species, selected = accessory == appearance.accessory) { onAccessory(accessory) }
+            if (appearance.species != DotSpecies.Menaka) {
+                SectionLabel(stringResource(R.string.settings_accessory))
+                GroupedCard {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        DotAccessory.entries.forEach { accessory ->
+                            AccessoryOption(accessory, appearance.species, selected = accessory == appearance.accessory) { onAccessory(accessory) }
+                        }
                     }
                 }
             }

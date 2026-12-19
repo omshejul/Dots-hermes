@@ -1,9 +1,5 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#A41C59" android:pathData="M54,76 C37,77 26,66 24,51 Q44,50 54,69 Q64,50 84,51 C82,66 71,77 54,76Z"/>
-    <path android:fillColor="#E74786" android:pathData="M54,75 Q32,67 35,39 Q53,46 54,66 Q55,46 73,39 Q76,67 54,75Z"/>
-    <path android:fillColor="#FF88A9" android:pathData="M54,72 Q34,53 54,31 Q74,53 54,72Z"/>
-    <path android:fillColor="#9B174E" android:pathData="M54,69 Q43,56 54,44 Q65,56 54,69Z"/>
-    <path android:fillColor="#FFF3BE" android:pathData="M54,49 Q55,55 59,56 Q55,57 54,63 Q53,57 49,56 Q53,55 54,49Z"/>
-</vector>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:insetLeft="14%" android:insetRight="14%"
+    android:insetTop="17%" android:insetBottom="11%">
+    <bitmap android:src="@drawable/menaka" android:gravity="fill" android:filter="true" />
+</inset>

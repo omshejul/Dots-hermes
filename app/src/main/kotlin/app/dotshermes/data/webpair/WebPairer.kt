@@ -170,7 +170,7 @@ class WebPairer(
 val DotSpecies.wireId: String
     get() = when (this) {
         DotSpecies.Galet -> "galet"
-        DotSpecies.Nuage -> "nuage"
+        DotSpecies.Menaka, DotSpecies.Nuage -> "nuage"
         DotSpecies.Pave -> "pave"
     }
 

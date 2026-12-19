@@ -11,6 +11,7 @@ import app.dotshermes.R
  * `render_mascot.py --app` pour le Galet, `render_trio.py --app` pour Nuage et Pavé.
  */
 enum class DotSpecies(@StringRes val label: Int, @StringRes val accessoryLabel: Int, val signaturePalette: String) {
+    Menaka(R.string.app_name, R.string.accessory_none, "bubblegum"),
     Galet(R.string.species_galet, R.string.accessory_winged_cap, "tangerine"),
     Nuage(R.string.species_nuage, R.string.accessory_antenna, "sky"),
     Pave(R.string.species_pave, R.string.accessory_sprout, "grape"),
@@ -44,7 +45,7 @@ internal class SpeciesArt(
 internal val DotSpecies.art: SpeciesArt
     get() = when (this) {
         DotSpecies.Galet -> GaletArt
-        DotSpecies.Nuage -> NuageArt
+        DotSpecies.Menaka, DotSpecies.Nuage -> NuageArt
         DotSpecies.Pave -> PaveArt
     }
 

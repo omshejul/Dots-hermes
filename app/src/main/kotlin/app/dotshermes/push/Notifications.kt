@@ -246,6 +246,11 @@ object Notifications {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         paint.color = look.palette.light.toArgb()
         canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
+        if (look.species == app.dotshermes.ui.dot.DotSpecies.Menaka) {
+            val image = BitmapFactory.decodeResource(context.resources, R.drawable.menaka)
+            canvas.drawBitmap(image, null, Rect(0, 8, size, size + 8), paint)
+            return out
+        }
         // Calques de 640 px : carré centré sur le corps, un peu d'air autour.
         val mid = ((art.bodyTop + art.bodyBottom) / 2 * 640).toInt()
         val src = Rect(110, mid - 210, 530, mid + 210)

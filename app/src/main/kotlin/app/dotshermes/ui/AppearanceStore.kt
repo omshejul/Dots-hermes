@@ -16,7 +16,7 @@ data class DotAppearance(
     val name: String = DEFAULT_AGENT_NAME,
     val palette: DotPalette = DotPalettes.Bubblegum,
     val accessory: DotAccessory = DotAccessory.None,
-    val species: DotSpecies = DotSpecies.Nuage,
+    val species: DotSpecies = DotSpecies.Menaka,
     val theme: ThemeMode = ThemeMode.System,
 )
 
@@ -35,7 +35,7 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
             name = prefs.getString(KEY_NAME, null) ?: DEFAULT_AGENT_NAME,
             palette = DotPalettes.all.firstOrNull { it.id == prefs.getString(KEY_PALETTE, null) } ?: DotPalettes.Bubblegum,
             accessory = DotAccessory.entries.firstOrNull { it.name == prefs.getString(KEY_ACCESSORY, null) } ?: DotAccessory.None,
-            species = DotSpecies.entries.firstOrNull { it.name == prefs.getString(KEY_SPECIES, null) } ?: DotSpecies.Nuage,
+            species = DotSpecies.entries.firstOrNull { it.name == prefs.getString(KEY_SPECIES, null) } ?: DotSpecies.Menaka,
             theme = ThemeMode.entries.firstOrNull { it.name == prefs.getString(KEY_THEME, null) } ?: ThemeMode.System,
         ),
     )

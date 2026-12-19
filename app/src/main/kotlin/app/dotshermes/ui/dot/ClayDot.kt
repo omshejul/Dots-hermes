@@ -62,6 +62,10 @@ fun ClayDot(
     showShadow: Boolean = true,
     species: DotSpecies = DotSpecies.Galet,
 ) {
+    if (species == DotSpecies.Menaka) {
+        Image(painterResource(R.drawable.menaka), null, modifier)
+        return
+    }
     val art = species.art
     // Une seule horloge cyclique ; chaque humeur utilise des harmoniques entières pour boucler sans saut.
     val phase by rememberInfiniteTransition(label = "clay-dot").animateFloat(
