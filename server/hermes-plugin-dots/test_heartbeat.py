@@ -59,14 +59,15 @@ class Check(IsolatedAsyncioTestCase):
             await h.tick(self.r)
         self.r.a.send.assert_not_awaited()
 
-    def test_source_failure(self):
+    @patch.object(h, "read", side_effect=TimeoutError)
+    def test_source_failure(self, read):
         def calendar(*args): raise TimeoutError()
         def tasks(*args): return [1]
         def delegated(*args): return []
         def whatsapp(*args): return []
         with patch.multiple(h, calendar=calendar, tasks=tasks, delegated=delegated, whatsapp=whatsapp):
             with tempfile.TemporaryDirectory() as tmp:
-                self.assertEqual(h.collect(Path(tmp),self.now), {"tasks":[1],"delegated":[],"whatsapp":[],"gmail":[]})
+                self.assertEqual(h.collect(Path(tmp),self.now), {"tasks":[1],"delegated":[]})
 
     @patch.object(h, "google")
     def test_tasks(self, google):
@@ -88,7 +89,9 @@ class Check(IsolatedAsyncioTestCase):
 
     @patch.object(h, "gmail", side_effect=TimeoutError)
     @patch.object(h, "whatsapp", return_value=[("w", "Nina", ["private"])])
-    def test_handoff(self, wa, gmail):
+    @patch.object(h, "read", return_value={"thread":{"status":"completed","latestRunId":"a"},
+                                        "messages":[{"role":"assistant","runId":"a"}]})
+    def test_handoff(self, read, wa, gmail):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             db = h.handoff(home)
@@ -107,6 +110,14 @@ class Check(IsolatedAsyncioTestCase):
                                 delegated=Mock(__name__="delegated", return_value=[])):
                 self.assertEqual(h.collect(home, self.now)["whatsapp"],
                                  [(True,"w","WhatsApp from Nina mentions a change of plans.")])
+            with patch.object(h, "handoff", wraps=h.handoff) as details:
+                h.check_inbox_thread(home, self.now)
+                details.assert_not_called()
+                read.return_value["thread"]["latestRunId"] = "b"
+                self.assertEqual(h.check_inbox_thread(home, self.now), {})
+                read.return_value["messages"][0]["runId"] = "b"
+                h.check_inbox_thread(home, self.now)
+                details.assert_called_once()
             wa.assert_called_once()
             gmail.assert_called_once()
             self.assertEqual(h.review([], "SKIP"), [])

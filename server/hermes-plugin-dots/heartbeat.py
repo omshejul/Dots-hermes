@@ -1,5 +1,7 @@
 """Menaka-only check. No writes to Google, WhatsApp or T3."""
 import asyncio
+from contextlib import closing
+from functools import lru_cache
 import hashlib
 import json
 import logging
@@ -222,6 +224,31 @@ def publish(db, token, answer, stamp):
         db.execute("DELETE FROM batch WHERE token=?", (token,))
 
 
+INBOX_THREAD = "thread:project:mcp%3A3e51e4ab-8f8c-436a-b319-323e0908dadb:e3505780-6a6c-4085-88e5-223b79c0b476"
+
+
+@lru_cache(maxsize=1)
+def inbox_details(home, run_id):
+    # Only refresh on a new completed review. Retain deferred alerts through quiet hours.
+    with closing(handoff(home)) as db:
+        return db.execute("SELECT * FROM alerts ORDER BY created DESC").fetchall()
+
+
+def check_inbox_thread(home, now):
+    data = read("t3", "thread", "show", INBOX_THREAD, "--messages", "1", "--json")
+    thread = data["thread"]
+    run = thread.get("latestRunId")
+    if thread.get("status") != "completed" or not run or not any(
+        m.get("role") == "assistant" and m.get("runId") == run for m in data["messages"]
+    ):
+        return {}
+    results = {"whatsapp": [], "gmail": []}
+    for src, urgent, ident, text, created in inbox_details(home, run):
+        if now.timestamp() - created < (3600 if urgent else 86400):
+            results[src].append((bool(urgent), ident, text))
+    return results
+
+
 def collect(home, now):
     results = {}
     for source in (calendar, tasks, delegated):
@@ -230,16 +257,9 @@ def collect(home, now):
         except Exception as exc:
             log.warning("Heartbeat %s unavailable (%s)", source.__name__, type(exc).__name__)
     try:
-        from contextlib import closing
-        with closing(handoff(home)) as db:
-            results.update(whatsapp=[], gmail=[])
-            for src, urgent, ident, text, created in db.execute(
-                    "SELECT * FROM alerts WHERE created > ? ORDER BY created DESC", (now.timestamp()-86400,)):
-                if urgent and now.timestamp() - created > 3600:
-                    continue
-                results[src].append((bool(urgent), ident, text))
-    except sqlite3.Error as exc:
-        log.warning("Inbox handoff unavailable (%s)", type(exc).__name__)
+        results.update(check_inbox_thread(home, now))
+    except Exception as exc:
+        log.warning("Inbox thread unavailable (%s)", type(exc).__name__)
     return results
 
 
