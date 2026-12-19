@@ -1,0 +1,105 @@
+package app.dotshermes.places
+
+import android.app.Application
+import android.app.NotificationManager
+import com.google.android.gms.location.Geofence
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+class CommandsTest {
+    @Test fun save() {
+        assertEquals(PlaceCommand("home"), parsePlaceCommand("This location is my home."))
+        assertEquals(PlaceCommand("work"), parsePlaceCommand("This is my office"))
+        assertEquals(PlaceCommand("work"), parsePlaceCommand("Set my workplace to my current location"))
+        assertEquals(PlaceCommand("yoga studio"), parsePlaceCommand("Please save here as Yoga Studio"))
+    }
+    @Test fun leaving() {
+        assertEquals(PlaceCommand("here", true, "get milk"), parsePlaceCommand("Remind me to get milk when I leave this location"))
+        assertEquals(PlaceCommand("here", true, ""), parsePlaceCommand("Remind me when I leave here"))
+        assertEquals(PlaceCommand("home", true, "take keys", true), parsePlaceCommand("Every time I leave home, remind me to take keys"))
+    }
+    @Test fun arriving() {
+        assertEquals(PlaceCommand("work", false, "clock in"), parsePlaceCommand("When I get back to work, remind me to clock in."))
+        assertEquals(PlaceCommand("home", false, "call Mum"), parsePlaceCommand("Remind me when I get home to call Mum"))
+        assertEquals(PlaceCommand("home", false, "call Mum"), parsePlaceCommand("Remind me to call Mum when I get back home"))
+    }
+    @Test fun normalChat() {
+        for (text in listOf("This is my idea", "I'm at work", "Remind me to leave at 6", "Remind me when I get a chance", "This is great", "How do I save here as home?", "Remind me to drink water at work tomorrow")) {
+            assertNull(text, parsePlaceCommand(text))
+        }
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class PlacesTest {
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val manager get() = app.getSystemService(NotificationManager::class.java)
+    private val p = Point(18.1, 73.2)
+
+    @Test fun saveAndForget() {
+        assertTrue(Places(app).save("home", p))
+        assertEquals(p, Places(app).point("home"))
+        Places(app).forget("home")
+        assertNull(Places(app).point("home"))
+    }
+
+    private fun seed(repeat: Boolean): Places {
+        shadowOf(manager).setNotificationsEnabled(true)
+        val rule = Rule("test", PlaceCommand("home", false, "Call Mum", repeat), p)
+        app.getSharedPreferences("local_places", 0).edit().putString("rule:test", rule.encode()).commit()
+        return Places(app).also { assertEquals(rule, it.rules().single()) }
+    }
+
+    @Test fun arrivalOnlyOnce() {
+        val places = seed(false)
+        places.deliver("test", Geofence.GEOFENCE_TRANSITION_EXIT, 123)
+        assertEquals(0, manager.activeNotifications.size)
+        places.deliver("test", Geofence.GEOFENCE_TRANSITION_DWELL, 124)
+        assertEquals(1, manager.activeNotifications.size)
+        assertTrue(places.rules().isEmpty())
+        manager.cancelAll()
+        places.deliver("test", Geofence.GEOFENCE_TRANSITION_DWELL, 125)
+        assertEquals(0, manager.activeNotifications.size)
+    }
+    @Test fun temporaryExitDoesNotSaveAPlaceOrFireOnArrival() {
+        shadowOf(manager).setNotificationsEnabled(true)
+        val rule = Rule("tmp", PlaceCommand("here", true, "Pick up keys"), p)
+        app.getSharedPreferences("local_places", 0).edit().putString("rule:tmp", rule.encode()).commit()
+        Places(app).deliver("tmp", Geofence.GEOFENCE_TRANSITION_DWELL, 100)
+        assertTrue(manager.activeNotifications.isEmpty())
+        Places(app).deliver("tmp", Geofence.GEOFENCE_TRANSITION_EXIT, 200)
+        assertEquals("Pick up keys", manager.activeNotifications.single().notification.extras.getString("android.text"))
+        assertTrue(Places(app).names().isEmpty())
+        assertTrue(Places(app).rules().isEmpty())
+    }
+    @Test fun restoreAfterRestartPreservesRulesWhenPermissionMissing() {
+        val original = seed(false).rules()
+        val restarted = Places(app)
+        var result: Boolean? = null
+        restarted.register(restarted.rules()) { result = it }
+        assertEquals(false, result)
+        assertEquals(original, restarted.rules())
+    }
+    @Test fun recurringAlertsDeduplicate() {
+        val places = seed(true)
+        places.deliver("test", Geofence.GEOFENCE_TRANSITION_DWELL, 123)
+        manager.cancelAll()
+        places.deliver("test", Geofence.GEOFENCE_TRANSITION_DWELL, 133)
+        assertEquals(0, manager.activeNotifications.size)
+        places.deliver("test", Geofence.GEOFENCE_TRANSITION_DWELL, 400000)
+        assertEquals(1, manager.activeNotifications.size)
+        assertEquals(1, places.rules().size)
+    }
+    @Test fun missingAccessCannotArm() {
+        var result: Boolean? = null
+        Places(app).add(PlaceCommand("here", true, "Leave"), p) { result = it }
+        assertEquals(false, result)
+        assertTrue(Places(app).rules().isEmpty())
+    }
+}

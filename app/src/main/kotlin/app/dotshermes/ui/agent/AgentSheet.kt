@@ -116,6 +116,10 @@ fun AgentSettings(
                     androidx.compose.material3.Switch(checked = appearance.zenMode, onCheckedChange = onZenMode)
                 }
                 Hairline()
+                var placesOpen by remember { mutableStateOf(false) }
+                LinkRow("Places") { placesOpen = true }
+                if (placesOpen) app.dotshermes.places.PlacesDialog { placesOpen = false }
+                Hairline()
                 SoundPicker()
                 Hairline()
                 LinkRow(stringResource(R.string.activity_title), onOpenActivity)

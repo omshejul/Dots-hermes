@@ -1,0 +1,190 @@
+package app.dotshermes.places
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.location.LocationManagerCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import app.dotshermes.push.reminderAlertsEnabled
+import com.google.android.gms.location.*
+import com.google.android.gms.tasks.CancellationTokenSource
+
+internal fun PlaceCommand.label(): String {
+    val location = if (place == "here") "here" else place.replaceFirstChar { it.uppercase() }
+    return when {
+        task == null -> "Save this spot as $location?"
+        leave -> "Leaving $location"
+        else -> "Arriving at $location"
+    }
+}
+
+@SuppressLint("MissingPermission")
+@Composable
+internal fun PlaceDialog(command: PlaceCommand, close: () -> Unit) {
+    val context = LocalContext.current
+    val app = context.applicationContext
+    val places = remember { Places(app) }
+    val named = command.place != "here"
+    val saved = places.point(command.place)
+    val reminder = command.task != null
+    var task by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(command.task.orEmpty()) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var asked by remember { mutableStateOf(false) }
+    var backgroundAsked by remember { mutableStateOf(false) }
+    var revision by remember { mutableIntStateOf(0) }
+    val cancel = remember { CancellationTokenSource() }
+    DisposableEffect(Unit) { onDispose { cancel.cancel() } }
+    LifecycleResumeEffect(Unit) { revision++; onPauseOrDispose {} }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        asked = !app.fineLocation()
+        revision++
+    }
+    val step = remember(revision, asked) {
+        when {
+            !app.fineLocation() -> if (asked) "Open settings" else "Allow precise location"
+            reminder && !app.backgroundLocation() -> "Allow all the time"
+            reminder && !app.reminderAlertsEnabled() -> "Enable notifications"
+            !LocationManagerCompat.isLocationEnabled(app.getSystemService(android.location.LocationManager::class.java)) -> "Turn on location"
+            else -> null
+        }
+    }
+    fun settings(intent: Intent) {
+        try { context.startActivity(intent) } catch (_: android.content.ActivityNotFoundException) { error = "Open Menaka in Android settings." }
+    }
+    fun applyPoint(point: Point) {
+        if (named && (saved == null || !reminder) && !places.save(command.place, point)) {
+            busy = false
+            error = "Couldn’t save the place. Try again."
+            return
+        }
+        fun finish(ok: Boolean) {
+            busy = false
+            if (!ok) {
+                error = "Reminder wasn’t set. Check location access and Google Play services."
+                return
+            }
+            Toast.makeText(app, if (reminder) "Reminder set · ${command.label()}" else "Saved ${command.place}", Toast.LENGTH_LONG).show()
+            close()
+        }
+        if (reminder) places.add(command.copy(task = task.trim()), point, ::finish) else finish(true)
+    }
+    fun submit() {
+        error = ""
+        when (step) {
+            "Allow precise location" -> permission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            "Allow all the time" -> if (Build.VERSION.SDK_INT == 29 && !backgroundAsked) {
+                backgroundAsked = true
+                permission.launch(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+            } else settings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.packageName}")))
+            "Open settings" -> settings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.packageName}")))
+            "Enable notifications" -> settings(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName))
+            "Turn on location" -> settings(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            else -> {
+                busy = true
+                if (reminder && saved != null) return applyPoint(saved)
+                val request = CurrentLocationRequest.Builder().setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+                    .setMaxUpdateAgeMillis(15000).setDurationMillis(20000).build()
+                try {
+                    LocationServices.getFusedLocationProviderClient(app).getCurrentLocation(request, cancel.token)
+                        .addOnCompleteListener { result ->
+                            if (cancel.token.isCancellationRequested) return@addOnCompleteListener
+                            val location = if (result.isSuccessful) result.result else null
+                            if (location == null || !location.hasAccuracy() || location.accuracy > 100f) {
+                                busy = false
+                                error = "Can’t get a precise fix. Try again near a window or outside."
+                            } else applyPoint(Point(location.latitude, location.longitude))
+                        }
+                } catch (_: RuntimeException) {
+                    busy = false
+                    error = "Check precise location access and try again."
+                }
+            }
+        }
+    }
+    AlertDialog(onDismissRequest = { if (!busy) close() },
+        title = { Text(command.label()) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (command.task == "") {
+                    OutlinedTextField(task, { task = it.take(500) }, label = { Text("Remind me to…") }, enabled = !busy)
+                } else command.task?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                if (reminder) {
+                    Text((if (command.repeat) "Every time" else "Once") +
+                        if (command.leave) " you move beyond 150 m." else " you arrive and stay for about 2 minutes.")
+                    if (named && saved == null) Text("No saved place called “${command.place}”. Only continue if you’re there now.")
+                } else if (saved != null) Text("This replaces the saved spot. Existing reminders keep their original location.")
+                Text(if (reminder) "Menaka uses background location for this reminder, even when closed. Coordinates stay on this phone."
+                    else "Menaka saves your current location on this phone.")
+                if (step == "Allow all the time" && Build.VERSION.SDK_INT >= 30) Text("In Settings, choose Permissions → Location → Allow all the time.")
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = { TextButton(enabled = !busy && (!reminder || task.isNotBlank()), onClick = ::submit) {
+            Text(when {
+                busy -> "Setting up…"
+                step != null -> step
+                !reminder -> "Save here"
+                named && saved == null -> "Save here and remind me"
+                else -> "Set reminder"
+            })
+        } },
+        dismissButton = { TextButton(enabled = !busy, onClick = close) { Text("Cancel") } })
+}
+
+@Composable
+internal fun PlacesDialog(close: () -> Unit) {
+    val app = LocalContext.current.applicationContext
+    val places = remember { Places(app) }
+    var rules by remember { mutableStateOf(places.rules()) }
+    var names by remember { mutableStateOf(places.names()) }
+    var status by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf<PlaceCommand?>(null) }
+    selected?.let { command ->
+        PlaceDialog(command) { selected = null; names = places.names() }
+        return
+    }
+    AlertDialog(onDismissRequest = close, title = { Text("Places") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Say “This is my home” or “Remind me to call Mum when I leave here”.")
+            for (name in (listOf("home", "work") + names).distinct()) {
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text(name.replaceFirstChar { it.uppercase() }, Modifier.weight(1f))
+                    if (name in names) {
+                        TextButton(enabled = rules.none { it.command.place == name }, onClick = {
+                            places.forget(name)
+                            names = places.names()
+                        }) { Text("Forget") }
+                    } else TextButton(onClick = { selected = PlaceCommand(name) }) { Text("Save here") }
+                }
+            }
+            if (rules.isNotEmpty()) {
+                HorizontalDivider()
+                Text("Location reminders", style = MaterialTheme.typography.titleSmall)
+                for (rule in rules) {
+                    Text(rule.command.task.orEmpty())
+                    Text(rule.command.label() + if (rule.command.repeat) " · Every time" else " · Once")
+                    TextButton(onClick = { places.remove(rule.id); rules = places.rules() }) { Text("Cancel reminder") }
+                }
+                TextButton(onClick = {
+                    places.register(rules) { status = if (it) "Monitoring restored." else "Check precise and background location access." }
+                }) { Text("Restore monitoring") }
+                if (status.isNotEmpty()) Text(status)
+            }
+        }
+    }, confirmButton = { TextButton(onClick = close) { Text("Done") } })
+}

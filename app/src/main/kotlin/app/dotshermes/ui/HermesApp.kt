@@ -123,6 +123,7 @@ fun HermesApp(
     val look by viewModel.activeLook.collectAsStateWithLifecycle()
     val dots by viewModel.dots.collectAsStateWithLifecycle()
     val activeChat by viewModel.activeChat.collectAsStateWithLifecycle()
+    var placeInput by rememberSaveable { mutableStateOf<String?>(null) }
     val chatActivity by viewModel.chatActivity.collectAsStateWithLifecycle()
     val unread by viewModel.unread.collectAsStateWithLifecycle()
     val agentList by viewModel.agentList.collectAsStateWithLifecycle()
@@ -178,7 +179,11 @@ fun HermesApp(
                     state = chat,
                     connection = connection as? ConnectionState.Connected,
                     appearance = look.appearance,
-                    onSend = viewModel::send,
+                    onSend = { text ->
+                        if (!demo && activeChat == app.dotshermes.data.model.MAIN_CHAT &&
+                            app.dotshermes.places.parsePlaceCommand(text) != null) placeInput = text
+                        else viewModel.send(text)
+                    },
                     onReact = viewModel::toggleReaction,
                     onApproval = viewModel::answerApproval,
                     onClarify = viewModel::answerClarify,
@@ -228,6 +233,11 @@ fun HermesApp(
         }
 
 
+        placeInput?.let { input ->
+            app.dotshermes.places.parsePlaceCommand(input)?.let { command ->
+                app.dotshermes.places.PlaceDialog(command) { placeInput = null }
+            }
+        }
         if (activityOpen) {
             ActivitySheet(
                 agentName = chat.agentName,

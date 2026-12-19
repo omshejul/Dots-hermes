@@ -241,6 +241,13 @@ class ZenRenderTest {
         rule.onNodeWithText("Zen mode").assertIsDisplayed()
         rule.onNodeWithText("Clear conversation").assertIsDisplayed()
         captureView(view, "settings")
+        rule.onNodeWithText("Places").performClick()
+        rule.onNodeWithText("Home").assertIsDisplayed()
+        rule.onNodeWithText("Work").assertIsDisplayed()
+        rule.onAllNodesWithText("Save here")[0].performClick()
+        rule.onNodeWithText("Save this spot as Home?").assertIsDisplayed()
+        rule.onNodeWithText("Cancel").performClick()
+        rule.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
         rule.onNodeWithText("Notification sound").performClick()
         for (tone in ChatSound.entries) {
             rule.onNode(hasText(tone.name) and hasAnyAncestor(isDialog())).assertIsDisplayed()
