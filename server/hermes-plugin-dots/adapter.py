@@ -717,6 +717,8 @@ class DotsAdapter(BasePlatformAdapter):
             from .reminders import Reminders
             self.reminders = Reminders(self, _gateway_runner_ref(), get_hermes_home())
             self._reminder_loop = asyncio.create_task(self.reminders.run())
+            from .heartbeat import heartbeat
+            self._heartbeat_loop = asyncio.create_task(heartbeat(self.reminders))
         _set_live_adapter(self)
         self._usage_task = asyncio.create_task(self._usage_loop())
         logger.info("[%s] Listening on %s:%d%s as agent %r (%s, push %s)", self.name, self._host, self._port, WS_PATH,
@@ -727,6 +729,8 @@ class DotsAdapter(BasePlatformAdapter):
         self._running = False
         if getattr(self, "_reminder_loop", None):
             self._reminder_loop.cancel()
+        if getattr(self, "_heartbeat_loop", None):
+            self._heartbeat_loop.cancel()
         _set_live_adapter(None)
         self._mark_disconnected()
         if self._usage_task is not None:
