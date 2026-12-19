@@ -300,6 +300,7 @@ fun ChatScreen(
                         when (row) {
                             is ChatRow.Day -> DaySeparator(dayLabel(row))
                             is ChatRow.Bubble -> MessageRow(
+                                headerHeightPx = headerHeightPx,
                                 row = row,
                                 onMenu = { menu = it },
                                 onReply = ::beginReply,

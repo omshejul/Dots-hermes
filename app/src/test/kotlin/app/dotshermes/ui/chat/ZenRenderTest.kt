@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import app.dotshermes.push.ChatSound
 import app.dotshermes.AppContainer
 import app.dotshermes.ui.agent.AgentSettings
 import app.dotshermes.ui.dot.DotSpecies
@@ -147,6 +148,15 @@ class ZenRenderTest {
                 }
             }
         }
+        rule.onNodeWithText("Read more").assertIsDisplayed().performClick()
+        rule.mainClock.advanceTimeBy(1200)
+        captureView(view, "expanded")
+        rule.onNodeWithContentDescription("Jump to latest").performClick()
+        rule.mainClock.advanceTimeBy(1500)
+        rule.onNodeWithText("Show less").assertIsDisplayed().performClick()
+        rule.mainClock.advanceTimeBy(1200)
+        captureView(view, "collapsed")
+        rule.onNodeWithText("Read more").assertIsDisplayed()
         rule.onNodeWithText("Your appointment", substring=true).performTouchInput { longClick() }
         rule.mainClock.advanceTimeBy(600)
         for (label in listOf("Reply", "Copy", "Share", "Select text")) rule.onNodeWithText(label).assertIsDisplayed()
@@ -231,6 +241,32 @@ class ZenRenderTest {
         rule.onNodeWithText("Zen mode").assertIsDisplayed()
         rule.onNodeWithText("Clear conversation").assertIsDisplayed()
         captureView(view, "settings")
+        rule.onNodeWithText("Notification sound").performClick()
+        for (tone in ChatSound.entries) {
+            rule.onNode(hasText(tone.name) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        }
+        rule.onNodeWithText("Bindi").performClick()
+        rule.onNodeWithText("Save").performClick()
+        rule.waitForIdle()
+        Assert.assertEquals("Bindi", ChatSound.current(app)?.name)
+        val manager = app.getSystemService(android.app.NotificationManager::class.java)
+        for (tone in ChatSound.entries) {
+            val channel = manager.getNotificationChannel(tone.register(app))
+            Assert.assertEquals(tone.uri(app), channel.sound)
+            app.contentResolver.openInputStream(channel.sound)!!.use { Assert.assertEquals(82, it.read()) }
+        }
+        ChatSound.Jhumka.select(app)
+    }
+
+    @Test fun mutedLegacyChatStaysMutedUntilAnExplicitChoice() {
+        val context = RuntimeEnvironment.getApplication()
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        val legacy = android.app.NotificationChannel("hermes_messages", "Chat", android.app.NotificationManager.IMPORTANCE_HIGH)
+        legacy.setSound(null, null)
+        manager.createNotificationChannel(legacy)
+        Assert.assertEquals("hermes_messages", ChatSound.channel(context))
+        ChatSound.Payal.select(context)
+        Assert.assertEquals("hermes_messages_payal", ChatSound.channel(context))
     }
 
     @Test fun documentOpensInsideChat() {

@@ -1,5 +1,11 @@
 package app.dotshermes.ui.chat
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -69,6 +75,7 @@ import app.dotshermes.ui.DotAppearance
 
 @Composable
 fun MessageRow(
+    headerHeightPx: Int,
     row: ChatRow.Bubble,
     onReact: (String) -> Unit,
     onApproval: (Boolean) -> Unit,
@@ -132,7 +139,7 @@ fun MessageRow(
         ) {
             speakerLook?.let { SpeakerHeader(it) }
             when (val content = message.content) {
-                is MessageContent.Text -> TextBubble(message, content.text, fromUser, row.groupedWithPrev, row.groupedWithNext, onReact, onMenu)
+                is MessageContent.Text -> TextBubble(headerHeightPx, message, content.text, fromUser, row.groupedWithPrev, row.groupedWithNext, onReact, onMenu)
                 is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f))
                 is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f))
                 is MessageContent.Clarify -> ClarifyCard(content, onClarify, Modifier.fillMaxWidth(0.86f))
@@ -166,6 +173,7 @@ private fun receiptLabel(message: ChatMessage) = when (message.delivery) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TextBubble(
+    headerHeightPx: Int,
     message: ChatMessage,
     text: String,
     fromUser: Boolean,
@@ -212,9 +220,39 @@ private fun TextBubble(
                 .padding(horizontal = 14.dp, vertical = 9.dp),
         ) {
             val ink = if (fromUser) palette.onBase else Ink.Primary
-            // L'utilisateur tape du texte simple ; l'agent répond en markdown complet.
-            if (fromUser) Text(text, style = MaterialTheme.typography.bodyLarge, color = ink)
-            else MarkdownText(text, ink = ink, link = palette.deep)
+            val long = remember(text) { text.length > 360 || text.count { it == '\n' } >= 8 }
+            var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
+            val top = remember { BringIntoViewRequester() }
+            var reveal by remember { mutableStateOf(false) }
+            var pending by remember { mutableStateOf(false) }
+            LaunchedEffect(reveal) {
+                if (reveal) {
+                    top.bringIntoView(Rect(0f, -headerHeightPx.toFloat(), 1f, 1f))
+                    reveal = false
+                }
+            }
+            Column(if (long) Modifier.bringIntoViewRequester(top).animateContentSize(
+                finishedListener = { initial, target -> if (pending && target.height > initial.height) { pending = false; reveal = true } }
+            ) else Modifier) {
+                if (long && !expanded) {
+                    val preview = remember(text, ink, palette.deep) {
+                        val prefix = text.take(240).lineSequence().take(8).joinToString("\n")
+                            .dropLastWhile { it.isHighSurrogate() || it.isWhitespace() }
+                        val short = prefix.substringBeforeLast(' ', prefix)
+                            .takeIf { prefix.length == 240 && it.length >= 195 } ?: prefix
+                        if (fromUser) androidx.compose.ui.text.AnnotatedString(short + "…")
+                        else inlineMarkdown(short + "…", MdColors(ink, palette.deep, ink.copy(alpha = 0.09f)))
+                    }
+                    Text(preview, style = MaterialTheme.typography.bodyLarge, color = ink,
+                        maxLines = 8, overflow = TextOverflow.Ellipsis)
+                } else if (fromUser) Text(text, style = MaterialTheme.typography.bodyLarge, color = ink)
+                else MarkdownText(text, ink = ink, link = palette.deep)
+                if (long) {
+                    Text(if (expanded) "Show less" else "Read more",
+                        style = MaterialTheme.typography.labelLarge, color = if (fromUser) ink else palette.deep,
+                        modifier = Modifier.clickable { pending = !expanded; expanded = !expanded }.padding(top = 10.dp, bottom = 4.dp, end = 12.dp))
+                }
+            }
         }
         if (reactions.isNotEmpty()) {
             // Comme dans Dots : la réaction mord sur le coin supérieur, côté opposé à l'alignement.

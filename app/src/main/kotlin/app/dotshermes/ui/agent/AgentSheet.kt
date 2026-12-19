@@ -1,5 +1,11 @@
 package app.dotshermes.ui.agent
 
+import android.media.MediaPlayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.RadioButton
+import app.dotshermes.push.ChatSound
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -109,6 +115,8 @@ fun AgentSettings(
                     }
                     androidx.compose.material3.Switch(checked = appearance.zenMode, onCheckedChange = onZenMode)
                 }
+                Hairline()
+                SoundPicker()
                 Hairline()
                 LinkRow(stringResource(R.string.activity_title), onOpenActivity)
             }
@@ -318,4 +326,54 @@ private fun ThemePicker(selected: ThemeMode, onSelect: (ThemeMode) -> Unit) {
             )
         }
     }
+}
+
+@Composable
+private fun SoundPicker() {
+    val context = LocalContext.current
+    var saved by remember { mutableStateOf(ChatSound.current(context)) }
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().clickable { open = true }.padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text("Notification sound", Modifier.weight(1f), color = Ink.Primary)
+        Text(saved?.name ?: "System", color = LocalDotPalette.current.deep)
+    }
+    if (!open) return
+    var choice by remember { mutableStateOf(saved) }
+    var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    DisposableEffect(Unit) { onDispose { player?.release() } }
+    AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text("Notification sound") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                ChatSound.entries.forEach { tone ->
+                    Row(Modifier.fillMaxWidth().selectable(choice == tone, role = androidx.compose.ui.semantics.Role.RadioButton) {
+                        choice = tone
+                        player?.release()
+                        player = null
+                        try {
+                            player = MediaPlayer.create(context, tone.resource, ChatSound.attributes, 0)
+                            player?.start()
+                        } catch (_: RuntimeException) {
+                            player?.release()
+                            player = null
+                        }
+                        if (player == null) android.widget.Toast.makeText(context, "Preview unavailable", android.widget.Toast.LENGTH_SHORT).show()
+                    }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(choice == tone, onClick = null)
+                        Text(tone.name, Modifier.padding(start = 16.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = choice != null, onClick = {
+                choice?.select(context)
+                saved = choice
+                open = false
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } },
+    )
 }

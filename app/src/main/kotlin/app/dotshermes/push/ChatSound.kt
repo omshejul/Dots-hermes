@@ -1,0 +1,58 @@
+package app.dotshermes.push
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.media.AudioAttributes
+import android.net.Uri
+import android.provider.Settings
+import app.dotshermes.R
+
+enum class ChatSound(val resource: Int) {
+    Jhumka(R.raw.menaka_jhumka),
+    Bindi(R.raw.menaka_bindi),
+    Veena(R.raw.menaka_veena),
+    Chandni(R.raw.menaka_chandni),
+    Payal(R.raw.menaka_payal);
+
+    // Android persists channel sound URIs across upgrades. Resource IDs can change.
+    fun uri(context: Context): Uri =
+        Uri.parse("android.resource://${context.packageName}/raw/${context.resources.getResourceEntryName(resource)}")
+
+    fun register(context: Context): String {
+        val id = "hermes_messages_${name.lowercase()}"
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (manager.getNotificationChannel(id) == null) {
+            val label = context.getString(R.string.notif_channel_name) + " · " + name
+            manager.createNotificationChannel(NotificationChannel(id, label, NotificationManager.IMPORTANCE_HIGH).apply {
+                description = context.getString(R.string.notif_channel_description)
+                setSound(uri(context), attributes)
+            })
+        }
+        return id
+    }
+
+    fun select(context: Context) {
+        register(context)
+        prefs(context).edit().putString("tone", name).apply()
+    }
+
+    companion object {
+        private const val LEGACY = "hermes_messages"
+        val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+        private fun prefs(context: Context) = context.getSharedPreferences("chat_sound", Context.MODE_PRIVATE)
+
+        fun current(context: Context): ChatSound? {
+            val saved = prefs(context).getString("tone", null)
+            entries.firstOrNull { it.name == saved }?.let { return it }
+            val old = context.getSystemService(NotificationManager::class.java).getNotificationChannel(LEGACY)
+            // Keep existing muted, quiet or customized channels until the user chooses a tone.
+            if (old != null && (old.importance < NotificationManager.IMPORTANCE_HIGH ||
+                    old.sound != Settings.System.DEFAULT_NOTIFICATION_URI)) return null
+            return Jhumka
+        }
+
+        fun channel(context: Context) = current(context)?.register(context) ?: LEGACY
+    }
+}

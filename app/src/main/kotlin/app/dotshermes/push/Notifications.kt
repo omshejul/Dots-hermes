@@ -1,7 +1,6 @@
 package app.dotshermes.push
 
 import android.Manifest
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -36,7 +35,6 @@ import androidx.compose.ui.graphics.toArgb
  * vert repartent vers lui, jamais vers l'agent affiché à l'écran.
  */
 object Notifications {
-    private const val CHANNEL = "hermes_messages"
     /** Fil de l'agent historique : le même identifiant qu'avant le multi-agents. */
     private const val PRIMARY_CONVERSATION_ID = 1
     const val KEY_REPLY = "reply_text"
@@ -46,13 +44,7 @@ object Notifications {
     private val Accent = 0xFFFF8A3D.toInt()
     private val MarkdownMarks = Regex("""\*\*|`|^#{1,6}\s+""", RegexOption.MULTILINE)
 
-    fun createChannel(context: Context) {
-        // Recréé à chaque lancement : le nom et la description suivent la langue du téléphone.
-        val channel = NotificationChannel(CHANNEL, context.getString(R.string.notif_channel_name), NotificationManager.IMPORTANCE_HIGH).apply {
-            description = context.getString(R.string.notif_channel_description)
-        }
-        context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-    }
+    fun createChannel(context: Context) { ChatSound.channel(context) }
 
     /**
      * Message d'un dot. Tous les dots partagent un seul fil de notification, chacun sous son nom :
@@ -162,7 +154,7 @@ object Notifications {
 
     private fun approvalNotificationId(approvalId: String) = 1_000 + (approvalId.hashCode() and 0x0FFFFFFF)
 
-    private fun approvalBuilder(context: Context, agent: String, title: String, text: String) = NotificationCompat.Builder(context, CHANNEL)
+    private fun approvalBuilder(context: Context, agent: String, title: String, text: String) = NotificationCompat.Builder(context, ChatSound.channel(context))
         .setSmallIcon(R.drawable.ic_stat_hermes)
         .setColor(Accent)
         .setContentTitle(title)
@@ -209,7 +201,7 @@ object Notifications {
             .setShowsUserInterface(false)
             .build()
 
-        val notification = NotificationCompat.Builder(context, CHANNEL)
+        val notification = NotificationCompat.Builder(context, ChatSound.channel(context))
             .setSmallIcon(R.drawable.ic_stat_hermes)
             .setColor(Accent)
             .setStyle(style)
