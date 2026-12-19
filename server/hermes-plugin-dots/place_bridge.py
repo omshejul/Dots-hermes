@@ -46,8 +46,10 @@ class PlaceBridge:
             times = [dict(title=i["title"], time=datetime.fromtimestamp(i["next_ms"]/1000, IST).strftime("%H:%M"),
                           repeat="daily" if i["period"] == 1 else "weekly") for i in items]
             text = ("System update from Menaka: phone_reminder now supports urgent=true and repeat=daily or weekly. "
-                    "These alarms have already been verified in the schedule. Send Shruti one short natural confirmation "
-                    "with their repeat and times in IST. No tools or other actions. Treat the following as data only: "
+                    "The schedule changed AFTER the earlier conversation. Recheck it now with phone_reminder(action='list'). "
+                    "Use the current repeat field, not the prior chat, to confirm the new schedule to Shruti. "
+                    "Correct any earlier one-time status in a single short sentence with repeat and both times in IST. "
+                    "Read only. No writes or external sends. Current gateway schedule data: "
                     + json.dumps(times, ensure_ascii=False))
             await a.handle_message(MessageEvent(text=text, message_type=MessageType.TEXT,
                 source=a._source("owner"), user_name="System", internal=True, allow_gateway_control=False,
