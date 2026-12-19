@@ -17,7 +17,9 @@ def clear_main(runner, home, history, frame):
 
     # Do not follow links to the user's shared Codex/T3 memory.
     memories = home / "memories"
-    files = [memories / name for name in ("USER.md", "MEMORY.md")] if mode == "fresh" else []
+    files = [memories / name for name in ("CONTINUITY.md", "REFLECTION.md")]
+    if mode == "fresh":
+        files.extend(memories / name for name in ("USER.md", "MEMORY.md", "PROFILE.md"))
     if files and (memories.is_symlink() or any(p.is_symlink() or (p.exists() and not p.is_file()) for p in files)):
         return "protected"
 

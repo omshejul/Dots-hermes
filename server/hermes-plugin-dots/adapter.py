@@ -726,6 +726,9 @@ class DotsAdapter(BasePlatformAdapter):
             except OSError:
                 logger.exception("Could not start place tools")
             self._heartbeat_loop = asyncio.create_task(heartbeat(self.reminders))
+            from .morning import Morning
+            self.morning = Morning(self.reminders)
+            self._morning_loop = asyncio.create_task(self.morning.run())
         _set_live_adapter(self)
         self._usage_task = asyncio.create_task(self._usage_loop())
         logger.info("[%s] Listening on %s:%d%s as agent %r (%s, push %s)", self.name, self._host, self._port, WS_PATH,
@@ -738,6 +741,9 @@ class DotsAdapter(BasePlatformAdapter):
             self.places.close()
         if getattr(self, "_reminder_loop", None):
             self._reminder_loop.cancel()
+        if getattr(self, "_morning_loop", None):
+            await self.morning.yield_to_chat()
+            self._morning_loop.cancel()
         if getattr(self, "_heartbeat_loop", None):
             self._heartbeat_loop.cancel()
         _set_live_adapter(None)
@@ -887,6 +893,8 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def _on_frame(self, frame: dict[str, Any], ws: "web.WebSocketResponse") -> None:
         kind = frame.get("type")
+        if kind in ("message", "voice", "file", "file_part", "clear_main") and hasattr(self, "morning"):
+            await self.morning.yield_to_chat()
         if kind == "place_result" and hasattr(self, "places"):
             self.places.receive(ws, frame)
             return
@@ -1107,7 +1115,8 @@ class DotsAdapter(BasePlatformAdapter):
         """A sub-dot's identity, as Hermes' per-channel prompt: applied on every call, never stored."""
         if chat == OWNER and hasattr(self, "reminders"):
             guide = Path(__file__).with_name("ROUTINES.md").read_text(encoding="utf-8")
-            return (guide + self.reminders.last_prompt() + " Keep personal memories in Hermes memory (USER.md and MEMORY.md under ~/.hermes/memories). "
+            from .morning import context
+            return (guide + context(self.reminders.home) + self.reminders.last_prompt() + " Keep personal memories in Hermes memory (USER.md and MEMORY.md under ~/.hermes/memories). "
                     "Never write private chat memories into shared T3 or Codex files. Respect a cleared chat. "
                     "Do not retrieve past conversations from logs, backups or old Codex sessions.")
         dot = self._dots.get(chat)

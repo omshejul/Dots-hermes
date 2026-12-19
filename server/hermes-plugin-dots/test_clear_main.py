@@ -38,6 +38,8 @@ def main():
     folder.mkdir(exist_ok=True)
     memory = folder / "USER.md"
     memory.write_text("saved")
+    for name in ("PROFILE.md", "CONTINUITY.md", "REFLECTION.md"):
+        (folder/name).write_text("saved")
     ws = object()
     adapter = NS(_history=hist, _agent_name="Menaka", _clients={ws:{"web":None}},
                  _activity_of=lambda _: "idle", _source=lambda _: src, _push=AsyncMock())
@@ -59,6 +61,8 @@ def main():
     assert hist.get("delete") and memory.exists()
     assert send("history") == "ok"
     assert not audio.exists()
+    assert not (folder/"CONTINUITY.md").exists() and not (folder/"REFLECTION.md").exists()
+    assert (folder/"PROFILE.md").exists()
     assert not hist.get("delete") and hist.get("keep") and memory.read_text() == "saved"
     assert not db.sessions.get(entry.session_id) and db.sessions.get(other.session_id)
     assert store.peek_session_id(KEY) != entry.session_id
@@ -66,6 +70,7 @@ def main():
     notes.write_text("notes")
     hist.add({"id":"later"})
     assert send("fresh") == "ok"
+    assert not (folder/"PROFILE.md").exists()
     assert not notes.exists() and not memory.exists() and shared.read_text() == "keep"
     reopened = _History(home / "test.db")
     assert reopened.seq == reopened.reset_seq == hist.seq and reopened.get("keep") and not reopened.get("later")
