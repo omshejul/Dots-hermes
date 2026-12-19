@@ -26,6 +26,14 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +77,8 @@ fun AgentSettings(
     onSpecies: (DotSpecies) -> Unit,
     onOpenActivity: () -> Unit,
     onZenMode: (Boolean) -> Unit,
+    onClear: suspend (Boolean) -> String,
+    onCleared: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onPalette: (DotPalette) -> Unit,
     onAccessory: (DotAccessory) -> Unit,
@@ -108,6 +118,48 @@ fun AgentSettings(
             }
             GroupedCard {
                 LinkRow(stringResource(R.string.activity_title), onOpenActivity)
+            }
+
+            if (connected?.demo == false) {
+                SectionLabel("Main chat")
+                GroupedCard {
+                    var choice by remember { mutableStateOf<Boolean?>(null) }
+                    var busy by remember { mutableStateOf(false) }
+                    var error by remember { mutableStateOf<String?>(null) }
+                    val scope = rememberCoroutineScope()
+                    LinkRow("Clear conversation") { choice = false }
+                    Hairline()
+                    LinkRow("Start fresh") { choice = true }
+                    error?.let { Text(it, Modifier.padding(16.dp), color = Ink.Secondary) }
+                    choice?.let { fresh ->
+                        val title = if (fresh) "Start fresh" else "Clear conversation"
+                        AlertDialog(
+                            onDismissRequest = { if (!busy) choice = null },
+                            title = { Text("$title?") },
+                            text = { Text(if (fresh)
+                                "Delete the main chat and Menaka’s saved personal memories? Shared T3 memory and other chats will stay. This can’t be undone."
+                            else "Delete the main chat on all connected devices? Menaka will keep her saved memories. This can’t be undone.") },
+                            dismissButton = { TextButton(enabled = !busy, onClick = { choice = null }) { Text("Cancel") } },
+                            confirmButton = {
+                                TextButton(enabled = !busy, onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        val result = onClear(fresh)
+                                        busy = false
+                                        choice = null
+                                        error = when (result) {
+                                            "ok" -> { onCleared(); null }
+                                            "busy" -> "Wait for the current reply to finish, then try again."
+                                            "changed" -> "New messages arrived. Review them before clearing."
+                                            "offline" -> "Reconnect before clearing this chat."
+                                            else -> "Couldn’t confirm the reset. Check your chat before trying again."
+                                        }
+                                    }
+                                }) { Text(if (busy) "Clearing…" else title, color = MaterialTheme.colorScheme.error) }
+                            }
+                        )
+                    }
+                }
             }
 
             SectionLabel(stringResource(R.string.settings_name))

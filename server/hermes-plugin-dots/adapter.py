@@ -242,6 +242,9 @@ class _History:
         self._db.execute("CREATE INDEX IF NOT EXISTS events_chat ON events(chat, seq)")
         self._migrate_jsonl(path.with_name("history.jsonl"))
         self.seq = self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+        self._db.execute("CREATE TABLE IF NOT EXISTS main_reset (id INTEGER PRIMARY KEY, seq INTEGER NOT NULL)")
+        self.reset_seq = self._db.execute("SELECT COALESCE(MAX(seq),0) FROM main_reset").fetchone()[0]
+        self.seq = max(self.seq, self.reset_seq)
         # Set by the adapter: rewrites an event before it is stored (a room speaker's session -> its room).
         self.route: Any = lambda event: event
 
@@ -304,6 +307,19 @@ class _History:
     def last_ts(self, chat: str) -> int:
         row = self._db.execute("SELECT data FROM events WHERE chat = ? ORDER BY seq DESC LIMIT 1", (chat,)).fetchone()
         return int(json.loads(row[0]).get("ts", 0)) if row else 0
+
+    def clear_owner(self):
+        # Keep a durable sequence boundary so an offline phone cannot replay erased history.
+        boundary = self.seq + 1
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            self.delete_chat(OWNER)
+            self._db.execute("INSERT OR REPLACE INTO main_reset VALUES (1, ?)", (boundary,))
+            self._db.execute("COMMIT")
+        except Exception:
+            self._db.execute("ROLLBACK")
+            raise
+        self.seq = self.reset_seq = boundary
 
     def delete_chat(self, chat: str) -> None:
         self._db.execute("DELETE FROM events WHERE chat = ?", (chat,))
@@ -857,7 +873,7 @@ class DotsAdapter(BasePlatformAdapter):
             if frame.get("push_token") and self._clients[ws].get("web") is None:
                 self._push_sender.register(str(frame["push_token"]))
             last_seq = int(frame.get("last_seq") or 0)
-            if last_seq > 0:
+            if last_seq > 0 and self._history.reset_seq <= last_seq <= self._history.seq:
                 history, reset = self._history.since(last_seq)
                 has_more = reset
             else:
@@ -884,6 +900,23 @@ class DotsAdapter(BasePlatformAdapter):
         elif kind == "dot_update":
             if self._dots.update(str(frame.get("id") or ""), frame.get("dot") or {}):
                 await self._push_dots()
+        elif kind == "clear_main":
+            if self._agent_name != "Menaka" or self._clients[ws].get("web") is not None:
+                return
+            result = "busy"
+            if self._activity_of(OWNER) == "idle":
+                try:
+                    from gateway.run import _gateway_runner_ref
+                    from .clear_main import clear_main, KEY
+                    runner = _gateway_runner_ref()
+                    if runner._session_key_for_source(self._source(OWNER)) != KEY:
+                        raise RuntimeError("Unexpected owner route")
+                    result = clear_main(runner, get_hermes_home(), self._history, frame)
+                except Exception:
+                    logger.exception("Could not clear Menaka main chat")
+                    result = "failed"
+            await self._push({"type": "main_cleared", "result": result, "seq": self._history.seq,
+                              "ref": frame.get("ref")}, None if result == "ok" else ws)
         elif kind == "dot_delete":
             await self._delete_dot(str(frame.get("id") or ""))
         elif kind in ("audio_get", "file_get"):
@@ -994,6 +1027,10 @@ class DotsAdapter(BasePlatformAdapter):
 
     def _channel_prompt(self, chat: str) -> Optional[str]:
         """A sub-dot's identity, as Hermes' per-channel prompt: applied on every call, never stored."""
+        if chat == OWNER and self._agent_name == "Menaka":
+            return ("Keep personal memories in Hermes memory (USER.md and MEMORY.md under ~/.hermes/memories). "
+                    "Never write private chat memories into shared T3 or Codex files. Respect a cleared chat. "
+                    "Do not retrieve past conversations from logs, backups or old Codex sessions.")
         dot = self._dots.get(chat)
         if dot is None:
             return None

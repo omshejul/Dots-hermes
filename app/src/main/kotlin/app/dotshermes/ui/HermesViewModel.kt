@@ -305,6 +305,7 @@ class HermesViewModel(
 
     fun updateDot(id: String, draft: SubDotDraft) = repository.updateDot(id, draft)
 
+    suspend fun clearMain(fresh: Boolean) = repository.clearMain(fresh)
     fun deleteDot(id: String) = repository.deleteDot(id)
 
     override fun onCleared() {

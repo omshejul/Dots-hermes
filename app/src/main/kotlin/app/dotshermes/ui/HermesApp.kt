@@ -286,6 +286,8 @@ fun HermesApp(
                         onTheme = viewModel::setTheme,
                         onOpenActivity = { agentSheetOpen = false; activityOpen = true },
                         onZenMode = viewModel::setZenMode,
+                        onClear = viewModel::clearMain,
+                        onCleared = { agentSheetOpen = false },
                         onPalette = viewModel::setPalette,
                         onAccessory = viewModel::setAccessory,
                         appVersion = updater.currentVersion,

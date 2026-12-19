@@ -106,6 +106,7 @@ interface ChatRepository {
     fun updateDot(id: String, draft: SubDotDraft) {}
 
     /** Ferme un sous-dot : sa conversation est effacée côté gateway. */
+    suspend fun clearMain(fresh: Boolean): String = "unsupported"
     fun deleteDot(id: String) {}
 
     /** Rend la main à l'agent après une prise en main qu'il avait demandée. */

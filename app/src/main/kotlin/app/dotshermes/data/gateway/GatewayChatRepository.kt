@@ -258,6 +258,25 @@ class GatewayChatRepository(
         socket?.send(GatewayProtocol.dotUpdate(id, draft))
     }
 
+    private val clearRequests = ConcurrentHashMap<String, CompletableDeferred<String>>()
+
+    override suspend fun clearMain(fresh: Boolean): String {
+        val ws = socket ?: return "offline"
+        if (_connection.value !is ConnectionState.Connected || _activeChat.value != MAIN_CHAT) return "offline"
+        if (chats.value[MAIN_CHAT]?.messages?.any { it.sender == Sender.User && it.remoteId == null } == true) return "busy"
+        val ref = UUID.randomUUID().toString()
+        val reply = CompletableDeferred<String>()
+        clearRequests[ref] = reply
+        try {
+            val frame = JSONObject().put("type", "clear_main").put("ref", ref)
+                .put("mode", if (fresh) "fresh" else "history").put("seq", lastSeq)
+            if (!ws.send(frame.toString())) return "offline"
+            return withTimeoutOrNull(15_000) { reply.await() } ?: "unknown"
+        } finally {
+            clearRequests.remove(ref)
+        }
+    }
+
     override fun deleteDot(id: String) {
         socket?.send(GatewayProtocol.dotDelete(id))
     }
@@ -627,6 +646,16 @@ class GatewayChatRepository(
                 // La liste arrive juste après : on prépare la conversation (vide, donc chargée) et on l'ouvre.
                 updateChat(id) { it.copy(loaded = true) }
                 _activeChat.value = id
+            }
+            "main_cleared" -> {
+                val result = frame.optString("result")
+                if (result == "ok") {
+                    lastSeq = maxOf(lastSeq, frame.getLong("seq"))
+                    updateChat(MAIN_CHAT) { data ->
+                        ChatData(loaded = true, messages = data.messages.filter { it.sender == Sender.User && it.remoteId == null })
+                    }
+                }
+                clearRequests[frame.optString("ref")]?.complete(result)
             }
             "dot_deleted" -> {
                 val id = frame.optString("id")

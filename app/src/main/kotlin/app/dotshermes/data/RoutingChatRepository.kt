@@ -97,6 +97,7 @@ class RoutingChatRepository(
     override fun requestUsage(from: Instant, to: Instant) = active.value.requestUsage(from, to)
     override fun createDot(draft: SubDotDraft) = active.value.createDot(draft)
     override fun updateDot(id: String, draft: SubDotDraft) = active.value.updateDot(id, draft)
+    override suspend fun clearMain(fresh: Boolean) = active.value.clearMain(fresh)
     override fun deleteDot(id: String) = active.value.deleteDot(id)
     override fun cronAction(id: String, action: CronAction) = active.value.cronAction(id, action)
     override fun stopTurn() = active.value.stopTurn()
