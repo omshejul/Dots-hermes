@@ -1,0 +1,161 @@
+import sqlite3
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, Mock, patch
+
+from . import reminder_voice
+from . import reminders as r
+
+
+class Tests(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        home = Path(self.tmp.name)
+        (home / "config.yaml").write_text("model: {default: sol}")
+        self.db = sqlite3.connect(":memory:", isolation_level=None)
+        self.addCleanup(self.db.close)
+        self.now = r.stamp("2030-02-01T09:00")
+        clock = patch.object(r.time, "time", side_effect=lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.hist = NS(
+            _db=self.db, page=Mock(return_value=([], False)), seq=13, add=lambda e: e
+        )
+        self.a = NS(
+            _history=self.hist,
+            _activity_of=Mock(return_value="idle"),
+            _push=AsyncMock(),
+            _notify=Mock(),
+        )
+        self.s = r.Reminders(self.a, NS(_is_session_running=lambda k: False), home)
+        comp = patch.object(reminder_voice, "compose", return_value="Call mum")
+        self.compose = comp.start()
+        self.addCleanup(comp.stop)
+
+    def add(self, title="Call mum", explicit=False):
+        return r.manage(
+            self.db,
+            {
+                "action": "add",
+                "title": title,
+                "at": r.datetime.fromtimestamp(self.now, r.IST).isoformat(),
+                "explicit": explicit,
+            },
+        )["tasks"]
+
+    async def test_opportunity(self):
+        self.add()
+        self.assertEqual(len(self.add()), 1)
+        await self.s.tick(False)
+        self.compose.assert_not_called()
+        await self.s.tick(True)
+        await self.s.tick(True)
+        self.a._notify.assert_called_once()
+        self.assertGreater(self.s.hint(), self.now * 1000)
+
+    async def test_scheduled_fallback(self):
+        self.add()
+        self.now += 1801
+        await self.s.tick(False)
+        self.a._notify.assert_called_once()
+
+    async def test_busy_or_recent(self):
+        self.add()
+        self.a._activity_of.return_value = "typing"
+        await self.s.tick(True)
+        self.a._activity_of.return_value = "idle"
+        self.hist.page.return_value = (
+            [{"type": "message", "ts": self.now * 1000}],
+            False,
+        )
+        await self.s.tick(True)
+        self.compose.assert_not_called()
+
+    async def test_quiet(self):
+        self.now = r.stamp("2030-02-01T22:01")
+        self.add()
+        await self.s.tick(True)
+        self.compose.assert_not_called()
+        self.add("alarm", True)
+        await self.s.tick(False)
+        self.a._notify.assert_called_once()
+
+    async def test_budget(self):
+        for i in range(4):
+            self.add(str(i))
+            await self.s.tick(True)
+            self.now += 7201
+        self.assertEqual(self.a._notify.call_count, 3)
+
+    async def test_cooldown_and_silence(self):
+        self.add()
+        await self.s.tick(True)
+        self.add("Other")
+        await self.s.tick(True)
+        self.compose.assert_called_once()
+        self.now += 7201
+        self.compose.return_value = "SKIP"
+        await self.s.tick(True)
+        self.a._notify.assert_called_once()
+        self.assertEqual(self.compose.call_count, 2)
+
+    async def test_group_actions(self):
+        self.add()
+        self.add("Call dad")
+        await self.s.tick(True)
+        kind, batch, _ = self.a._notify.call_args.args
+        self.assertEqual(kind, "reminder_group")
+        self.assertTrue(r.respond(self.db, batch, "later", self.now))
+        self.assertFalse(r.respond(self.db, batch, "done", self.now))
+        self.now += 7200
+        await self.s.tick(True)
+        self.assertTrue(
+            r.respond(self.db, self.a._notify.call_args.args[1], "tomorrow", self.now)
+        )
+        self.now = r.stamp("2030-02-02T09:00")
+        await self.s.tick(True)
+        self.assertTrue(
+            r.respond(self.db, self.a._notify.call_args.args[1], "done", self.now)
+        )
+        self.assertEqual(self.s.hint(), 0)
+
+    async def test_race(self):
+        self.add()
+
+        def incoming(*args):
+            self.hist.seq += 1
+            return "Reminder"
+
+        self.compose.side_effect = incoming
+        await self.s.tick(True)
+        self.a._notify.assert_not_called()
+
+    async def test_edit(self):
+        task = self.add()[0]
+        self.assertEqual(
+            r.manage(
+                self.db, {"action": "later", "id": task["id"], "at": "2030-02-02"}
+            )["updated"],
+            1,
+        )
+        self.assertEqual(self.s.hint(), r.stamp("2030-02-02") * 1000)
+        r.manage(self.db, {"action": "done", "id": task["id"]})
+        self.assertEqual(self.s.hint(), 0)
+
+    async def test_composer_failure(self):
+        self.add(explicit=True)
+        self.compose.side_effect = TimeoutError()
+        await self.s.tick(False)
+        self.assertIn("Call mum", self.a._notify.call_args.args[-1])
+
+    async def test_evening(self):
+        self.add()
+        await self.s.tick(True)
+        self.assertEqual(self.s.hint(), r.stamp("2030-02-01T18:00") * 1000)
+        self.now = r.stamp("2030-02-01T18:35")
+        await self.s.tick(False)
+        self.assertEqual(self.a._notify.call_count, 2)
+        self.assertEqual(self.s.hint(), r.stamp("2030-02-02T08:00") * 1000)

@@ -227,18 +227,6 @@ class HermesViewModel(
         if (text.isNotBlank()) repository.send(text.trim())
     }
 
-    /** Micro : la permission est demandée par l'écran avant l'appel. */
-    fun startRecording(): Boolean {
-        player.stop()
-        return recorder.start()
-    }
-
-    fun sendRecording() {
-        recorder.stop()?.let { repository.sendVoice(it.file, it.durationMs, it.waveform) }
-    }
-
-    fun cancelRecording() = recorder.cancel()
-
     /** Lecture d'un vocal : fichier local tout de suite, sinon téléchargé une fois auprès du gateway. */
     fun toggleVoice(messageId: String) {
         val current = player.state.value
@@ -309,7 +297,6 @@ class HermesViewModel(
     fun deleteDot(id: String) = repository.deleteDot(id)
 
     override fun onCleared() {
-        recorder.cancel()
         player.stop()
     }
 

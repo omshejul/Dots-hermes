@@ -137,7 +137,7 @@ fun AgentSettings(
                             onDismissRequest = { if (!busy) choice = null },
                             title = { Text("$title?") },
                             text = { Text(if (fresh)
-                                "Delete the main chat and Menaka’s saved personal memories? Shared T3 memory and other chats will stay. This can’t be undone."
+                                "Delete the main chat and Menaka’s saved memories and reminders? Shared T3 memory and other chats will stay. This can’t be undone."
                             else "Delete the main chat on all connected devices? Menaka will keep her saved memories. This can’t be undone.") },
                             dismissButton = { TextButton(enabled = !busy, onClick = { choice = null }) { Text("Cancel") } },
                             confirmButton = {

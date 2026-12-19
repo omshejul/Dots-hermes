@@ -27,6 +27,7 @@ import app.dotshermes.data.model.ToolCall
 import app.dotshermes.data.webpair.WebSession
 import app.dotshermes.data.webpair.WebTokenResult
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -313,10 +314,38 @@ class GatewayChatRepository(
         scope.launch(Dispatchers.IO) { sendFileFrame(chat, message) }
     }
 
-    private fun sendFileFrame(chat: String, message: ChatMessage) {
-        val attachment = message.content as? MessageContent.File ?: return
-        val bytes = attachment.localPath?.let { runCatching { File(it).readBytes() }.getOrNull() } ?: return
-        socket?.send(GatewayProtocol.file(message.id, bytes, attachment.name, attachment.mime, attachment.caption, chat))
+    private val uploadLock = kotlinx.coroutines.sync.Mutex()
+
+    private suspend fun sendFileFrame(chat: String, message: ChatMessage) = uploadLock.withLock {
+        val ws = socket ?: return@withLock
+        val attachment = message.content as? MessageContent.File ?: return@withLock
+        val file = attachment.localPath?.let(::File) ?: return@withLock
+        val count = partCount(file.length())
+        try {
+            file.inputStream().buffered().use { input ->
+                repeat(count) { index ->
+                    val size = minOf(PART_BYTES.toLong(), file.length() - index * PART_BYTES).toInt()
+                    val buffer = ByteArray(size)
+                    java.io.DataInputStream(input).readFully(buffer)
+                    val packet = GatewayProtocol.file(message.id, buffer, attachment.name, attachment.mime, attachment.caption, chat)
+                    val wire = if (count == 1) packet else JSONObject(packet).put("type", "file_part")
+                        .put("part", index).put("count", count).toString()
+                    while (socket === ws && ws.queueSize() > 4_000_000) kotlinx.coroutines.delay(100)
+                    if (socket !== ws || !ws.send(wire)) return@withLock
+                }
+            }
+        } catch (_: java.io.IOException) {
+            failedFile(message.id)
+        }
+    }
+
+    private fun failedFile(id: String) {
+        chats.update { all -> all.mapValues { (_, data) ->
+            data.copy(messages = data.messages.filterNot { it.id == id && it.remoteId == null })
+        } }
+        scope.launch(Dispatchers.Main) {
+            android.widget.Toast.makeText(context, "Couldn’t send that file. Please choose it again.", android.widget.Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun userMessage(content: MessageContent) = ChatMessage(
@@ -647,6 +676,7 @@ class GatewayChatRepository(
                 updateChat(id) { it.copy(loaded = true) }
                 _activeChat.value = id
             }
+            "reminder_hint" -> app.dotshermes.push.ReminderHints.sync(context, _serverAgent.value?.id.orEmpty(), frame.optLong("next_ms"))
             "main_cleared" -> {
                 val result = frame.optString("result")
                 if (result == "ok") {
@@ -689,6 +719,7 @@ class GatewayChatRepository(
             "web_token" -> onWebToken(frame)
             "web_sessions" -> _webSessions.value = GatewayProtocol.toWebSessions(frame)
             "error" -> {
+                if (frame.optString("code") == "bad_file") failedFile(frame.optString("client_id"))
                 Log.w(TAG, "Erreur gateway : ${frame.optString("code")}")
                 // Plugin d'avant les sessions web : la trame est inconnue, l'erreur ne porte pas de `ref`.
                 // Seules nos demandes de jeton peuvent la provoquer ici : on les clôt sans attendre le délai.
@@ -711,6 +742,8 @@ class GatewayChatRepository(
         val current = config ?: return
         attempt = 0
         frame.optString("agent_id").takeIf { it.isNotEmpty() }?.let { _serverAgent.value = ServerAgent(it, frame.optString("agent")) }
+        app.dotshermes.push.ReminderHints.sync(context, frame.optString("agent_id"), frame.optLong("next_ms"))
+        if (foreground) app.dotshermes.push.ReminderHints.check(context)
         val history = frame.optJSONArray("history")
         val replayed = if (history == null) emptyList() else List(history.length()) { history.getJSONObject(it) }
         onDots(GatewayProtocol.toDots(frame.optJSONArray("dots")))
@@ -848,3 +881,8 @@ class GatewayChatRepository(
             }
         }
 }
+
+
+// Each non-final chunk is a multiple of three so the joined base64 has no interior padding.
+internal const val PART_BYTES = 3 * 1024 * 1024
+internal fun partCount(bytes: Long) = ((bytes + PART_BYTES - 1) / PART_BYTES).toInt().coerceAtLeast(1)

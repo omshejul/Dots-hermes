@@ -77,11 +77,17 @@ fun FileBubble(messageId: String, attachment: MessageContent.File, fromUser: Boo
         }
     }
 
+    var opened by remember(messageId) { mutableStateOf<File?>(null) }
+    opened?.let { file ->
+        AttachmentViewer(file, attachment.name, attachment.mime, { controls.open(file, attachment.mime) }) { opened = null }
+    }
+
     fun open() {
         if (loading) return
         scope.launch {
             loading = true
-            controls.load(messageId)?.let { controls.open(it, attachment.mime) }
+            opened = controls.load(messageId)
+            if (opened == null) android.widget.Toast.makeText(context, "Couldn’t load this file", android.widget.Toast.LENGTH_SHORT).show()
             loading = false
         }
     }

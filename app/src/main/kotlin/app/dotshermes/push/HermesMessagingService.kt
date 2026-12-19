@@ -30,7 +30,9 @@ class HermesMessagingService : FirebaseMessagingService() {
         // L'agent qui écrit (champ `agent`, plugin 1.2+). Pas d'agent sûr (retiré de l'app, ambigu) :
         // rien n'est affiché, plutôt qu'une réponse rapide qui partirait vers l'agent d'à côté.
         val agent = AppContainer.agents.store.forPush(message.data["agent"])?.id ?: return
-        if (kind == "approval" && id.isNotEmpty()) {
+        if (kind.startsWith("reminder") && id.isNotBlank()) {
+            Notifications.reminder(this, agent, id, body, kind == "reminder_group")
+        } else if (kind == "approval" && id.isNotEmpty()) {
             // Le plugin envoie la commande seule ; les anciennes versions la préfixaient : on retire ce préfixe.
             Notifications.showApproval(this, agent, id, body.removePrefix(LEGACY_APPROVAL_PREFIX))
         } else {

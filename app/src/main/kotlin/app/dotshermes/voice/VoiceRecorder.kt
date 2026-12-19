@@ -23,7 +23,7 @@ class RecordedVoice(val file: File, val durationMs: Long, val waveform: List<Flo
 data class RecordingState(val elapsedMs: Long = 0, val levels: List<Float> = emptyList())
 
 const val WAVEFORM_BARS = 40
-const val MAX_VOICE_MS = 5 * 60_000L
+const val MAX_VOICE_MS = 30 * 60_000L
 private const val MIN_VOICE_MS = 600L
 private const val SAMPLE_EVERY_MS = 60L
 
@@ -44,7 +44,7 @@ class VoiceRecorder(private val context: Context, private val scope: CoroutineSc
 
     fun start(): Boolean {
         if (recorder != null) return true
-        val dir = File(context.filesDir, "voice").apply { mkdirs() }
+        val dir = File(context.filesDir, "dictation").apply { mkdirs() }
         val target = File(dir, "${UUID.randomUUID()}.m4a")
         val media = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
         return try {
@@ -62,7 +62,7 @@ class VoiceRecorder(private val context: Context, private val scope: CoroutineSc
             startedAt = SystemClock.elapsedRealtime()
             samples.clear()
             _state.value = RecordingState()
-            sampler = scope.launch { sample() }
+            sampler = scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) { sample() }
             true
         } catch (e: Exception) {
             media.release()

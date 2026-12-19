@@ -308,12 +308,15 @@ class _History:
         row = self._db.execute("SELECT data FROM events WHERE chat = ? ORDER BY seq DESC LIMIT 1", (chat,)).fetchone()
         return int(json.loads(row[0]).get("ts", 0)) if row else 0
 
-    def clear_owner(self):
+    def clear_owner(self, fresh=False):
         # Keep a durable sequence boundary so an offline phone cannot replay erased history.
         boundary = self.seq + 1
         self._db.execute("BEGIN IMMEDIATE")
         try:
             self.delete_chat(OWNER)
+            if fresh and self._db.execute("SELECT 1 FROM sqlite_master WHERE name='tasks'").fetchone():
+                self._db.execute("DELETE FROM tasks")
+                self._db.execute("DELETE FROM nudges")
             self._db.execute("INSERT OR REPLACE INTO main_reset VALUES (1, ?)", (boundary,))
             self._db.execute("COMMIT")
         except Exception:
@@ -605,7 +608,7 @@ class _Push:
         stale: list[str] = []
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
             for token in list(self.tokens):
-                body = {"message": {"token": token, "data": data, "android": {"priority": "high", "ttl": "86400s"}}}
+                body = {"message": {"token": token, "data": data, "android": {"priority": "high", "ttl": "1800s" if data.get("kind","").startswith("reminder") else "86400s"}}}
                 try:
                     async with session.post(url, json=body, headers={"Authorization": f"Bearer {bearer}"}) as resp:
                         if resp.status == 200:
@@ -711,6 +714,9 @@ class DotsAdapter(BasePlatformAdapter):
             from gateway.run import _gateway_runner_ref
             from .steering import install
             install(_gateway_runner_ref())
+            from .reminders import Reminders
+            self.reminders = Reminders(self, _gateway_runner_ref(), get_hermes_home())
+            self._reminder_loop = asyncio.create_task(self.reminders.run())
         _set_live_adapter(self)
         self._usage_task = asyncio.create_task(self._usage_loop())
         logger.info("[%s] Listening on %s:%d%s as agent %r (%s, push %s)", self.name, self._host, self._port, WS_PATH,
@@ -719,6 +725,8 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def disconnect(self) -> None:
         self._running = False
+        if getattr(self, "_reminder_loop", None):
+            self._reminder_loop.cancel()
         _set_live_adapter(None)
         self._mark_disconnected()
         if self._usage_task is not None:
@@ -882,6 +890,7 @@ class DotsAdapter(BasePlatformAdapter):
             await self._push({
                 "type": "welcome", "agent": self._agent_name, "agent_id": self._agent_id, "seq": self._history.seq, "activity": activities.get(OWNER, "idle"),
                 "activities": activities, "speakers": speakers, "history": history, "reset": reset, "has_more": has_more,
+                "next_ms": self.reminders.hint() if hasattr(self, "reminders") else 0,
                 "dots": self._dots_payload(),
             }, ws)
         elif kind == "message":
@@ -900,6 +909,30 @@ class DotsAdapter(BasePlatformAdapter):
         elif kind == "dot_update":
             if self._dots.update(str(frame.get("id") or ""), frame.get("dot") or {}):
                 await self._push_dots()
+        elif kind in ("reminder_check", "reminder_action", "dictate", "album"):
+            if self._clients[ws].get("web") is not None or not hasattr(self, "reminders"):
+                return
+            self._clients[ws]["foreground"] = False
+            result = {"type":"mobile_result", "ref":frame.get("ref"), "ok":False}
+            try:
+                if kind == "dictate":
+                    from .dictation import transcribe
+                    result["text"] = await transcribe(frame["audio"])
+                    result["ok"] = bool(result["text"])
+                elif kind == "album":
+                    from .album import album
+                    await album(self, frame)
+                    result["ok"] = True
+                elif kind == "reminder_check":
+                    self.reminders.wake.set()
+                    result["ok"] = True
+                else:
+                    from .reminders import respond
+                    result["ok"] = respond(self._history._db, frame["batch"], frame["action"], int(time.time()))
+                    await self.reminders.sync()
+            except Exception as exc:
+                logger.warning("Mobile request %s failed (%s)", kind, type(exc).__name__)
+            await self._push(result, ws)
         elif kind == "clear_main":
             if self._agent_name != "Menaka" or self._clients[ws].get("web") is not None:
                 return
@@ -921,6 +954,25 @@ class DotsAdapter(BasePlatformAdapter):
             await self._delete_dot(str(frame.get("id") or ""))
         elif kind in ("audio_get", "file_get"):
             await self._send_stored(str(frame.get("id") or ""), ws, reply="audio" if kind == "audio_get" else "file_data")
+        elif kind == "file_part" and self._clients[ws].get("web") is None:
+            # Bound the transfer to one file per paired socket. Never dispatch partial media.
+            state = self._clients[ws]
+            part, count = frame.get("part"), frame.get("count")
+            client_id = frame.get("client_id")
+            if part == 0:
+                state["upload"] = (client_id, count, [])
+            ident, expected, parts = state.get("upload", (None, None, []))
+            data = frame.get("data")
+            if (not client_id or client_id != ident or type(count) is not int or count != expected
+                    or not 2 <= count <= 8 or part != len(parts) or not isinstance(data, str)
+                    or not 0 < len(data) <= 4194304):
+                state.pop("upload", None)
+                await self._push({"type":"error","code":"bad_file","client_id":client_id}, ws)
+                return
+            parts.append(data)
+            if len(parts) == count:
+                state.pop("upload", None)
+                await self._on_user_file({**frame, "type":"file", "data":"".join(parts)}, ws)
         elif kind == "file":
             await self._on_user_file(frame, ws)
         elif kind == "screen_watch":
@@ -1027,8 +1079,9 @@ class DotsAdapter(BasePlatformAdapter):
 
     def _channel_prompt(self, chat: str) -> Optional[str]:
         """A sub-dot's identity, as Hermes' per-channel prompt: applied on every call, never stored."""
-        if chat == OWNER and self._agent_name == "Menaka":
-            return ("Keep personal memories in Hermes memory (USER.md and MEMORY.md under ~/.hermes/memories). "
+        if chat == OWNER and hasattr(self, "reminders"):
+            from .reminders import GUIDE
+            return (GUIDE + self.reminders.last_prompt() + " Keep personal memories in Hermes memory (USER.md and MEMORY.md under ~/.hermes/memories). "
                     "Never write private chat memories into shared T3 or Codex files. Respect a cleared chat. "
                     "Do not retrieve past conversations from logs, backups or old Codex sessions.")
         dot = self._dots.get(chat)
@@ -1938,7 +1991,20 @@ async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Op
         return send_error(f"dots standalone send failed: {exc}")
 
 
+def _tasks_tool(args: dict, **_) -> str:
+    from .reminders import command
+    if _dots_adapter_for_this_turn() is None or _current_chat() != OWNER:
+        return '{"error":"Use only in the main Menaka conversation"}'
+    try:
+        return command(args, get_hermes_home())
+    except (ValueError, KeyError, TypeError) as exc:
+        return json.dumps({"error": str(exc)})
+
+
 def register(ctx) -> None:
+    from .reminders import SCHEMA
+    ctx.register_tool(name="menaka_tasks", toolset="dots", schema=SCHEMA, handler=_tasks_tool,
+                      check_fn=check_requirements, emoji="🔔", description=SCHEMA["description"])
     ctx.register_hook("pre_tool_call", _on_pre_tool_call)
     ctx.register_hook("post_tool_call", _on_post_tool_call)
     # Toolset named after the platform: Hermes adds it to the implicit ``hermes-dots`` bundle, so the

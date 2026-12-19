@@ -60,5 +60,5 @@ def clear_main(runner, home, history, frame):
             (directory / name).unlink(missing_ok=True)
     for path in files:
         path.unlink(missing_ok=True)
-    history.clear_owner()
+    history.clear_owner(fresh=mode == "fresh")
     return "ok"

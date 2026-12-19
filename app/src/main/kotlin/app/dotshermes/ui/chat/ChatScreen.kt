@@ -51,6 +51,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.dotshermes.voice.Dictation
+import app.dotshermes.AppContainer
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Videocam
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -173,7 +180,29 @@ fun ChatScreen(
 ) {
     val palette = LocalDotPalette.current
     val context = LocalContext.current
-    var draft by rememberSaveable { mutableStateOf("") }
+    val agent by AppContainer.agents.activeId.collectAsStateWithLifecycle()
+    val revision by Dictation.revision.collectAsStateWithLifecycle()
+    val prefs = Dictation.prefs(context)
+    val scope = rememberCoroutineScope()
+    var uploading by remember { mutableStateOf(false) }
+    var draft by rememberSaveable(agent, activeChat) {
+        mutableStateOf(if (activeChat == MAIN_CHAT) prefs.getString("draft-$agent", "").orEmpty() else "")
+    }
+    LaunchedEffect(draft, activeChat, agent) {
+        if (activeChat == MAIN_CHAT && agent != null && prefs.contains("draft-$agent")) {
+            if (draft.isBlank()) prefs.edit().remove("draft-$agent").apply()
+            else prefs.edit().putString("draft-$agent", draft).apply()
+        }
+    }
+    val audio = remember(revision, agent) { prefs.getString("audio-$agent", null) }
+    LaunchedEffect(revision, agent, activeChat) {
+        if (activeChat == MAIN_CHAT && agent != null) {
+            prefs.getString("text-$agent", null)?.let {
+                draft = listOf(draft, it).filter(String::isNotBlank).joinToString(" ")
+                prefs.edit().putString("draft-$agent", draft).remove("text-$agent").apply()
+            }
+        }
+    }
     var suggestionsOpen by rememberSaveable { mutableStateOf(false) }
     var roomSheetOpen by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -200,6 +229,10 @@ fun ChatScreen(
     }
 
     fun submit(text: String) {
+        if (text.length > 16000) {
+            Toast.makeText(context, "Please send this in shorter parts. Your draft is still here.", Toast.LENGTH_LONG).show()
+            return
+        }
         onSend(text)
         draft = ""
         suggestionsOpen = false
@@ -212,6 +245,20 @@ fun ChatScreen(
     Box(Modifier.fillMaxSize().background(Ink.Surface)) {
         if (!appearance.zenMode) Box(Modifier.fillMaxWidth().height(320.dp).background(Brush.verticalGradient(listOf(palette.light, Ink.Surface))))
         Column(Modifier.fillMaxSize().imePadding().then(if (appearance.zenMode) Modifier.statusBarsPadding() else Modifier)) {
+            if (appearance.zenMode) {
+                Row(Modifier.fillMaxWidth().clickable(onClick = onOpenAgent).padding(horizontal = 18.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                    ClayDot(palette, Modifier.size(44.dp), mood = state.activity.toMood(), accessory = appearance.accessory, species = appearance.species)
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(state.agentName, style = MaterialTheme.typography.titleMedium, color = Ink.Primary)
+                        if (state.activity != AgentActivity.Idle && state.activity != AgentActivity.Reacting) {
+                            val activity = if (state.activity == AgentActivity.Typing) AgentActivity.Typing else AgentActivity.Thinking
+                            Text(activity.statusLabel(), style = MaterialTheme.typography.labelMedium, color = palette.deep)
+                        }
+                    }
+                }
+            }
             if (appearance.zenMode && (connection?.online != true || connection.demo)) {
                 Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) { ConnectionPill(connection) }
             }
@@ -268,6 +315,19 @@ fun ChatScreen(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
             )
           }
+            if (uploading) Text("Sending photos…", Modifier.padding(12.dp), color = Ink.Secondary)
+            if (audio != null && agent != null) {
+                val id = agent!!
+                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (prefs.getBoolean("failed-$agent", false)) {
+                        Text("Couldn’t transcribe", color = Ink.Secondary)
+                        androidx.compose.material3.TextButton(onClick = {
+                            Dictation.queue(context, id, java.io.File(context.filesDir, "dictation/$audio"))
+                        }) { Text("Retry") }
+                    } else Text("Waiting for transcript…", color = Ink.Secondary)
+                    androidx.compose.material3.TextButton(onClick = { Dictation.discard(context, id) }) { Text("Discard") }
+                }
+            }
             Composer(
                 zenSettings = if (appearance.zenMode) ({ suggestionsOpen = false; onOpenAgent() }) else null,
                 draft = draft,
@@ -278,6 +338,20 @@ fun ChatScreen(
                 onSend = ::submit,
                 voice = voice,
                 onAttach = ::attach,
+                onAlbum = { uris ->
+                    val id = agent
+                    if (id != null && !uploading && activeChat == MAIN_CHAT) {
+                        val caption = draft
+                        suggestionsOpen = false
+                        uploading = true
+                        scope.launch {
+                            if (app.dotshermes.attach.sendAlbum(context, id, uris, caption)) {
+                                if (draft == caption) draft = ""
+                            } else Toast.makeText(context, "Couldn’t confirm delivery. Check the chat before retrying.", Toast.LENGTH_LONG).show()
+                            uploading = false
+                        }
+                    }
+                },
                 room = state.room,
                 canOpenRoom = state.roomCandidates.isNotEmpty(),
                 onOpenRoom = {
@@ -449,12 +523,16 @@ private fun Composer(
     onSend: (String) -> Unit,
     voice: VoiceControls,
     onAttach: (Uri) -> Unit,
+    onAlbum: (List<Uri>) -> Unit,
     room: List<SubDot> = emptyList(),
     canOpenRoom: Boolean = false,
     onOpenRoom: () -> Unit = {},
     roomBar: @Composable () -> Unit = {},
 ) {
-    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let(onAttach) }
+    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
+        if (it.size == 1) onAttach(it.first()) else if (it.isNotEmpty()) onAlbum(it)
+    }
+    val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let(onAttach) }
     val pickDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onAttach) }
     val palette = LocalDotPalette.current
     val context = LocalContext.current
@@ -484,10 +562,13 @@ private fun Composer(
             ) {
                 if (zenSettings != null) item { AttachChip(Icons.Rounded.Settings, "Settings", zenSettings) }
                 item {
-                    AttachChip(Icons.Rounded.PhotoLibrary, stringResource(R.string.attach_photo)) {
-                        pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                    AttachChip(Icons.Rounded.PhotoLibrary, "Photos") {
+                        pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                 }
+                item { AttachChip(Icons.Rounded.Videocam, "Video") {
+                    pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                } }
                 item { AttachChip(Icons.Rounded.AttachFile, stringResource(R.string.attach_file)) { pickDocument.launch(arrayOf("*/*")) } }
                 if (canOpenRoom) item { AttachChip(Icons.Rounded.Groups, stringResource(R.string.room_chip), onClick = onOpenRoom) }
                 if (zenSettings == null) items(suggestions) { suggestion ->
@@ -550,6 +631,12 @@ private fun Composer(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                if (draft.isNotBlank()) {
+                    Box(Modifier.padding(bottom = 4.dp).size(32.dp).clip(CircleShape).clickable(onClick = ::startRecording),
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Mic, "Continue dictating", tint = palette.deep, modifier = Modifier.size(21.dp))
+                    }
+                }
                 Box(Modifier.padding(bottom = 4.dp).size(32.dp), contentAlignment = Alignment.Center) {
                     AnimatedContent(
                         targetState = draft.isNotBlank(),
@@ -568,7 +655,7 @@ private fun Composer(
                                 Modifier.size(32.dp).clip(CircleShape).clickable(onClick = ::startRecording),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.Mic, stringResource(R.string.cd_record_voice), tint = palette.deep, modifier = Modifier.size(22.dp))
+                                Icon(Icons.Rounded.Mic, "Dictate a message", tint = palette.deep, modifier = Modifier.size(22.dp))
                             }
                         }
                     }
@@ -610,7 +697,7 @@ private fun RecordingBar(recording: RecordingState, onCancel: () -> Unit, onSend
             Modifier.size(40.dp).clip(CircleShape).background(palette.base).clickable(onClick = onSend),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.cd_send_voice), tint = palette.onBase, modifier = Modifier.size(20.dp))
+            Icon(Icons.Rounded.Stop, "Stop and transcribe", tint = palette.onBase, modifier = Modifier.size(20.dp))
         }
     }
 }

@@ -19,7 +19,7 @@ import java.util.UUID
  * connexion éclair avec l'appairage mémorisé de cet agent. Agent inconnu (retiré entre-temps) : rien ne part.
  */
 object QuickReply {
-    private val client by lazy { OkHttpClient() }
+    private val client by lazy { OkHttpClient.Builder().pingInterval(25, java.util.concurrent.TimeUnit.SECONDS).build() }
 
     suspend fun send(agent: String, text: String, chat: String = MAIN_CHAT): Boolean {
         if (AppContainer.agents.store.get(agent) == null) return false
@@ -41,14 +41,26 @@ object QuickReply {
      * Connexion éclair : `hello` sans rattrapage (last_seq immense, rien à rejouer), une trame,
      * puis attente de la trame de confirmation [done] avant de fermer.
      */
-    private suspend fun oneShot(agent: String, frame: String, done: (JSONObject) -> Boolean): Boolean {
+    suspend fun request(agent: String, frame: JSONObject, timeout: Long = 90000): JSONObject? {
+        val ref = UUID.randomUUID().toString()
+        var answer: JSONObject? = null
+        oneShot(agent, frame.put("ref", ref).toString(), timeout, hello = false) {
+            val match = it.optString("type") == "mobile_result" && it.optString("ref") == ref
+            if (match) answer = it
+            match
+        }
+        return answer
+    }
+
+    private suspend fun oneShot(agent: String, frame: String, timeout: Long = 15000, hello: Boolean = true, done: (JSONObject) -> Boolean): Boolean {
         val config = AppContainer.agents.store.get(agent)?.config ?: return false
         val confirmed = CompletableDeferred<Boolean>()
         val request = Request.Builder().url(config.url).header("Authorization", "Bearer ${config.token}").build()
         val socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(GatewayProtocol.hello(Long.MAX_VALUE / 2, foreground = false, pushToken = null))
-                webSocket.send(frame)
+                if (hello)
+                    webSocket.send(GatewayProtocol.hello(Long.MAX_VALUE / 2, foreground = false, pushToken = null))
+                if (!webSocket.send(frame)) confirmed.complete(false)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -56,12 +68,14 @@ object QuickReply {
                 if (done(reply)) confirmed.complete(true)
             }
 
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                confirmed.complete(false)
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 confirmed.complete(false)
             }
         })
-        val ok = withTimeoutOrNull(15_000) { confirmed.await() } ?: false
-        socket.close(1000, null)
-        return ok
+        return try { withTimeoutOrNull(timeout) { confirmed.await() } ?: false } finally { socket.cancel() }
     }
 }

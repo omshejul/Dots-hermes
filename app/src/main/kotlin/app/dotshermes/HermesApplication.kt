@@ -21,6 +21,7 @@ class HermesApplication : Application() {
         Notifications.createChannel(this)
         UpdateNotifications.createChannel(this)
         UpdateWorker.schedule(this)
+        app.dotshermes.push.ReminderHints.register(this)
 
         // Premier plan = au moins une activité visible. Le gateway ne pousse que quand l'app est cachée.
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -39,6 +40,9 @@ class HermesApplication : Application() {
     private fun onVisibility(foreground: Boolean) {
         AppContainer.inForeground = foreground
         AppContainer.chatRepository.setForeground(foreground)
-        if (foreground) Notifications.clear(this)
+        if (foreground) {
+            Notifications.clear(this)
+            app.dotshermes.push.ReminderHints.check(this)
+        }
     }
 }

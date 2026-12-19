@@ -34,6 +34,7 @@ import app.dotshermes.ui.agent.AgentSettings
 import app.dotshermes.analytics.Analytics
 import app.dotshermes.ui.chat.ChatScreen
 import app.dotshermes.ui.chat.VoiceControls
+import app.dotshermes.voice.Dictation
 import app.dotshermes.ui.chat.AttachmentControls
 import app.dotshermes.ui.activity.ActivitySheet
 import app.dotshermes.ui.screen.ScreenViewer
@@ -180,9 +181,9 @@ fun HermesApp(
                     voice = VoiceControls(
                         recording = recording,
                         playback = playback,
-                        onStartRecording = viewModel::startRecording,
-                        onSendRecording = viewModel::sendRecording,
-                        onCancelRecording = viewModel::cancelRecording,
+                        onStartRecording = { AppContainer.voicePlayer.stop(); Dictation.start(context) },
+                        onSendRecording = { Dictation.finish(context, false) },
+                        onCancelRecording = { Dictation.finish(context, true) },
                         onToggle = viewModel::toggleVoice,
                         onSeek = viewModel::seekVoice,
                     ),
@@ -287,7 +288,7 @@ fun HermesApp(
                         onOpenActivity = { agentSheetOpen = false; activityOpen = true },
                         onZenMode = viewModel::setZenMode,
                         onClear = viewModel::clearMain,
-                        onCleared = { agentSheetOpen = false },
+                        onCleared = { activeAgent?.let { Dictation.discard(context, it) }; agentSheetOpen = false },
                         onPalette = viewModel::setPalette,
                         onAccessory = viewModel::setAccessory,
                         appVersion = updater.currentVersion,

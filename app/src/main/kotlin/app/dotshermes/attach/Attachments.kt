@@ -84,3 +84,30 @@ fun decodePreview(file: File, maxSide: Int = 720): Bitmap? {
 
 /** « 12 kB », « 1.4 MB » / « 12 ko », « 1,4 Mo » : unités et séparateur décimal de la langue du téléphone. */
 fun formatSize(context: Context, bytes: Long): String = Formatter.formatShortFileSize(context, bytes)
+
+/** Bound decoded dimensions and total frame size for OkHttp's outgoing queue. */
+suspend fun sendAlbum(context: Context, agent: String, photos: List<Uri>, caption: String) = withContext(Dispatchers.IO) {
+    runCatching {
+        require(photos.size in 2..10)
+        val data = org.json.JSONArray()
+        for (uri in photos) {
+            val file = File.createTempFile("photo-", ".tmp", context.cacheDir)
+            try {
+                context.contentResolver.openInputStream(uri)!!.use { src -> file.outputStream().use { src.copyTo(it) } }
+                val bitmap = requireNotNull(decodePreview(file, 1152))
+                val bytes = java.io.ByteArrayOutputStream()
+                try {
+                    for (quality in listOf(90, 76, 60, 42)) {
+                        bytes.reset()
+                        check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality, bytes))
+                        if (bytes.size() <= 1000000) break
+                    }
+                    require(bytes.size() <= 1000000)
+                    data.put(java.util.Base64.getEncoder().encodeToString(bytes.toByteArray()))
+                } finally { bitmap.recycle() }
+            } finally { file.delete() }
+        }
+        val frame = org.json.JSONObject().put("type", "album").put("caption", caption).put("photos", data)
+        app.dotshermes.push.QuickReply.request(agent, frame)?.optBoolean("ok") == true
+    }.getOrDefault(false)
+}

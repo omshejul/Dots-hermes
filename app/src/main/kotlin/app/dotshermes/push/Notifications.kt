@@ -88,6 +88,22 @@ object Notifications {
      * Demande de feu vert : notification à part (une par commande), avec ses deux boutons.
      * La commande s'affiche en entier une fois dépliée : on décide en connaissance de cause.
      */
+    fun reminder(context: Context, agent: String, batch: String, body: String, group: Boolean) {
+        if (!canNotify(context)) return
+        val builder = approvalBuilder(context, agent, agentName(agent), body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body)).setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setTimeoutAfter(2 * 3600000L)
+        for ((action, label) in listOf("done" to "Done", "later" to "Later", "tomorrow" to "Tomorrow")) {
+            val intent = Intent(context, ReminderReceiver::class.java).setAction(action)
+                .setData(android.net.Uri.parse("menaka://reminder/$batch/$action"))
+                .putExtra("batch", batch).putExtra("agent", agent)
+            val pending = PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            builder.addAction(NotificationCompat.Action.Builder(0, if (group) "All: $label" else label, pending)
+                .setAuthenticationRequired(true).build())
+        }
+        NotificationManagerCompat.from(context).notify(batch, 4, builder.build())
+    }
+
     fun showApproval(context: Context, agent: String, approvalId: String, command: String) {
         if (!canNotify(context)) return
         fun answer(approved: Boolean) = NotificationCompat.Action.Builder(
