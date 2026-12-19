@@ -3,11 +3,12 @@ package app.dotshermes
 import android.app.Application
 import android.content.Intent
 import android.graphics.drawable.AdaptiveIconDrawable
-import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import androidx.compose.ui.graphics.toArgb
 import app.dotshermes.ui.AppearanceStore
 import app.dotshermes.ui.theme.DotPalettes
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -29,7 +30,9 @@ class LauncherIconTest {
             val entry = pm.queryIntentActivities(intent, 0).single().activityInfo
             assertEquals("app.dotshermes.Launcher_${palette.id}", entry.name)
             val icon = app.getDrawable(entry.icon) as AdaptiveIconDrawable
-            assertEquals(palette.base.toArgb(), (icon.background as ColorDrawable).color)
+            val gradient = icon.background as GradientDrawable
+            assertEquals(GradientDrawable.Orientation.TOP_BOTTOM, gradient.orientation)
+            assertArrayEquals(intArrayOf(palette.light.toArgb(), palette.base.toArgb(), palette.deep.toArgb()), gradient.colors)
         }
     }
 }
