@@ -58,7 +58,6 @@ fun MarkdownText(text: String, ink: Color, link: Color, modifier: Modifier = Mod
     val colors = MdColors(ink, link, ink.copy(alpha = 0.09f))
     val body = MaterialTheme.typography.bodyLarge.copy(color = ink)
     // Les couleurs de sélection suivent le thème pour rester lisibles en thème sombre.
-    // (Le SelectionContainer lui-même est posé par l'appelant, autour de la bulle.)
     val selectionColors = TextSelectionColors(
         handleColor = link,
         backgroundColor = ink.copy(alpha = 0.28f),

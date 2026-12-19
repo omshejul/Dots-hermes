@@ -119,6 +119,45 @@ class ZenRenderTest {
         Assert.assertEquals(2, taps)
     }
 
+    @Test @Config(qualifiers="w320dp-h640dp-mdpi")
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    fun holdShowsMenuBeforeTextSelection() {
+        AppContainer.init(RuntimeEnvironment.getApplication())
+        val text = "Your appointment is at four. " + "More details here. ".repeat(60)
+        val messages = listOf(ChatMessage("long", Sender.Agent, MessageContent.Text(text), Instant.now()))
+        val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = true))
+        lateinit var view: android.view.View
+        var reaction = ""
+        rule.setContent {
+            view = LocalView.current
+            CompositionLocalProvider(LocalDensity provides Density(1f, 1.3f)) {
+                DotsTheme(DotAppearance().palette, dark = false) {
+                    ChatScreen(state, ConnectionState.Connected("test",31), DotAppearance(), {}, {_,v->reaction=v}, {_,_->}, {_,_->}, {},
+                        VoiceControls(null, Playback(), {true}, {}, {}, {}, {_,_->}))
+                }
+            }
+        }
+        rule.onNodeWithText("Your appointment", substring=true).performTouchInput { longClick() }
+        rule.mainClock.advanceTimeBy(600)
+        for (label in listOf("Reply", "Copy", "Share", "Select text")) rule.onNodeWithText(label).assertIsDisplayed()
+        captureView(view, "hold")
+        rule.onNodeWithText("Select text").performClick()
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithText("Back").assertIsDisplayed()
+        val selection = rule.onNode(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.SetSelection) and hasText("Your appointment", substring = true))
+        selection.performTextInputSelection(androidx.compose.ui.text.TextRange(5, 16))
+        selection.assert(androidx.compose.ui.test.SemanticsMatcher.expectValue(
+            androidx.compose.ui.semantics.SemanticsProperties.TextSelectionRange,
+            androidx.compose.ui.text.TextRange(5, 16)))
+        captureView(view, "select")
+        rule.onNodeWithText("Back").performClick()
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithText("👍").performClick()
+        rule.mainClock.advanceTimeBy(500)
+        Assert.assertEquals("👍", reaction)
+        rule.onNodeWithText("Reply").assertDoesNotExist()
+    }
+
     @Test fun tapToCopyAndReply() {
         AppContainer.init(RuntimeEnvironment.getApplication())
         val messages = listOf(ChatMessage("u", Sender.User, MessageContent.Text("Lunch?"), Instant.now()),
@@ -135,6 +174,7 @@ class ZenRenderTest {
         }
         rule.onNodeWithText("Lunch?").performTouchInput { click() }
         rule.mainClock.advanceTimeBy(600)
+        captureView(view, "menu")
         rule.onNodeWithText("Copy").performClick()
         rule.mainClock.advanceTimeBy(600)
         rule.onNodeWithText("How about three?").performTouchInput { click() }

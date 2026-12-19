@@ -186,6 +186,7 @@ fun ChatScreen(
     val prefs = Dictation.prefs(context)
     val scope = rememberCoroutineScope()
     var uploading by remember { mutableStateOf(false) }
+    var menu by remember(agent, activeChat) { mutableStateOf<MessageTarget?>(null) }
     var reply by rememberSaveable(agent, activeChat) { mutableStateOf<String?>(null) }
     fun withReply(body: String) = reply?.let { "> $it\n\n$body" } ?: body
     var draft by rememberSaveable(agent, activeChat) {
@@ -262,17 +263,16 @@ fun ChatScreen(
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerHeight, bottom = composerHeight + 4.dp),
             ) {
                 items(state.rows, key = { it.key }, contentType = { it::class }) { row ->
-                    Box(Modifier.animateItem().fillMaxWidth()) {
+                    val lifted = menu?.takeIf { row is ChatRow.Bubble && row.message.id == it.message.id }
+                    val fade = if (lifted == null) Modifier else Modifier.graphicsLayer {
+                        alpha = 1f - (lifted.lift.value * 3f).coerceAtMost(1f)
+                    }
+                    Box(Modifier.animateItem().fillMaxWidth().then(fade)) {
                         when (row) {
                             is ChatRow.Day -> DaySeparator(dayLabel(row))
                             is ChatRow.Bubble -> MessageRow(
                                 row = row,
-                                onReply = { text ->
-                                    reply = text.lineSequence().joinToString(" ") { it.trim() }.trim().let {
-                                        if (it.length > 240) it.take(240) + "…" else it
-                                    }
-                                    suggestionsOpen = false
-                                },
+                                onMenu = { menu = it },
                                 speakerLook = if (row.showSpeaker) lookFor(row.message) else null,
                                 onReact = { emoji -> onReact(row.message.id, emoji) },
                                 onApproval = { approved -> onApproval(row.message.id, approved) },
@@ -350,7 +350,12 @@ fun ChatScreen(
                         }
                     }
                 }
-                reply?.let { quote ->
+                AnimatedContent(
+                    targetState = reply,
+                    transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(100)) },
+                    label = "reply-preview",
+                ) { quote ->
+                    if (quote == null) return@AnimatedContent
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
                         .background(Ink.AgentBubble, RoundedCornerShape(16.dp)).padding(start = 14.dp),
                         verticalAlignment = Alignment.CenterVertically) {
@@ -397,6 +402,17 @@ fun ChatScreen(
                     },
                 )
             }
+        }
+        menu?.let { target ->
+            MessageActions(target,
+                onDismiss = { menu = null },
+                onReact = { onReact(target.message.id, it) },
+                onReply = {
+                    val text = target.text.lineSequence().joinToString(" ") { it.trim() }.trim()
+                    reply = if (text.length > 240) text.take(240) + "…" else text
+                    suggestionsOpen = false
+                },
+            )
         }
     }
     if (roomSheetOpen) {

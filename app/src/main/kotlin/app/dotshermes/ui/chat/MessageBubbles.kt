@@ -1,29 +1,16 @@
 package app.dotshermes.ui.chat
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,25 +34,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.Delivery
 import app.dotshermes.data.model.MessageContent
@@ -79,7 +53,6 @@ import app.dotshermes.R
 import app.dotshermes.ui.formatTime
 import app.dotshermes.ui.DotAppearance
 
-private val QuickReactions = listOf("❤️", "👍", "😂", "😮", "🎉", "👀")
 
 @Composable
 fun MessageRow(
@@ -94,7 +67,7 @@ fun MessageRow(
     onTakeover: () -> Unit = {},
     /** Salon de groupe : la mascotte de qui parle, posée au-dessus de la bulle ; null hors salon. */
     speakerLook: DotAppearance? = null,
-    onReply: (String) -> Unit = {},
+    onMenu: (MessageTarget) -> Unit,
 ) {
     val message = row.message
     val fromUser = message.sender == Sender.User
@@ -104,7 +77,7 @@ fun MessageRow(
     ) {
         speakerLook?.let { SpeakerHeader(it) }
         when (val content = message.content) {
-            is MessageContent.Text -> TextBubble(message, content.text, fromUser, row.groupedWithPrev, row.groupedWithNext, onReact, onReply)
+            is MessageContent.Text -> TextBubble(message, content.text, fromUser, row.groupedWithPrev, row.groupedWithNext, onReact, onMenu)
             is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f))
             is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f))
             is MessageContent.Clarify -> ClarifyCard(content, onClarify, Modifier.fillMaxWidth(0.86f))
@@ -132,7 +105,7 @@ private fun receiptLabel(message: ChatMessage) = when (message.delivery) {
 
 /**
  * Bulle de texte. Les coins côté auteur se resserrent quand les bulles sont groupées (façon iMessage).
- * Appui long : barre de réactions ; double tap : ❤️ direct.
+ * Tap or hold opens message actions. Double tap sends a heart.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -143,13 +116,9 @@ private fun TextBubble(
     groupedWithPrev: Boolean,
     groupedWithNext: Boolean,
     onReact: (String) -> Unit,
-    onReply: (String) -> Unit,
+    onMenu: (MessageTarget) -> Unit,
 ) {
-    val clipboard = LocalClipboardManager.current
-    var actions by remember(message.id) { mutableStateOf(false) }
     val palette = LocalDotPalette.current
-    val haptics = LocalHapticFeedback.current
-    var pickerOpen by remember { mutableStateOf(false) }
 
     val round = 20.dp
     val tight = 6.dp
@@ -168,12 +137,8 @@ private fun TextBubble(
     val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
     val bubbleMaxWidth = if (screenWidthDp < 600.dp) 296.dp else (screenWidthDp * 0.72f).coerceIn(296.dp, 720.dp)
 
-    // Séparation des gestes : l'appui long SUR le texte sélectionne (menu Copier),
-    // l'appui long HORS texte ouvre le picker de réactions. Il faut donc savoir où
-    // tombe le doigt : on relève la zone de texte et l'origine de la bulle en
-    // coordonnées racine, puis on compare au point touché.
-    var textBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
-    var bubbleOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    var bounds by remember { mutableStateOf(Rect.Zero) }
+    fun openMenu() = onMenu(MessageTarget(message, text, bounds))
 
     Box {
         Box(
@@ -182,60 +147,18 @@ private fun TextBubble(
                 .widthIn(max = bubbleMaxWidth)
                 .clip(shape)
                 .background(if (fromUser) palette.base else Ink.AgentBubble)
-                .onGloballyPositioned { bubbleOriginInRoot = it.positionInRoot() }
-                // combinedClickable SANS onLongClick : c'était lui qui volait l'appui long
-                // au SelectionContainer (le picker d'émojis s'ouvrait au lieu du sélecteur).
+                .onGloballyPositioned { bounds = it.boundsInRoot() }
                 .combinedClickable(
-                    onClick = { actions = true },
+                    onClick = ::openMenu,
+                    onLongClick = ::openMenu,
                     onDoubleClick = { onReact("❤️") },
                 )
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val press = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                            try {
-                                awaitLongPressOrCancellation(down.id)
-                            } catch (e: PointerEventTimeoutCancellationException) {
-                                null
-                            }
-                        }
-                        if (press != null) {
-                            val rootPoint = bubbleOriginInRoot + press.position
-                            val onText = textBoundsInRoot?.contains(rootPoint) == true
-                            if (!onText) {
-                                // Hors du texte : c'est le geste « réactions ».
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                pickerOpen = true
-                                press.consume()
-                            }
-                            // Sur le texte : on ne consomme PAS, pour laisser
-                            // SelectionContainer détecter l'appui long et afficher le menu Copier.
-                        }
-                    }
-                }
                 .padding(horizontal = 14.dp, vertical = 9.dp),
         ) {
             val ink = if (fromUser) palette.onBase else Ink.Primary
             // L'utilisateur tape du texte simple ; l'agent répond en markdown complet.
-            SelectionContainer {
-                Box(Modifier.onGloballyPositioned { textBoundsInRoot = it.boundsInRoot() }) {
-                    if (fromUser) {
-                        Text(text, style = MaterialTheme.typography.bodyLarge, color = ink)
-                    } else {
-                        MarkdownText(text, ink = ink, link = palette.deep)
-                    }
-                }
-            }
-        }
-        DropdownMenu(expanded = actions, onDismissRequest = { actions = false }, containerColor = Ink.Raised) {
-            DropdownMenuItem(text = { Text("Copy", color = Ink.Primary) }, onClick = {
-                actions = false
-                clipboard.setText(AnnotatedString(text))
-            })
-            DropdownMenuItem(text = { Text("Reply", color = Ink.Primary) }, onClick = {
-                actions = false
-                onReply(text)
-            })
+            if (fromUser) Text(text, style = MaterialTheme.typography.bodyLarge, color = ink)
+            else MarkdownText(text, ink = ink, link = palette.deep)
         }
         if (reactions.isNotEmpty()) {
             // Comme dans Dots : la réaction mord sur le coin supérieur, côté opposé à l'alignement.
@@ -246,17 +169,7 @@ private fun TextBubble(
                     .offset(x = if (fromUser) (-8).dp else 8.dp),
             )
         }
-        if (pickerOpen) {
-            ReactionPicker(
-                selected = message.reactions[Sender.User],
-                anchorEnd = fromUser,
-                onPick = { emoji ->
-                    pickerOpen = false
-                    onReact(emoji)
-                },
-                onDismiss = { pickerOpen = false },
-            )
-        }
+
     }
 }
 
@@ -277,51 +190,6 @@ private fun ReactionBadge(emojis: List<String>, modifier: Modifier = Modifier) {
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         emojis.forEach { Text(it, fontSize = 15.sp) }
-    }
-}
-
-@Composable
-private fun ReactionPicker(
-    selected: String?,
-    anchorEnd: Boolean,
-    onPick: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val palette = LocalDotPalette.current
-    val offsetY = with(LocalDensity.current) { -64.dp.roundToPx() }
-    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
-    Popup(
-        alignment = if (anchorEnd) Alignment.TopEnd else Alignment.TopStart,
-        offset = IntOffset(0, offsetY),
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true),
-    ) {
-        AnimatedVisibility(
-            visibleState = visible,
-            enter = scaleIn(initialScale = 0.7f, transformOrigin = TransformOrigin(if (anchorEnd) 1f else 0f, 1f)) + fadeIn(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .padding(8.dp)
-                    .shadow(16.dp, CircleShape)
-                    .clip(CircleShape)
-                    .background(Ink.Raised)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-            ) {
-                QuickReactions.forEach { emoji ->
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(if (emoji == selected) palette.light else Color.Transparent)
-                            .clickable { onPick(emoji) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(emoji, fontSize = 22.sp)
-                    }
-                }
-            }
-        }
     }
 }
 

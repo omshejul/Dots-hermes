@@ -1,0 +1,188 @@
+package app.dotshermes.ui.chat
+
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import app.dotshermes.data.model.ChatMessage
+import app.dotshermes.data.model.Sender
+import app.dotshermes.ui.theme.Ink
+import app.dotshermes.ui.theme.LocalDotPalette
+import kotlinx.coroutines.launch
+
+data class MessageTarget(val message: ChatMessage, val text: String, val bounds: Rect) {
+    val lift = Animatable(0f)
+}
+
+@Composable
+fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (String) -> Unit, onReply: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val palette = LocalDotPalette.current
+    val outgoing = target.message.sender == Sender.User
+    val scope = rememberCoroutineScope()
+    val progress = target.lift
+    var closing by remember { mutableStateOf(false) }
+    var selecting by remember { mutableStateOf(false) }
+    var picked by remember { mutableStateOf<String?>(null) }
+    val focus = LocalFocusManager.current
+    LaunchedEffect(Unit) {
+        focus.clearFocus()
+        progress.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
+    }
+    fun close(action: () -> Unit = {}) {
+        if (closing) return
+        closing = true
+        scope.launch {
+            progress.animateTo(0f, tween(155, easing = FastOutLinearInEasing))
+            onDismiss()
+            action()
+        }
+    }
+    fun copy(value: String) = close { clipboard.setText(AnnotatedString(value)) }
+    BackHandler { if (selecting) selecting = false else close() }
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.matchParentSize().graphicsLayer { alpha = progress.value }
+            .background(Color.Black.copy(alpha = if (Ink.dark) 0.62f else 0.36f))
+            .pointerInput(Unit) { detectTapGestures { close() } })
+        AnimatedContent(
+            targetState = selecting,
+            modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(14.dp),
+            transitionSpec = { (fadeIn(tween(150)) + scaleIn(initialScale = 0.96f)) togetherWith
+                (fadeOut(tween(120)) + scaleOut(targetScale = 0.96f)) },
+            label = "message-selection",
+        ) { selection ->
+            if (selection) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    SelectMessageText(target.text, Modifier.graphicsLayer { alpha = progress.value },
+                        onCopy = ::copy, onBack = { selecting = false })
+                }
+            } else {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val density = LocalDensity.current
+                    val topInset = WindowInsets.safeDrawing.getTop(density) + with(density) { 14.dp.roundToPx() }
+                    var height by remember { mutableIntStateOf(0) }
+                    val start = target.bounds.top - topInset - with(density) { 64.dp.toPx() }
+                    val end = start.coerceIn(0f, (constraints.maxHeight - height).coerceAtLeast(0).toFloat())
+                    val edge = if (outgoing) 1f else 0f
+                    fun Modifier.reveal(delay: Float, pivot: Float) = graphicsLayer {
+                        val fraction = ((progress.value - delay) / (1f - delay)).coerceIn(0f, 1f)
+                        transformOrigin = TransformOrigin(edge, pivot)
+                        scaleX = 0.88f + fraction * 0.12f
+                        scaleY = scaleX
+                        alpha = fraction
+                    }
+                    Column(
+                        Modifier.align(if (outgoing) Alignment.TopEnd else Alignment.TopStart)
+                            .onSizeChanged { height = it.height }
+                            .graphicsLayer {
+                                translationY = (start - end).coerceIn(-size.height, size.height) * (1f - progress.value) + end
+                                alpha = if (height == 0) 0f else 1f
+                            }
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(Modifier.reveal(0.14f, 1f).widthIn(max = 300.dp).fillMaxWidth()
+                            .clip(CircleShape).background(Ink.Raised).padding(3.dp)) {
+                            for (emoji in listOf("❤️", "👍", "👎", "😂", "😮", "😢")) {
+                                val pop by animateFloatAsState(if (picked == emoji) 1.24f else 1f,
+                                    tween(85), label = "reaction-pop")
+                                Box(Modifier.weight(1f).height(48.dp).graphicsLayer {
+                                    scaleX = pop
+                                    scaleY = pop
+                                }.clip(CircleShape)
+                                    .background(if (target.message.reactions[Sender.User] == emoji) palette.light else Color.Transparent)
+                                    .clickable { picked = emoji; close { onReact(emoji) } }, contentAlignment = Alignment.Center) {
+                                    Text(emoji, fontSize = 23.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                        Text(target.text, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                            color = if (outgoing) palette.onBase else Ink.Primary, style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.widthIn(max = 296.dp).graphicsLayer {
+                                alpha = (progress.value * 3f).coerceAtMost(1f)
+                            }.background(if (outgoing) palette.base else Ink.AgentBubble, RoundedCornerShape(20.dp))
+                                .padding(horizontal = 14.dp, vertical = 9.dp))
+                        Column(Modifier.reveal(0.35f, 0f).width(202.dp)
+                            .clip(RoundedCornerShape(22.dp)).background(Ink.Raised).padding(vertical = 4.dp)) {
+                            Action("Reply", Icons.AutoMirrored.Rounded.Reply) { close(onReply) }
+                            Action("Copy", Icons.Rounded.ContentCopy) { copy(target.text) }
+                            Action("Select text", Icons.Rounded.SelectAll) { selecting = true }
+                            Action("Share", Icons.Rounded.Share) {
+                                close {
+                                    val share = Intent(Intent.ACTION_SEND).setType("text/plain")
+                                        .putExtra(Intent.EXTRA_TEXT, target.text)
+                                    context.startActivity(Intent.createChooser(share, null))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Action(label: String, icon: ImageVector, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp)
+        .padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(21.dp), tint = Ink.Primary)
+        Spacer(Modifier.width(16.dp))
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = Ink.Primary)
+    }
+}
+
+@Composable
+private fun SelectMessageText(text: String, modifier: Modifier, onCopy: (String) -> Unit, onBack: () -> Unit) {
+    var value by remember(text) { mutableStateOf(TextFieldValue(text, TextRange(0, text.length))) }
+    val focus = remember { FocusRequester() }
+    Column(modifier.widthIn(max = 480.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp))
+        .background(Ink.Raised).padding(18.dp)) {
+        Text("Select text", style = MaterialTheme.typography.titleMedium, color = Ink.Primary)
+        Spacer(Modifier.height(14.dp))
+        BasicTextField(value, { value = it }, readOnly = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink.Primary),
+            modifier = Modifier.weight(1f, fill = false).fillMaxWidth().focusRequester(focus))
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onBack) { Text("Back", color = Ink.Secondary) }
+            TextButton(enabled = !value.selection.collapsed, onClick = {
+                onCopy(text.substring(value.selection.min, value.selection.max))
+            }) { Text("Copy", color = if (value.selection.collapsed) Ink.Tertiary else LocalDotPalette.current.deep) }
+        }
+    }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+}
