@@ -180,7 +180,7 @@ fun HermesApp(
                     connection = connection as? ConnectionState.Connected,
                     appearance = look.appearance,
                     onSend = { text ->
-                        if (!demo && activeChat == app.dotshermes.data.model.MAIN_CHAT &&
+                        if (!demo && (connection as? ConnectionState.Connected)?.online != true && activeChat == app.dotshermes.data.model.MAIN_CHAT &&
                             app.dotshermes.places.parsePlaceCommand(text) != null) placeInput = text
                         else viewModel.send(text)
                     },
@@ -233,6 +233,8 @@ fun HermesApp(
         }
 
 
+        val remotePlace by app.dotshermes.places.PlaceRequest.pending.collectAsStateWithLifecycle()
+        remotePlace?.let { request -> key(request) { app.dotshermes.places.PlacePrompt(request) } }
         placeInput?.let { input ->
             app.dotshermes.places.parsePlaceCommand(input)?.let { command ->
                 app.dotshermes.places.PlaceDialog(command) { placeInput = null }

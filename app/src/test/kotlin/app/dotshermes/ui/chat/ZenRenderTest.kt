@@ -42,6 +42,21 @@ class ZenRenderTest {
     @Test fun light() = render(false)
     @Test @Config(qualifiers="w320dp-h640dp-mdpi") fun compact() = render(true)
 
+    @Test fun unknownWorkOpensSearchableMap() {
+        val request = app.dotshermes.places.PlaceRequest(
+            app.dotshermes.places.PlaceCommand("work", true, "You’ve left work."), "add", "") {}
+        rule.setContent {
+            DotsTheme(DotAppearance().palette, dark = true) { app.dotshermes.places.PlacePrompt(request) }
+        }
+        rule.onNodeWithText("Where do you work?").assertIsDisplayed()
+        rule.onNodeWithText("Choose on map").performClick()
+        rule.onNodeWithText("Address or landmark").assertIsDisplayed()
+        rule.onNodeWithText("Search").assertIsDisplayed()
+        rule.onNodeWithText("Save place").assertIsNotEnabled()
+        rule.onNodeWithText("Cancel").performClick()
+        rule.onNodeWithText("Where do you work?").assertIsDisplayed()
+    }
+
     @Test fun floatingHeaderMatchesRegularChat() {
         AppContainer.init(RuntimeEnvironment.getApplication())
         val zen = mutableStateOf(true)

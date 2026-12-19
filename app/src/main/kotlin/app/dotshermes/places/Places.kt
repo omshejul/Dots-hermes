@@ -27,13 +27,13 @@ internal fun Context.backgroundLocation() = Build.VERSION.SDK_INT < 29 ||
     checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
 
 internal data class Point(val lat: Double, val lng: Double)
-internal data class Rule(val id: String, val command: PlaceCommand, val point: Point) {
-    fun encode() = JSONObject().put("place", command.place).put("leave", command.leave)
-        .put("task", command.task).put("repeat", command.repeat).put("lat", point.lat).put("lng", point.lng).toString()
+internal data class Rule(val id: String, val command: PlaceCommand, val point: Point, val radius: Float = RADIUS) {
+    fun encode() = JSONObject().put("radius", radius.toDouble()).put("place", command.place).put("leave", command.leave)
+        .put("after", command.after).put("task", command.task).put("repeat", command.repeat).put("lat", point.lat).put("lng", point.lng).toString()
     companion object {
         fun decode(id: String, data: String) = JSONObject(data).run {
-            Rule(id, PlaceCommand(getString("place"), getBoolean("leave"), getString("task"), getBoolean("repeat")),
-                Point(getDouble("lat"), getDouble("lng")))
+            Rule(id, PlaceCommand(getString("place"), getBoolean("leave"), getString("task"), getBoolean("repeat"), optString("after")),
+                Point(getDouble("lat"), getDouble("lng")), optDouble("radius", 150.0).toFloat())
         }
     }
 }
@@ -52,12 +52,15 @@ internal class Places(private val context: Context) {
         PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
 
     fun remove(id: String) {
-        store.edit().remove("rule:$id").remove("fired:$id").commit()
+        store.edit().remove("rule:$id").remove("entered:$id").remove("fired:$id").commit()
         runCatching { LocationServices.getGeofencingClient(context).removeGeofences(listOf(id)) }
     }
 
-    fun add(c: PlaceCommand, point: Point, done: (Boolean) -> Unit) {
-        val rule = rules().firstOrNull { it.command == c && (c.place != "here" || it.point == point) }
+    fun add(c: PlaceCommand, point: Point, editId: String = "", done: (Boolean) -> Unit) {
+        val rule = if (editId.isNotEmpty()) {
+            if (rules().none { it.id == editId }) return done(false)
+            Rule(editId, c, point)
+        } else rules().firstOrNull { it.command == c && (c.place != "here" || it.point == point) }
             ?: Rule(UUID.randomUUID().toString(), c, point)
         register(listOf(rule)) { ok ->
             val saved = ok && store.edit().putString("rule:${rule.id}", rule.encode()).commit()
@@ -71,10 +74,10 @@ internal class Places(private val context: Context) {
         if (rules.isEmpty()) return done(true)
         if (!context.fineLocation() || !context.backgroundLocation()) return done(false)
         val request = GeofencingRequest.Builder().setInitialTrigger(0)
-        for ((id, c, p) in rules) {
-            val fence = Geofence.Builder().setRequestId(id).setCircularRegion(p.lat, p.lng, 150f)
+        for ((id, c, p, radius) in rules) {
+            val fence = Geofence.Builder().setRequestId(id).setCircularRegion(p.lat, p.lng, radius)
                 .setExpirationDuration(Geofence.NEVER_EXPIRE)
-                .setTransitionTypes(if (c.leave) Geofence.GEOFENCE_TRANSITION_EXIT else Geofence.GEOFENCE_TRANSITION_DWELL)
+                .setTransitionTypes(if (c.leave) Geofence.GEOFENCE_TRANSITION_EXIT else Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_DWELL)
                 .setLoiteringDelay(120000)
             request.addGeofence(fence.build())
         }
@@ -85,11 +88,20 @@ internal class Places(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun deliver(id: String, transition: Int, now: Long) {
+    fun deliver(id: String, transition: Int, now: Long, crossing: Long = now) {
         val rule = store.getString("rule:$id", null)?.let { Rule.decode(id, it) } ?: return
         val c = rule.command
+        if (!c.leave && transition == Geofence.GEOFENCE_TRANSITION_ENTER) {
+            store.edit().putLong("entered:$id", crossing).apply()
+            return
+        }
         if (transition != (if (c.leave) Geofence.GEOFENCE_TRANSITION_EXIT else Geofence.GEOFENCE_TRANSITION_DWELL)) return
         if (!context.reminderAlertsEnabled()) return
+        if (c.after.isNotEmpty()) {
+            val time = if (c.leave) crossing else store.getLong("entered:$id", crossing)
+            val local = java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.systemDefault()).toLocalTime()
+            if (local < java.time.LocalTime.parse(c.after)) return
+        }
         val last = store.getLong("fired:$id", 0L)
         if (last > 0 && now - last in 0..300000L) return
         val open = PendingIntent.getActivity(context, 412, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -99,6 +111,10 @@ internal class Places(private val context: Context) {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true).setContentIntent(open).build()
         context.getSystemService(NotificationManager::class.java).notify(id, 412, notification)
+        if (context.applicationContext is app.dotshermes.HermesApplication) {
+            runCatching { PlaceMessage.send(context, c.task.orEmpty(), now) }
+                .onFailure { android.util.Log.w("Menaka", "Could not queue location message", it) }
+        }
         if (c.repeat) store.edit().putLong("fired:$id", now).commit() else remove(id)
     }
 }
@@ -115,7 +131,9 @@ class PlaceReceiver : BroadcastReceiver() {
             if (event.errorCode == GeofenceStatusCodes.GEOFENCE_NOT_AVAILABLE) RestorePlaces.enqueue(context)
             return
         }
-        event.triggeringGeofences?.forEach { places.deliver(it.requestId, event.geofenceTransition, System.currentTimeMillis()) }
+        val now = System.currentTimeMillis()
+        val crossing = event.triggeringLocation?.time?.takeIf { it in 1..now } ?: now
+        event.triggeringGeofences?.forEach { places.deliver(it.requestId, event.geofenceTransition, now, crossing) }
     }
 }
 

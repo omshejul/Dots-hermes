@@ -42,6 +42,29 @@ class PlacesTest {
     private val manager get() = app.getSystemService(NotificationManager::class.java)
     private val p = Point(18.1, 73.2)
 
+    @Test fun radiusAndPrivacy() {
+        val places = seed(false)
+        val rule = places.rules().single()
+        assertEquals(100f, rule.radius)
+        val old = org.json.JSONObject(rule.encode()).apply { remove("radius"); remove("after") }
+        assertEquals(150f, Rule.decode("old", old.toString()).radius)
+        val info = places.summary().getJSONArray("reminders").getJSONObject(0)
+        assertEquals(100, info.getInt("radius_m"))
+        assertFalse(info.has("lat") || info.has("lng") || info.has("point"))
+    }
+    @Test fun timeGateChecksArrivalBeforeDwell() {
+        shadowOf(manager).setNotificationsEnabled(true)
+        val rule = Rule("arrival", PlaceCommand("home", false, "Call", after = "19:00"), p)
+        app.getSharedPreferences("local_places", 0).edit().putString("rule:arrival", rule.encode()).commit()
+        val t = java.time.LocalDate.now().atTime(19, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val places = Places(app)
+        places.deliver("arrival", Geofence.GEOFENCE_TRANSITION_ENTER, t - 60000)
+        places.deliver("arrival", Geofence.GEOFENCE_TRANSITION_DWELL, t + 60000)
+        assertTrue(manager.activeNotifications.isEmpty())
+        places.deliver("arrival", Geofence.GEOFENCE_TRANSITION_ENTER, t + 3600000)
+        places.deliver("arrival", Geofence.GEOFENCE_TRANSITION_DWELL, t + 3720000)
+        assertEquals(1, manager.activeNotifications.size)
+    }
     @Test fun saveAndForget() {
         assertTrue(Places(app).save("home", p))
         assertEquals(p, Places(app).point("home"))

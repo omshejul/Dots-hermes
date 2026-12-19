@@ -717,7 +717,14 @@ class DotsAdapter(BasePlatformAdapter):
             from .reminders import Reminders
             self.reminders = Reminders(self, _gateway_runner_ref(), get_hermes_home())
             self._reminder_loop = asyncio.create_task(self.reminders.run())
-            from .heartbeat import heartbeat
+            from .heartbeat import HeartbeatSchedule, heartbeat
+            self.heartbeat_schedule = HeartbeatSchedule(self.reminders.db)
+            from .place_bridge import PlaceBridge
+            self.places = PlaceBridge(self)
+            try:
+                await self.places.start(get_hermes_home())
+            except OSError:
+                logger.exception("Could not start place tools")
             self._heartbeat_loop = asyncio.create_task(heartbeat(self.reminders))
         _set_live_adapter(self)
         self._usage_task = asyncio.create_task(self._usage_loop())
@@ -727,6 +734,8 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def disconnect(self) -> None:
         self._running = False
+        if getattr(self, "places", None):
+            self.places.close()
         if getattr(self, "_reminder_loop", None):
             self._reminder_loop.cancel()
         if getattr(self, "_heartbeat_loop", None):
@@ -878,7 +887,11 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def _on_frame(self, frame: dict[str, Any], ws: "web.WebSocketResponse") -> None:
         kind = frame.get("type")
+        if kind == "place_result" and hasattr(self, "places"):
+            self.places.receive(ws, frame)
+            return
         if kind == "hello":
+            self._clients[ws]["places"] = frame.get("places") is True
             self._clients[ws]["foreground"] = bool(frame.get("foreground", True))
             if frame.get("lang"):
                 self._set_language(frame["lang"])
@@ -913,6 +926,9 @@ class DotsAdapter(BasePlatformAdapter):
         elif kind == "dot_update":
             if self._dots.update(str(frame.get("id") or ""), frame.get("dot") or {}):
                 await self._push_dots()
+        elif kind == "place_message" and hasattr(self, "places") and self._clients[ws].get("web") is None:
+            self._clients[ws]["foreground"] = False
+            await self.places.message(frame, ws)
         elif kind in ("reminder_check", "reminder_action", "dictate", "album"):
             if self._clients[ws].get("web") is not None or not hasattr(self, "reminders"):
                 return

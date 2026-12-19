@@ -547,7 +547,9 @@ class GatewayChatRepository(
                 _connection.value = ConnectionState.Connecting(context.getString(R.string.gateway_syncing))
             }
             helloSentAt = SystemClock.elapsedRealtime()
-            webSocket.send(GatewayProtocol.hello(lastSeq, foreground, pushToken))
+            val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken))
+            if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) hello.put("places", true)
+            webSocket.send(hello.toString())
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -675,6 +677,14 @@ class GatewayChatRepository(
                 // La liste arrive juste après : on prépare la conversation (vide, donc chargée) et on l'ouvre.
                 updateChat(id) { it.copy(loaded = true) }
                 _activeChat.value = id
+            }
+            "place_request" -> {
+                val origin = socket ?: return
+                if (config?.url != app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL || !foreground || !shown || _activeChat.value != MAIN_CHAT) return
+                val ref = frame.optString("ref")
+                app.dotshermes.places.PlaceRequest.accept(context, frame.optJSONObject("args") ?: return) { result ->
+                    origin.send(JSONObject().put("type", "place_result").put("ref", ref).put("result", result).toString())
+                }
             }
             "reminder_hint" -> app.dotshermes.push.ReminderHints.sync(context, _serverAgent.value?.id.orEmpty(), frame.optLong("next_ms"))
             "main_cleared" -> {

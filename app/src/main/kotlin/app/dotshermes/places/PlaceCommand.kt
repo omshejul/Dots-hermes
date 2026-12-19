@@ -3,7 +3,8 @@ package app.dotshermes.places
 import java.util.Locale
 
 internal data class PlaceCommand(
-    val place: String, val leave: Boolean = false, val task: String? = null, val repeat: Boolean = false
+    val place: String, val leave: Boolean = false, val task: String? = null, val repeat: Boolean = false,
+    val after: String = ""
 )
 
 internal fun placeKey(name: String): String {
@@ -28,8 +29,9 @@ private val leading = Regex("""(?:remind me )?$trigger$NAME(?:[,;:]\s*(?:please 
 
 internal fun parsePlaceCommand(input: String): PlaceCommand? {
     if (input.length > 1200 || input.startsWith(">")) return null
-    val s = input.trim().trimEnd('.', '!', '?').replace(Regex("""\s+"""), " ")
+    val spoken = input.trim().trimEnd('.', '!', '?').replace(Regex("""\s+"""), " ")
         .replace(Regex("""^(?:hey )?(?:menaka[, ]+)?(?:(?:can|could|would) you )?(?:please )?""", RegexOption.IGNORE_CASE), "")
+    val s = spoken.replace(Regex("""\b(text|message|ping) me\b""", RegexOption.IGNORE_CASE), "remind me")
     val save = (savePlace.matchEntire(s) ?: reverseSave.matchEntire(s) ?: familiar.matchEntire(s))?.groupValues?.get(1)
     if (save != null) {
         val key = placeKey(save)
@@ -41,6 +43,10 @@ internal fun parsePlaceCommand(input: String): PlaceCommand? {
     val (task, whenWord, verb, name) = if (end != null) m.drop(1) else listOf(m.getOrElse(4) { "" }, m[1], m[2], m[3])
     val key = placeKey(name)
     if (key.isEmpty() || key.contains(Regex("""\b(?:tomorrow|today|after|before|tonight)\b"""))) return null
-    return PlaceCommand(key, verb.lowercase() in listOf("leave","exit","depart from","head out of","go out of"),
-        task, whenWord.equals("whenever", true) || whenWord.equals("every time", true))
+    val leave = verb.lowercase() in listOf("leave","exit","depart from","head out of","go out of")
+    val text = if (task.isEmpty() && spoken != s) {
+        val where = if (key == "here") "this location" else key
+        if (leave) "You’ve left $where." else "You’ve arrived at $where."
+    } else task
+    return PlaceCommand(key, leave, text, whenWord.equals("whenever", true) || whenWord.equals("every time", true))
 }

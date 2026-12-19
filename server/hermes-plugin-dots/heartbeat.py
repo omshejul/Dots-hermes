@@ -185,6 +185,8 @@ async def tick(r):
     if r.busy() or seq != r.hist.seq:
         return
     now = int(time.time())
+    if hasattr(r.a, "heartbeat_schedule"):
+        r.a.heartbeat_schedule.observe(results, now)
     recent = r.hist.page("owner", None, 6)[0]
     if any(now - m.get("ts", 0)/1000 < 180 for m in recent if m.get("type") == "message"):
         return
@@ -207,10 +209,70 @@ async def tick(r):
     await r.a.send("owner", body)
 
 
+class HeartbeatSchedule:
+    """Only the scheduler chooses intervals. Store opaque identifiers, never message text."""
+    def __init__(self, db):
+        self.db = db
+        self.changed = asyncio.Event()
+        db.execute("CREATE TABLE IF NOT EXISTS heartbeat_signals (source TEXT, ident TEXT, expires INTEGER, PRIMARY KEY(source,ident))")
+
+    def observe(self, results, now):
+        self.db.execute("DELETE FROM heartbeat_signals WHERE expires < ?", (now - 86400,))
+        for source in ("calendar", "whatsapp", "delegated"):
+            if source not in results:  # A failed read should not clear a valid signal.
+                continue
+            live = set()
+            for flag, ident, _ in results[source]:
+                if source == "calendar" and 0 < flag - now <= 2700:
+                    end = int(flag)
+                elif source == "whatsapp" and flag:
+                    end = now + 1200
+                elif source == "delegated" and flag == "needs your input":
+                    end = now + 1800
+                else:
+                    continue
+                live.add(ident)
+                self.db.execute("INSERT OR IGNORE INTO heartbeat_signals VALUES (?,?,?)", (source, ident, end))
+            for (ident,) in self.db.execute("SELECT ident FROM heartbeat_signals WHERE source=? AND expires>?", (source, now)).fetchall():
+                if ident not in live:
+                    self.db.execute("UPDATE heartbeat_signals SET expires=? WHERE source=? AND ident=?", (now, source, ident))
+
+    def context(self, situation):
+        now = int(time.time())
+        if situation == "resolved":
+            self.db.execute("DELETE FROM heartbeat_signals WHERE source='chat'")
+        elif situation in ("imminent_deadline", "awaiting_reply"):
+            end = now + (1200 if situation == "imminent_deadline" else 1800)
+            self.db.execute("DELETE FROM heartbeat_signals WHERE source='chat' AND expires<=?", (now,))
+            self.db.execute("INSERT OR IGNORE INTO heartbeat_signals VALUES ('chat',?,?)", (situation, end))
+        else:
+            return {"error": "Unknown situation"}
+        self.changed.set()
+        return {"status": "assessed", "interval_minutes": self.interval(now)}
+
+    def interval(self, now):
+        cadence = 30
+        for source, ident, end in self.db.execute("SELECT source,ident,expires FROM heartbeat_signals WHERE expires>?", (now,)):
+            urgent = (source == "whatsapp" or (source == "chat" and ident == "imminent_deadline")
+                      or (source == "calendar" and end - now <= 900))
+            cadence = min(cadence, 5 if urgent else 10)
+        return cadence
+
+
 async def heartbeat(reminders):
-    log.info("Menaka heartbeat active, every 30 minutes")
+    schedule = reminders.a.heartbeat_schedule
+    log.info("Menaka heartbeat active, every %d minutes", schedule.interval(time.time()))
     while True:
-        await asyncio.sleep(1800 - time.time() % 1800)
+        schedule.changed.clear()
+        now = time.time()
+        seconds = schedule.interval(now) * 60
+        due = now + seconds - now % seconds
+        try:
+            await asyncio.wait_for(schedule.changed.wait(), due - now)
+            continue
+        except asyncio.TimeoutError:
+            if schedule.changed.is_set():
+                continue
         try:
             await tick(reminders)
         except Exception as exc:

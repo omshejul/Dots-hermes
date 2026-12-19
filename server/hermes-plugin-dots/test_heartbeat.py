@@ -102,3 +102,39 @@ class Check(IsolatedAsyncioTestCase):
             self.assertEqual(h.whatsapp(root,self.now),[])
             read.return_value["data"]["messages"].insert(0,dict(m,FromMe=True))
             self.assertEqual(h.whatsapp(root,self.now),[])
+
+
+class ScheduleTest(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:", isolation_level=None)
+        self.addCleanup(self.db.close)
+        self.schedule = h.HeartbeatSchedule(self.db)
+
+    def test_calendar_accelerates_and_expires(self):
+        self.schedule.observe({"calendar": [(2200,"evt","meeting")]}, 100)
+        self.assertEqual(self.schedule.interval(100), 10)
+        self.assertEqual(h.HeartbeatSchedule(self.db).interval(1400), 5)
+        self.assertEqual(self.schedule.interval(2200), 30)
+
+    def test_urgent_message_cannot_prolong_itself(self):
+        data = {"whatsapp": [(True, "a", "urgent")]}
+        self.schedule.observe(data, 100)
+        self.assertEqual(self.schedule.interval(100), 5)
+        self.schedule.observe(data, 1301)
+        self.assertEqual(self.schedule.interval(1301), 30)
+
+    def test_resolved_and_failed_source(self):
+        self.schedule.observe({"delegated": [("needs your input","abc","input")]}, 100)
+        self.schedule.observe({}, 150)
+        self.assertEqual(self.schedule.interval(151), 10)
+        self.schedule.observe({"delegated": []}, 200)
+        self.assertEqual(self.schedule.interval(201), 30)
+
+    def test_chat_context(self):
+        with patch.object(h.time, "time", return_value=100):
+            self.assertIn("error", self.schedule.context("every minute"))
+            self.assertEqual(self.schedule.context("awaiting_reply")["interval_minutes"], 10)
+            self.assertEqual(self.schedule.context("imminent_deadline")["interval_minutes"], 5)
+            self.assertEqual(self.schedule.interval(1400), 10)
+            self.assertEqual(self.schedule.interval(1900), 30)
+            self.assertEqual(self.schedule.context("resolved")["interval_minutes"], 30)

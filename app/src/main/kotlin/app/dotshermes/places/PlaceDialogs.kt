@@ -34,12 +34,14 @@ internal fun PlaceCommand.label(): String {
 
 @SuppressLint("MissingPermission")
 @Composable
-internal fun PlaceDialog(command: PlaceCommand, close: () -> Unit) {
+internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: (() -> Unit)? = null, close: () -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext
     val places = remember { Places(app) }
     val named = command.place != "here"
-    val saved = places.point(command.place)
+    var chosenName by remember { mutableStateOf(command.place) }
+    val saved = if (editId.isNotEmpty() && !named) places.rules().find { it.id == editId }?.point else places.point(chosenName)
+    var choosing by remember { mutableStateOf(false) }
     val reminder = command.task != null
     var task by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(command.task.orEmpty()) }
     var busy by remember { mutableStateOf(false) }
@@ -67,7 +69,7 @@ internal fun PlaceDialog(command: PlaceCommand, close: () -> Unit) {
         try { context.startActivity(intent) } catch (_: android.content.ActivityNotFoundException) { error = "Open Menaka in Android settings." }
     }
     fun applyPoint(point: Point) {
-        if (named && (saved == null || !reminder) && !places.save(command.place, point)) {
+        if (named && (saved == null || !reminder) && !places.save(chosenName, point)) {
             busy = false
             error = "Couldn’t save the place. Try again."
             return
@@ -79,9 +81,9 @@ internal fun PlaceDialog(command: PlaceCommand, close: () -> Unit) {
                 return
             }
             Toast.makeText(app, if (reminder) "Reminder set · ${command.label()}" else "Saved ${command.place}", Toast.LENGTH_LONG).show()
-            close()
+            (onSaved ?: close)()
         }
-        if (reminder) places.add(command.copy(task = task.trim()), point, ::finish) else finish(true)
+        if (reminder) places.add(command.copy(place = chosenName, task = task.trim()), point, editId, ::finish) else finish(true)
     }
     fun submit() {
         error = ""
@@ -116,6 +118,33 @@ internal fun PlaceDialog(command: PlaceCommand, close: () -> Unit) {
             }
         }
     }
+    if (named && saved == null && reminder && !choosing) {
+        val question = when (command.place) {
+            "a location" -> "Which location?"
+            "work" -> "Where do you work?"
+            "home" -> "Where’s home?"
+            else -> "Where’s ${command.place}?"
+        }
+        AlertDialog(onDismissRequest = close, title = { Text(question) },
+            text = { Text("Search for the address or drop a pin. I’ll remember it for next time.") },
+            confirmButton = { TextButton(onClick = { choosing = true }) { Text("Choose on map") } },
+            dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
+        return
+    }
+    if (choosing) {
+        MapPicker(if (command.place == "a location") "" else command.place, { choosing = false }) { name, point ->
+            chosenName = name
+            choosing = false
+            if (reminder && step != null) {
+                if (!places.save(chosenName, point)) error = "Couldn’t save this place."
+                revision++
+            } else {
+                busy = true
+                applyPoint(point)
+            }
+        }
+        return
+    }
     AlertDialog(onDismissRequest = { if (!busy) close() },
         title = { Text(command.label()) },
         text = {
@@ -125,11 +154,13 @@ internal fun PlaceDialog(command: PlaceCommand, close: () -> Unit) {
                 } else command.task?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
                 if (reminder) {
                     Text((if (command.repeat) "Every time" else "Once") +
-                        if (command.leave) " you move beyond 150 m." else " you arrive and stay for about 2 minutes.")
-                    if (named && saved == null) Text("No saved place called “${command.place}”. Only continue if you’re there now.")
+                        if (command.leave) " you move beyond ${RADIUS.toInt()} m." else " you arrive and stay for about 2 minutes.")
+                    if (command.after.isNotBlank()) Text("Only after ${command.after} local time")
+
                 } else if (saved != null) Text("This replaces the saved spot. Existing reminders keep their original location.")
                 Text(if (reminder) "Menaka uses background location for this reminder, even when closed. Coordinates stay on this phone."
                     else "Menaka saves your current location on this phone.")
+                if (named && !reminder) TextButton(enabled = !busy, onClick = { choosing = true }) { Text("Choose on map") }
                 if (step == "Allow all the time" && Build.VERSION.SDK_INT >= 30) Text("In Settings, choose Permissions → Location → Allow all the time.")
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             }
@@ -153,6 +184,16 @@ internal fun PlacesDialog(close: () -> Unit) {
     var rules by remember { mutableStateOf(places.rules()) }
     var names by remember { mutableStateOf(places.names()) }
     var status by remember { mutableStateOf("") }
+    var mapName by remember { mutableStateOf<String?>(null) }
+    mapName?.let { initial ->
+        MapPicker(initial, { mapName = null }) { name, point ->
+            if (places.save(name, point)) {
+                names = places.names()
+                mapName = null
+            } else Toast.makeText(app, "Couldn’t save this place", Toast.LENGTH_SHORT).show()
+        }
+        return
+    }
     var selected by remember { mutableStateOf<PlaceCommand?>(null) }
     selected?.let { command ->
         PlaceDialog(command) { selected = null; names = places.names() }
@@ -161,9 +202,11 @@ internal fun PlacesDialog(close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text("Places") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Say “This is my home” or “Remind me to call Mum when I leave here”.")
+            TextButton(onClick = { mapName = "" }) { Text("Add place on map") }
             for (name in (listOf("home", "work") + names).distinct()) {
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Text(name.replaceFirstChar { it.uppercase() }, Modifier.weight(1f))
+                    TextButton(onClick = { mapName = name }) { Text("Map") }
                     if (name in names) {
                         TextButton(enabled = rules.none { it.command.place == name }, onClick = {
                             places.forget(name)
@@ -177,7 +220,7 @@ internal fun PlacesDialog(close: () -> Unit) {
                 Text("Location reminders", style = MaterialTheme.typography.titleSmall)
                 for (rule in rules) {
                     Text(rule.command.task.orEmpty())
-                    Text(rule.command.label() + if (rule.command.repeat) " · Every time" else " · Once")
+                    Text(rule.command.label() + " · ${rule.radius.toInt()} m" + (if (rule.command.repeat) " · Every time" else " · Once") + rule.command.after.let { if (it.isBlank()) "" else " · After $it" })
                     TextButton(onClick = { places.remove(rule.id); rules = places.rules() }) { Text("Cancel reminder") }
                 }
                 TextButton(onClick = {
