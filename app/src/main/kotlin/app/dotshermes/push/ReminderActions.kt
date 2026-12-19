@@ -75,13 +75,20 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result {
         val agent = inputData.getString("agent") ?: return Result.failure()
         val batch = inputData.getString("batch").orEmpty()
-        if (batch.isEmpty() && (!applicationContext.inUse() ||
-            (!AppContainer.inForeground && !PresenceService.enabled(applicationContext)))) return Result.success()
+        if (batch.isEmpty()) {
+            val context = applicationContext
+            val remote = AppContainer.agents.store.get(agent)?.remoteId ?: return Result.success()
+            val due = context.getSharedPreferences("reminders", 0).getLong(remote, 0)
+            val allowed = PresenceService.enabled(context) && context.reminderAlertsEnabled()
+            if (!canRunCheck(due, System.currentTimeMillis(), context.inUse(), AppContainer.inForeground, allowed)) {
+                return Result.success()
+            }
+        }
         val frame = JSONObject().put("type", if (batch.isEmpty()) "reminder_check" else "reminder_action")
             .put("batch", batch).put("action", inputData.getString("action"))
         val result = QuickReply.request(agent, frame, 15000)
         if (result == null && batch.isNotEmpty() && runAttemptCount < 4) return Result.retry()
-        if (result == null && batch.isNotEmpty()) Notifications.showAgentMessage(applicationContext, agent,
+        if (batch.isNotEmpty() && result?.optBoolean("ok") != true) Notifications.showAgentMessage(applicationContext, agent,
             "message", "I couldn’t update that reminder. Please check it in chat.")
         return Result.success()
     }
