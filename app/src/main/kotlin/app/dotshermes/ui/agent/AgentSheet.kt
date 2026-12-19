@@ -92,6 +92,7 @@ fun AgentSettings(
     /** App web : scanner le QR code d'un navigateur, et la liste des navigateurs appairés (null : section masquée). */
     onConnectBrowser: (() -> Unit)? = null,
     onBrowserSessions: (() -> Unit)? = null,
+    agentId: String = "",
     scheduled: List<app.dotshermes.data.gateway.ScheduledReminder>? = null,
 ) {
     val palette = LocalDotPalette.current
@@ -104,7 +105,7 @@ fun AgentSettings(
 
             if (connected?.demo == false) {
                 SectionLabel("Reminders")
-                ProfileReminders(scheduled, connected.online)
+                ProfileReminders(agentId, scheduled, connected.online)
             }
             Spacer(Modifier.height(20.dp))
             GroupedCard {

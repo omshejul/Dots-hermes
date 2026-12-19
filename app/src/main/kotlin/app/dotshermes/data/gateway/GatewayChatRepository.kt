@@ -685,7 +685,7 @@ class GatewayChatRepository(
                 val items = frame.getJSONArray("items")
                 _scheduled.value = List(items.length()) { index ->
                     val item = items.getJSONObject(index)
-                    ScheduledReminder(item.getString("title"), item.getLong("next_ms"), item.getBoolean("exact"))
+                    ScheduledReminder(item.getString("title"), item.getLong("next_ms"), item.getBoolean("exact"), item.optString("id"))
                 }
             }
             "place_request" -> {
@@ -907,4 +907,4 @@ class GatewayChatRepository(
 internal const val PART_BYTES = 3 * 1024 * 1024
 internal fun partCount(bytes: Long) = ((bytes + PART_BYTES - 1) / PART_BYTES).toInt().coerceAtLeast(1)
 
-data class ScheduledReminder(val title: String, val nextMs: Long, val exact: Boolean)
+data class ScheduledReminder(val title: String, val nextMs: Long, val exact: Boolean, val id: String = "")

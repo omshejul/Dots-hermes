@@ -317,6 +317,7 @@ fun HermesApp(
                             onDelete = { viewModel.deleteDot(sub.id) }, onPreview = { editPreview = it })
                     }
                     else -> AgentSettings(
+                        agentId = activeAgent.orEmpty(),
                         scheduled = AppContainer.agents.activeRepo.collectAsStateWithLifecycle().value.scheduled.collectAsStateWithLifecycle().value,
                         profile = profile,
                         connection = connection,

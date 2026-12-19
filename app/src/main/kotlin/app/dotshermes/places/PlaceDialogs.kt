@@ -40,7 +40,13 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
     val places = remember { Places(app) }
     val named = command.place != "here"
     var chosenName by remember { mutableStateOf(command.place) }
-    val saved = if (editId.isNotEmpty() && !named) places.rules().find { it.id == editId }?.point else places.point(chosenName)
+    val profileEdit = editId.isNotEmpty() && onSaved == null
+    var pin by remember(editId) { mutableStateOf(if (profileEdit) places.rules().find { it.id == editId }?.point else null) }
+    val saved = pin ?: if (editId.isNotEmpty() && !named) places.rules().find { it.id == editId }?.point else places.point(chosenName)
+    var leave by remember { mutableStateOf(command.leave) }
+    var repeat by remember { mutableStateOf(command.repeat) }
+    var after by remember { mutableStateOf(command.after) }
+    val updated = command.copy(leave = leave, repeat = repeat, after = after)
     var choosing by remember { mutableStateOf(false) }
     val reminder = command.task != null
     var task by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(command.task.orEmpty()) }
@@ -80,10 +86,10 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
                 error = "Reminder wasn’t set. Check location access and Google Play services."
                 return
             }
-            Toast.makeText(app, if (reminder) "Reminder set · ${command.label()}" else "Saved ${command.place}", Toast.LENGTH_LONG).show()
+            Toast.makeText(app, if (reminder) "Reminder set · ${updated.label()}" else "Saved ${command.place}", Toast.LENGTH_LONG).show()
             (onSaved ?: close)()
         }
-        if (reminder) places.add(command.copy(place = chosenName, task = task.trim()), point, editId, ::finish) else finish(true)
+        if (reminder) places.add(updated.copy(place = chosenName, task = task.trim()), point, editId, ::finish) else finish(true)
     }
     fun submit() {
         error = ""
@@ -118,6 +124,13 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
             }
         }
     }
+    if (profileEdit && choosing) {
+        MapPicker(command.place, pin, { choosing = false }) { _, point ->
+            pin = point
+            choosing = false
+        }
+        return
+    }
     if (named && saved == null && reminder && !choosing) {
         val question = when (command.place) {
             "a location" -> "Which location?"
@@ -132,7 +145,7 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
         return
     }
     if (choosing) {
-        MapPicker(if (command.place == "a location") "" else command.place, { choosing = false }) { name, point ->
+        MapPicker(if (command.place == "a location") "" else command.place, close = { choosing = false }) { name, point ->
             chosenName = name
             choosing = false
             if (reminder && step != null) {
@@ -145,14 +158,34 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
         }
         return
     }
-    AlertDialog(onDismissRequest = { if (!busy) close() },
-        title = { Text(command.label()) },
+    ReminderEditor(onDismissRequest = { if (!busy) close() },
+        title = { Text(updated.label()) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (command.task == "") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (profileEdit || command.task == "") {
                     OutlinedTextField(task, { task = it.take(500) }, label = { Text("Remind me to…") }, enabled = !busy)
                 } else command.task?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
-                if (reminder) {
+                if (profileEdit) {
+                    OutlinedButton(enabled = !busy, onClick = { choosing = true }) { Text("View or move pin · 100 m") }
+                    Text("Moving this pin changes only this reminder.", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(!leave, { leave = false }, { Text("Arrive") }, enabled = !busy)
+                        FilterChip(leave, { leave = true }, { Text("Leave") }, enabled = !busy)
+                    }
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("Every time", Modifier.weight(1f))
+                        Switch(repeat, { repeat = it }, enabled = !busy)
+                    }
+                    Row {
+                        TextButton(enabled = !busy, onClick = {
+                            val parts = after.split(":")
+                            android.app.TimePickerDialog(context, { _, h, m ->
+                                after = String.format(java.util.Locale.ROOT, "%02d:%02d", h, m)
+                            }, parts.first().toIntOrNull() ?: 9, parts.last().toIntOrNull() ?: 0, true).show()
+                        }) { Text(if (after.isEmpty()) "Any time" else "After $after") }
+                        if (after.isNotEmpty()) TextButton(enabled = !busy, onClick = { after = "" }) { Text("Clear") }
+                    }
+                } else if (reminder) {
                     Text((if (command.repeat) "Every time" else "Once") +
                         if (command.leave) " you move beyond ${RADIUS.toInt()} m." else " you arrive and stay for about 2 minutes.")
                     if (command.after.isNotBlank()) Text("Only after ${command.after} local time")
@@ -169,6 +202,7 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
             Text(when {
                 busy -> "Setting up…"
                 step != null -> step
+                profileEdit -> "Save changes"
                 !reminder -> "Save here"
                 named && saved == null -> "Save here and remind me"
                 else -> "Set reminder"
@@ -186,7 +220,7 @@ internal fun PlacesDialog(close: () -> Unit) {
     var status by remember { mutableStateOf("") }
     var mapName by remember { mutableStateOf<String?>(null) }
     mapName?.let { initial ->
-        MapPicker(initial, { mapName = null }) { name, point ->
+        MapPicker(initial, close = { mapName = null }) { name, point ->
             if (places.save(name, point)) {
                 names = places.names()
                 mapName = null

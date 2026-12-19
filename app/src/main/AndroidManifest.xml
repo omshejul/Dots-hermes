@@ -36,6 +36,7 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.DotsHermes">
 
+        <meta-data android:name="com.google.android.geo.API_KEY" android:value="${mapsKey}" />
         <!-- Google Analytics : pas d'identifiant publicitaire ni de personnalisation des annonces ;
              les écrans sont signalés à la main (une seule activité Compose, cf. analytics/Analytics.kt). -->
         <meta-data android:name="firebase_analytics_collection_deactivated" android:value="true" />

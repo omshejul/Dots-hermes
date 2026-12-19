@@ -35,6 +35,20 @@ class Tests(IsolatedAsyncioTestCase):
         self.compose = comp.start()
         self.addCleanup(comp.stop)
 
+    def test_profile_edit(self):
+        self.add()
+        old = self.s.profile()["items"][0]
+        edit = dict(original=old, title="New")
+        self.assertTrue(self.s.edit(edit))
+        self.assertFalse(self.s.edit(edit))
+        current, = self.s.profile()["items"]
+        self.assertFalse(current["exact"])
+        edit.update(original=current, time_ms=self.now*1000)
+        self.assertFalse(self.s.edit(edit))
+        edit.update(time_ms=(self.now+600)*1000)
+        self.assertTrue(self.s.edit(edit))
+        self.assertEqual(self.s.profile()["items"], [dict(current, exact=True, next_ms=edit["time_ms"])])
+
     def add(self, title="Call mum", explicit=False):
         return r.manage(
             self.db,

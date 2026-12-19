@@ -77,17 +77,37 @@ class ZenRenderTest {
         val list = listOf("Call Mum", "Check tickets").map { app.dotshermes.data.gateway.ScheduledReminder(it, 1900000000000, true) }
         rule.setContent {
             DotsTheme(DotAppearance().palette, dark = true) {
-                app.dotshermes.ui.agent.ProfileReminders(list, false)
+                app.dotshermes.ui.agent.ProfileReminders("demo", list, false)
             }
         }
         rule.onNodeWithText("Call Mum").assertIsDisplayed()
         rule.onNodeWithText("Pick up keys").assertIsDisplayed()
         rule.onNodeWithText("Leaving Work · Once · After 19:00").assertIsDisplayed()
         rule.onNodeWithText("Offline · Last synced schedule").assertIsDisplayed()
+        rule.onNodeWithText("Pick up keys").performClick()
+        rule.onNodeWithText("View or move pin · 100 m").performClick()
+        rule.onNodeWithText("Use this pin").assertIsDisplayed()
+        rule.onNodeWithText("Cancel").performClick()
+        rule.onNodeWithText("Cancel").performClick()
         rule.onNodeWithText("View all (3)").performClick()
         rule.onNodeWithText("Check tickets").assertIsDisplayed()
         rule.runOnIdle { prefs.edit().remove("rule:demo").commit() }
         rule.onNodeWithText("Pick up keys").assertDoesNotExist()
+    }
+
+    @Test fun longTitlesDoNotCreateAnEmptyExpansion() {
+        val list = listOf("Call Mum", "Read ".repeat(16)).map {
+            app.dotshermes.data.gateway.ScheduledReminder(it, 1900000000000, true, it)
+        }
+        rule.setContent {
+            DotsTheme(DotAppearance().palette, dark = true) {
+                app.dotshermes.ui.agent.ProfileReminders("demo", list, true)
+            }
+        }
+        rule.onNodeWithText("View all (2)").assertDoesNotExist()
+        rule.onNodeWithText("Call Mum").performClick()
+        rule.onNodeWithText("Edit reminder").assertIsDisplayed()
+        rule.onNodeWithText("Save").assertIsNotEnabled()
     }
 
     @Test fun floatingHeaderMatchesRegularChat() {

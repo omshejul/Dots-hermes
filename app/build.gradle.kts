@@ -21,6 +21,10 @@ android {
     compileSdk = 36
 
     defaultConfig {
+        val mapsKey = setting("MENAKA_MAPS_KEY", "menakaMapsKey", "")
+            .ifBlank { file("${System.getProperty("user.home")}/.config/dots-android/maps-key").takeIf { it.isFile }?.readText()?.trim().orEmpty() }
+        manifestPlaceholders["mapsKey"] = mapsKey
+        buildConfigField("boolean", "MAPS_CONFIGURED", mapsKey.isNotEmpty().toString())
         applicationId = "com.omshejul.dots"
         minSdk = 26
         targetSdk = 36
@@ -74,7 +78,7 @@ android {
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation("com.google.android.gms:play-services-location:21.3.0")
-    implementation("org.osmdroid:osmdroid-android:6.1.20")
+    implementation("com.google.maps.android:maps-compose:6.4.1")
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

@@ -932,7 +932,7 @@ class DotsAdapter(BasePlatformAdapter):
         elif kind == "place_message" and hasattr(self, "places") and self._clients[ws].get("web") is None:
             self._clients[ws]["foreground"] = False
             await self.places.message(frame, ws)
-        elif kind in ("reminder_check", "reminder_action", "dictate", "album"):
+        elif kind in ("reminder_check", "reminder_edit", "reminder_action", "dictate", "album"):
             if self._clients[ws].get("web") is not None or not hasattr(self, "reminders"):
                 return
             self._clients[ws]["foreground"] = False
@@ -946,6 +946,9 @@ class DotsAdapter(BasePlatformAdapter):
                     from .album import album
                     await album(self, frame)
                     result["ok"] = True
+                elif kind == "reminder_edit":
+                    result["ok"] = self.reminders.edit(frame)
+                    await self.reminders.sync()
                 elif kind == "reminder_check":
                     self.reminders.wake.set()
                     result["ok"] = True
@@ -1103,8 +1106,8 @@ class DotsAdapter(BasePlatformAdapter):
     def _channel_prompt(self, chat: str) -> Optional[str]:
         """A sub-dot's identity, as Hermes' per-channel prompt: applied on every call, never stored."""
         if chat == OWNER and hasattr(self, "reminders"):
-            from .reminders import GUIDE
-            return (GUIDE + self.reminders.last_prompt() + " Keep personal memories in Hermes memory (USER.md and MEMORY.md under ~/.hermes/memories). "
+            guide = Path(__file__).with_name("ROUTINES.md").read_text(encoding="utf-8")
+            return (guide + self.reminders.last_prompt() + " Keep personal memories in Hermes memory (USER.md and MEMORY.md under ~/.hermes/memories). "
                     "Never write private chat memories into shared T3 or Codex files. Respect a cleared chat. "
                     "Do not retrieve past conversations from logs, backups or old Codex sessions.")
         dot = self._dots.get(chat)
