@@ -22,7 +22,6 @@ class HermesMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         // Le gateway ne pousse qu'app cachée, mais un push peut croiser le retour au premier plan.
-        if (AppContainer.inForeground) return
         val body = message.data["body"].orEmpty()
         if (body.isBlank()) return
         val kind = message.data["kind"].orEmpty()
@@ -31,8 +30,12 @@ class HermesMessagingService : FirebaseMessagingService() {
         // rien n'est affiché, plutôt qu'une réponse rapide qui partirait vers l'agent d'à côté.
         val agent = AppContainer.agents.store.forPush(message.data["agent"])?.id ?: return
         if (kind.startsWith("reminder") && id.isNotBlank()) {
-            Notifications.reminder(this, agent, id, body, kind == "reminder_group")
-        } else if (kind == "approval" && id.isNotEmpty()) {
+            if (AppContainer.inForeground) DueReminders.show(DueReminder(id, body, agent, kind == "reminder_group"))
+            else Notifications.reminder(this, agent, id, body, kind == "reminder_group")
+            return
+        }
+        if (AppContainer.inForeground) return
+        if (kind == "approval" && id.isNotEmpty()) {
             // Le plugin envoie la commande seule ; les anciennes versions la préfixaient : on retire ce préfixe.
             Notifications.showApproval(this, agent, id, body.removePrefix(LEGACY_APPROVAL_PREFIX))
         } else {

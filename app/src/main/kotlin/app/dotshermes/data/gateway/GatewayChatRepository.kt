@@ -633,6 +633,14 @@ class GatewayChatRepository(
                 it.copy(activity = activity, speaker = GatewayProtocol.speakerOf(frame).takeIf { activity != AgentActivity.Idle })
             }
             "message", "approval", "clarify" -> {
+                if (frame.has("reminder_group") && frame.optString("role") == "agent" &&
+                    app.dotshermes.AppContainer.inForeground && config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
+                    app.dotshermes.AppContainer.agents.store.forPush(_serverAgent.value?.id)?.let { link ->
+                        app.dotshermes.push.DueReminders.show(app.dotshermes.push.DueReminder(
+                            frame.optString("id"), frame.optString("text"), link.id, frame.optBoolean("reminder_group")
+                        ))
+                    }
+                }
                 GatewayProtocol.toMessage(frame)?.let { message ->
                     val chat = GatewayProtocol.chatOf(frame)
                     upsert(chat, listOf(message))

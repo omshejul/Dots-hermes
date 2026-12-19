@@ -7,7 +7,9 @@ import android.content.*
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import app.dotshermes.MainActivity
+import app.dotshermes.AppContainer
+import app.dotshermes.push.DueReminder
+import app.dotshermes.push.DueReminders
 import app.dotshermes.R
 import app.dotshermes.push.ChatSound
 import app.dotshermes.push.reminderAlertsEnabled
@@ -104,13 +106,19 @@ internal class Places(private val context: Context) {
         }
         val last = store.getLong("fired:$id", 0L)
         if (last > 0 && now - last in 0..300000L) return
-        val open = PendingIntent.getActivity(context, 412, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val isMenaka = context.applicationContext is app.dotshermes.HermesApplication
+        val agent = if (isMenaka) AppContainer.agents.store.agents.value.singleOrNull {
+            it.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL
+        }?.id.orEmpty() else ""
+        val due = DueReminder("$id-$now", c.task.orEmpty(), agent, place = c.label(), at = now)
+        val open = due.open(context)
         val notification = NotificationCompat.Builder(context, ChatSound.channel(context))
             .setSmallIcon(R.drawable.ic_stat_hermes).setContentTitle("Menaka")
             .setContentText(c.task).setStyle(NotificationCompat.BigTextStyle().bigText(c.task))
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true).setContentIntent(open).build()
-        context.getSystemService(NotificationManager::class.java).notify(id, 412, notification)
+        if (isMenaka && AppContainer.inForeground) DueReminders.show(due)
+        else context.getSystemService(NotificationManager::class.java).notify(id, 412, notification)
         if (context.applicationContext is app.dotshermes.HermesApplication) {
             runCatching { PlaceMessage.send(context, c.task.orEmpty(), now) }
                 .onFailure { android.util.Log.w("Menaka", "Could not queue location message", it) }

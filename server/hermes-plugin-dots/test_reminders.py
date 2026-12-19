@@ -131,11 +131,14 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertEqual(self.compose.call_count, 2)
 
     async def test_group_actions(self):
+        self.hist.add = Mock(side_effect=lambda event: event)
         self.add()
         self.add("Call dad")
         await self.s.tick(True)
         kind, batch, _ = self.a._notify.call_args.args
         self.assertEqual(kind, "reminder_group")
+        self.assertTrue(self.a._push.await_args.args[0]["reminder_group"])
+        self.assertNotIn("reminder_group", self.hist.add.call_args.args[0])
         self.assertTrue(r.respond(self.db, batch, "later", self.now))
         self.assertFalse(r.respond(self.db, batch, "done", self.now))
         self.now += 7200

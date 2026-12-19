@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import app.dotshermes.push.ChatSound
+import app.dotshermes.push.DueReminder
+import app.dotshermes.push.ReminderScreen
 import app.dotshermes.AppContainer
 import app.dotshermes.ui.agent.AgentSettings
 import app.dotshermes.ui.dot.DotSpecies
@@ -39,6 +41,59 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ZenRenderTest {
     @get:Rule val rule = createComposeRule()
+    @Test fun fullScreenReminders() {
+        val look = DotAppearance()
+        var item by mutableStateOf(DueReminder("first", "Call Mum before you leave for work.", "demo"))
+        lateinit var view: android.view.View
+        var selected = ""
+        rule.setContent {
+            view = LocalView.current
+            DotsTheme(look.palette, dark = item.place.isEmpty()) {
+                ReminderScreen(item, look) { selected = it }
+            }
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Mark as done").assertIsDisplayed()
+        captureView(view, "due-time")
+        rule.onNodeWithText("In 2 hours").performClick()
+        Assert.assertEquals("later", selected)
+        rule.runOnIdle { item = item.copy(group = true) }
+        rule.onNodeWithText("Mark all done").performClick()
+        Assert.assertEquals("done", selected)
+        rule.onNodeWithText("Tomorrow").performClick()
+        Assert.assertEquals("tomorrow", selected)
+        rule.runOnIdle { item = DueReminder("second", "Pick up the drawings on your way out.", "demo", place = "Leaving Work") }
+        rule.mainClock.advanceTimeBy(650)
+        rule.onNodeWithText("Tomorrow").assertDoesNotExist()
+        rule.onNodeWithText("Leaving Work", substring = true).assertIsDisplayed()
+        captureView(view, "due-place")
+        rule.onNodeWithText("Got it").performClick()
+        Assert.assertEquals("close", selected)
+        rule.onNodeWithText("Open chat").performClick()
+        Assert.assertEquals("chat", selected)
+    }
+
+    @Test @Config(qualifiers="w320dp-h568dp-mdpi")
+    fun longReminderCanScrollWithoutHidingActions() {
+        val look = DotAppearance()
+        val item = DueReminder("long", "Pick up the drawings. ".repeat(35), "demo", true)
+        rule.setContent { DotsTheme(look.palette) { ReminderScreen(item, look) {} } }
+        rule.onNodeWithText("Mark all done").assertIsDisplayed()
+        rule.onNodeWithText("Open chat").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Tomorrow").assertIsDisplayed()
+        rule.onNodeWithText(item.body).assertIsDisplayed()
+    }
+
+    @Test fun reminderIntentsAreDistinctAndPrivate() {
+        val app = RuntimeEnvironment.getApplication()
+        val a = DueReminder("a", "First", "demo")
+        val b = DueReminder("b", "Second", "demo")
+        Assert.assertNotEquals(a.open(app), b.open(app))
+        val intent = org.robolectric.Shadows.shadowOf(a.open(app)).savedIntent
+        Assert.assertEquals("First", intent.getStringExtra("body"))
+        Assert.assertFalse(app.packageManager.getActivityInfo(intent.component!!, 0).exported)
+    }
+
     @Test fun light() = render(false)
     @Test @Config(qualifiers="w320dp-h640dp-mdpi") fun compact() = render(true)
 

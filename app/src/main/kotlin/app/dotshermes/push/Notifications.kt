@@ -83,6 +83,7 @@ object Notifications {
     fun reminder(context: Context, agent: String, batch: String, body: String, group: Boolean) {
         if (!canNotify(context)) return
         val builder = approvalBuilder(context, agent, agentName(agent), body)
+            .setContentIntent(DueReminder(batch, body, agent, group).open(context))
             .setStyle(NotificationCompat.BigTextStyle().bigText(body)).setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setTimeoutAfter(2 * 3600000L)
         for ((action, label) in listOf("done" to "Done", "later" to "Later", "tomorrow" to "Tomorrow")) {

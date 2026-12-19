@@ -371,6 +371,7 @@ fun HermesApp(
         if (webPairOpen) {
             WebPairScreen(webPair, appearance, onClose = { webPairOpen = false })
         }
+        if (!updateRequired && recording == null) app.dotshermes.push.DueReminders.Present(appearance)
         // Let a recording finish before taking over the screen.
         if (updateRequired && recording == null) {
             UpdateDialog(

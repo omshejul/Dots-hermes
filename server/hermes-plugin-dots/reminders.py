@@ -341,7 +341,8 @@ class Reminders:
             self.hist.seq = previous_seq
             raise
         if not skip:
-            await self.a._push(event)
+            # Live clients only. Replaying history must not reopen a full-screen reminder.
+            await self.a._push(dict(event, reminder_group=len(group) > 1))
             self.a._notify(
                 "reminder_group" if len(group) > 1 else "reminder", batch, body
             )
