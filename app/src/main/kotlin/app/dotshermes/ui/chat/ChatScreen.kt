@@ -251,7 +251,8 @@ fun ChatScreen(
                     ClayDot(palette, Modifier.size(44.dp), mood = state.activity.toMood(), accessory = appearance.accessory, species = appearance.species)
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Text(state.agentName, style = MaterialTheme.typography.titleMedium, color = Ink.Primary)
+                        Text(state.agentName, style = MaterialTheme.typography.titleMedium, color = Ink.Primary,
+                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         if (state.activity != AgentActivity.Idle && state.activity != AgentActivity.Reacting) {
                             val activity = if (state.activity == AgentActivity.Typing) AgentActivity.Typing else AgentActivity.Thinking
                             Text(activity.statusLabel(), style = MaterialTheme.typography.labelMedium, color = palette.deep)
@@ -259,6 +260,7 @@ fun ChatScreen(
                     }
                 }
             }
+            if (appearance.zenMode) androidx.compose.material3.HorizontalDivider(color = Ink.Separator, thickness = 0.5.dp)
             if (appearance.zenMode && (connection?.online != true || connection.demo)) {
                 Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) { ConnectionPill(connection) }
             }
@@ -318,14 +320,28 @@ fun ChatScreen(
             if (uploading) Text("Sending photos…", Modifier.padding(12.dp), color = Ink.Secondary)
             if (audio != null && agent != null) {
                 val id = agent!!
-                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (prefs.getBoolean("failed-$agent", false)) {
-                        Text("Couldn’t transcribe", color = Ink.Secondary)
+                val failed = prefs.getBoolean("failed-$agent", false)
+                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+                    .clip(RoundedCornerShape(18.dp)).background(Ink.Fill).padding(horizontal = 14.dp, vertical = 6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!failed) {
+                            androidx.compose.material3.CircularProgressIndicator(Modifier.size(16.dp), color = palette.deep, strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                        }
+                        Text(if (failed) "Couldn’t transcribe" else "Waiting for transcript…",
+                            Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = Ink.Primary)
+                        if (!failed) androidx.compose.material3.TextButton(onClick = { Dictation.discard(context, id) }) {
+                            Text("Discard", color = palette.deep)
+                        }
+                    }
+                    if (failed) Row {
                         androidx.compose.material3.TextButton(onClick = {
                             Dictation.queue(context, id, java.io.File(context.filesDir, "dictation/$audio"))
-                        }) { Text("Retry") }
-                    } else Text("Waiting for transcript…", color = Ink.Secondary)
-                    androidx.compose.material3.TextButton(onClick = { Dictation.discard(context, id) }) { Text("Discard") }
+                        }) { Text("Retry", color = palette.deep) }
+                        androidx.compose.material3.TextButton(onClick = { Dictation.discard(context, id) }) {
+                            Text("Discard", color = Ink.Secondary)
+                        }
+                    }
                 }
             }
             Composer(
@@ -551,16 +567,42 @@ private fun Composer(
 
     Column(Modifier.fillMaxWidth().background(Ink.Surface).navigationBarsPadding()) {
         AnimatedVisibility(
-            visible = suggestionsOpen,
+            visible = suggestionsOpen && voice.recording == null,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
-            LazyRow(
+            if (zenSettings != null) {
+                val photos = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                val video = { pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
+                val files = { pickDocument.launch(arrayOf("*/*")) }
+                val actions = listOf(
+                    Triple(Icons.Rounded.PhotoLibrary, "Photos", photos),
+                    Triple(Icons.Rounded.Videocam, "Video", video),
+                    Triple(Icons.Rounded.AttachFile, "Files", files),
+                    Triple(Icons.Rounded.Settings, "Settings", zenSettings),
+                )
+                val columns = if (LocalDensity.current.fontScale > 1.18f) 2 else 4
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    actions.chunked(columns).forEach { line ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            line.forEach { (icon, label, click) ->
+                                Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(Ink.Fill)
+                                    .clickable(onClick = click).padding(vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(icon, null, Modifier.size(22.dp), tint = palette.deep)
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(label, style = MaterialTheme.typography.labelMedium, color = Ink.Primary)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else LazyRow(
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(top = 10.dp),
             ) {
-                if (zenSettings != null) item { AttachChip(Icons.Rounded.Settings, "Settings", zenSettings) }
                 item {
                     AttachChip(Icons.Rounded.PhotoLibrary, "Photos") {
                         pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -571,7 +613,7 @@ private fun Composer(
                 } }
                 item { AttachChip(Icons.Rounded.AttachFile, stringResource(R.string.attach_file)) { pickDocument.launch(arrayOf("*/*")) } }
                 if (canOpenRoom) item { AttachChip(Icons.Rounded.Groups, stringResource(R.string.room_chip), onClick = onOpenRoom) }
-                if (zenSettings == null) items(suggestions) { suggestion ->
+                items(suggestions) { suggestion ->
                     Text(
                         suggestion,
                         style = MaterialTheme.typography.bodyMedium,
@@ -600,7 +642,7 @@ private fun Composer(
         ) {
             CircleIconButton(
                 icon = Icons.Rounded.Add,
-                contentDescription = stringResource(R.string.cd_suggestions),
+                contentDescription = if (zenSettings != null) "Attachments and settings" else stringResource(R.string.cd_suggestions),
                 onClick = onToggleSuggestions,
                 size = 40.dp,
                 modifier = Modifier.graphicsLayer { rotationZ = plusRotation },

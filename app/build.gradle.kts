@@ -102,3 +102,13 @@ dependencies {
 
     testImplementation(libs.junit)
 }
+
+android.testOptions.unitTests.isIncludeAndroidResources = true
+dependencies {
+    testImplementation("org.robolectric:robolectric:4.16.1")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+tasks.withType<Test>().configureEach {
+    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+}

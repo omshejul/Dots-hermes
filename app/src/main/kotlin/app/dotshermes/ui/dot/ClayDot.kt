@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
 import app.dotshermes.R
 import app.dotshermes.ui.theme.DotPalette
@@ -63,7 +64,8 @@ fun ClayDot(
     species: DotSpecies = DotSpecies.Galet,
 ) {
     if (species == DotSpecies.Menaka) {
-        Image(painterResource(R.drawable.menaka), null, modifier)
+        Image(androidx.compose.ui.graphics.ImageBitmap.imageResource(R.drawable.menaka), null, modifier,
+            filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium)
         return
     }
     val art = species.art

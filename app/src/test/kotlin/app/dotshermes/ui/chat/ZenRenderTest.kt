@@ -1,0 +1,91 @@
+package app.dotshermes.ui.chat
+
+import android.app.Application
+import android.graphics.Bitmap
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import app.dotshermes.AppContainer
+import app.dotshermes.data.model.*
+import app.dotshermes.ui.*
+import app.dotshermes.ui.theme.DotsTheme
+import app.dotshermes.voice.*
+import java.io.File
+import java.time.Instant
+import org.junit.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[35], application=Application::class, qualifiers="w390dp-h820dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ZenRenderTest {
+    @get:Rule val rule = createComposeRule()
+    @Test fun light() = render(false)
+    @Test @Config(qualifiers="w320dp-h640dp-mdpi") fun compact() = render(true)
+
+    @Test fun documentOpensInsideChat() {
+        val app = RuntimeEnvironment.getApplication()
+        AppContainer.init(app)
+        val file = File(app.cacheDir, "example.txt").apply { writeText("Lunch at three") }
+        val visible = mutableStateOf(true)
+        rule.setContent {
+            DotsTheme(DotAppearance().palette) {
+                if (visible.value) AttachmentViewer(file, file.name, "text/plain",
+                    { error("Unexpected external viewer") }, { visible.value = false })
+            }
+        }
+        rule.waitUntil(5000) { rule.onAllNodesWithText("Lunch at three").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Save").assertIsDisplayed()
+        rule.onNodeWithText("Open with").assertIsDisplayed()
+        rule.onNodeWithText("Close").performClick()
+        rule.onNodeWithText("Lunch at three").assertDoesNotExist()
+    }
+
+    private fun render(compact: Boolean) {
+        AppContainer.init(RuntimeEnvironment.getApplication())
+        val messages = listOf("Remind me to call mum after lunch", "I’ll remind you at 2:30 ❤️", "Actually make it 3")
+            .mapIndexed { i, text -> ChatMessage("id$i", if (i==1) Sender.Agent else Sender.User, MessageContent.Text(text), Instant.now()) }
+        val activity = AgentActivity.Thinking
+        val state = ChatUiState(activity=activity, rows=buildChatRows(messages,activity,zenMode=true), messageCount=messages.size)
+        val recording = mutableStateOf<RecordingState?>(null)
+        lateinit var view: android.view.View
+        rule.setContent {
+            view = LocalView.current
+            CompositionLocalProvider(LocalDensity provides Density(1f,if (compact) 1.35f else 1f)) {
+                DotsTheme(DotAppearance().palette, compact) {
+                    ChatScreen(state, ConnectionState.Connected("test",31),DotAppearance(),{},{_,_->},{_,_->},{_,_->},{},
+                        VoiceControls(recording.value,Playback(),{true},{},{},{},{_,_->}))
+                }
+            }
+        }
+        fun capture(label:String) {
+            rule.onNodeWithText("Menaka").assertIsDisplayed()
+            val bitmap = rule.runOnIdle {
+                Bitmap.createBitmap(view.width,view.height, Bitmap.Config.ARGB_8888).also {
+                    view.draw(android.graphics.Canvas(it))
+                }
+            }
+            File("build/zen-previews").apply { mkdirs() }.resolve("$label-$compact.png").outputStream().use {
+                bitmap.compress(Bitmap.CompressFormat.PNG,100,it)
+            }
+        }
+        capture("zen")
+        rule.onNodeWithContentDescription("Attachments and settings").performClick()
+        for (button in listOf("Photos","Video","Files","Settings")) rule.onNodeWithText(button).assertIsDisplayed()
+        capture("attachments")
+        rule.onNodeWithContentDescription("Attachments and settings").performClick()
+        rule.runOnIdle { recording.value=RecordingState(7500,List(40){ (it%7)/7f }) }
+        capture("record")
+        rule.runOnIdle { recording.value = null }
+        rule.onNode(hasSetTextAction()).performTextInput("Can you call me tomorrow morning?")
+        rule.onNodeWithContentDescription("Continue dictating").assertIsDisplayed()
+        capture("draft")
+    }
+}
