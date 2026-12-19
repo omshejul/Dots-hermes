@@ -67,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.geometry.Offset
@@ -247,15 +248,18 @@ fun ChatScreen(
     var headerHeightPx by remember { mutableIntStateOf(0) }
     val headerHeight = with(LocalDensity.current) { headerHeightPx.toDp() }
 
+    // The viewport extends under both overlays. Only the scroll endpoints need clearance.
+    var composerHeightPx by remember { mutableIntStateOf(0) }
+    val composerHeight = with(LocalDensity.current) { composerHeightPx.toDp() }
+
     Box(Modifier.fillMaxSize().background(Ink.Surface)) {
         Box(Modifier.fillMaxWidth().height(320.dp).background(Brush.verticalGradient(listOf(palette.light, Ink.Surface))))
-        Column(Modifier.fillMaxSize().imePadding()) {
-          Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.fillMaxSize().imePadding()) {
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerHeight, bottom = 12.dp),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerHeight, bottom = composerHeight + 4.dp),
             ) {
                 items(state.rows, key = { it.key }, contentType = { it::class }) { row ->
                     Box(Modifier.animateItem().fillMaxWidth()) {
@@ -306,82 +310,93 @@ fun ChatScreen(
                 visible = !appearance.zenMode && browsing && screen.hasFrame,
                 agentName = state.agentName,
                 onClick = onOpenScreen,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = composerHeight + 4.dp),
             )
-          }
-            if (uploading) Text("Sending photos…", Modifier.padding(12.dp), color = Ink.Secondary)
-            if (audio != null && agent != null) {
-                val id = agent!!
-                val failed = prefs.getBoolean("failed-$agent", false)
-                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)
-                    .clip(RoundedCornerShape(18.dp)).background(Ink.Fill).padding(horizontal = 14.dp, vertical = 6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!failed) {
-                            androidx.compose.material3.CircularProgressIndicator(Modifier.size(16.dp), color = palette.deep, strokeWidth = 2.dp)
-                            Spacer(Modifier.width(10.dp))
+            Column(
+                Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .onSizeChanged { composerHeightPx = it.height }
+                    .background(Brush.verticalGradient(
+                        0f to Ink.Surface.copy(alpha = 0f),
+                        0.52f to Ink.Surface.copy(alpha = 0.70f),
+                        1f to Ink.Surface.copy(alpha = 0.96f),
+                    ))
+                    .padding(top = 8.dp),
+            ) {
+                if (uploading) Text("Sending photos…", Modifier.padding(12.dp), color = Ink.Secondary)
+                if (audio != null && agent != null) {
+                    val id = agent!!
+                    val failed = prefs.getBoolean("failed-$agent", false)
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+                        .clip(RoundedCornerShape(18.dp)).background(Ink.Fill).padding(horizontal = 14.dp, vertical = 6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!failed) {
+                                androidx.compose.material3.CircularProgressIndicator(Modifier.size(16.dp), color = palette.deep, strokeWidth = 2.dp)
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            Text(if (failed) "Couldn’t transcribe" else "Waiting for transcript…",
+                                Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = Ink.Primary)
+                            if (!failed) androidx.compose.material3.TextButton(onClick = { Dictation.discard(context, id) }) {
+                                Text("Discard", color = palette.deep)
+                            }
                         }
-                        Text(if (failed) "Couldn’t transcribe" else "Waiting for transcript…",
-                            Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = Ink.Primary)
-                        if (!failed) androidx.compose.material3.TextButton(onClick = { Dictation.discard(context, id) }) {
-                            Text("Discard", color = palette.deep)
-                        }
-                    }
-                    if (failed) Row {
-                        androidx.compose.material3.TextButton(onClick = {
-                            Dictation.queue(context, id, java.io.File(context.filesDir, "dictation/$audio"))
-                        }) { Text("Retry", color = palette.deep) }
-                        androidx.compose.material3.TextButton(onClick = { Dictation.discard(context, id) }) {
-                            Text("Discard", color = Ink.Secondary)
+                        if (failed) Row {
+                            androidx.compose.material3.TextButton(onClick = {
+                                Dictation.queue(context, id, java.io.File(context.filesDir, "dictation/$audio"))
+                            }) { Text("Retry", color = palette.deep) }
+                            androidx.compose.material3.TextButton(onClick = { Dictation.discard(context, id) }) {
+                                Text("Discard", color = Ink.Secondary)
+                            }
                         }
                     }
                 }
-            }
-            reply?.let { quote ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
-                    .background(Ink.AgentBubble, RoundedCornerShape(16.dp)).padding(start = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                        Text("Replying to", style = MaterialTheme.typography.labelMedium, color = palette.deep)
-                        Text(quote, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodyMedium, color = Ink.Primary)
+                reply?.let { quote ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+                        .background(Ink.AgentBubble, RoundedCornerShape(16.dp)).padding(start = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                            Text("Replying to", style = MaterialTheme.typography.labelMedium, color = palette.deep)
+                            Text(quote, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium, color = Ink.Primary)
+                        }
+                        androidx.compose.material3.TextButton(onClick = { reply = null }) { Text("Cancel", color = palette.deep) }
                     }
-                    androidx.compose.material3.TextButton(onClick = { reply = null }) { Text("Cancel", color = palette.deep) }
                 }
-            }
-            Composer(
-                zenSettings = if (appearance.zenMode) ({ suggestionsOpen = false; onOpenAgent() }) else null,
-                draft = draft,
-                onDraftChange = { draft = it },
-                agentName = state.agentName,
-                suggestionsOpen = suggestionsOpen,
-                onToggleSuggestions = { suggestionsOpen = !suggestionsOpen },
-                onSend = ::submit,
-                voice = voice,
-                onAttach = ::attach,
-                onAlbum = { uris ->
-                    val id = agent
-                    if (id != null && !uploading && activeChat == MAIN_CHAT) {
-                        val caption = withReply(draft)
+                Composer(
+                    zenSettings = if (appearance.zenMode) ({ suggestionsOpen = false; onOpenAgent() }) else null,
+                    draft = draft,
+                    onDraftChange = { draft = it },
+                    agentName = state.agentName,
+                    suggestionsOpen = suggestionsOpen,
+                    onToggleSuggestions = { suggestionsOpen = !suggestionsOpen },
+                    onSend = ::submit,
+                    voice = voice,
+                    onAttach = ::attach,
+                    onAlbum = { uris ->
+                        val id = agent
+                        if (id != null && !uploading && activeChat == MAIN_CHAT) {
+                            val caption = withReply(draft)
+                            suggestionsOpen = false
+                            uploading = true
+                            scope.launch {
+                                if (app.dotshermes.attach.sendAlbum(context, id, uris, caption)) {
+                                    if (withReply(draft) == caption) { draft = ""; reply = null }
+                                } else Toast.makeText(context, "Couldn’t confirm delivery. Check the chat before retrying.", Toast.LENGTH_LONG).show()
+                                uploading = false
+                            }
+                        }
+                    },
+                    room = state.room,
+                    canOpenRoom = state.roomCandidates.isNotEmpty(),
+                    onOpenRoom = {
                         suggestionsOpen = false
-                        uploading = true
-                        scope.launch {
-                            if (app.dotshermes.attach.sendAlbum(context, id, uris, caption)) {
-                                if (withReply(draft) == caption) { draft = ""; reply = null }
-                            } else Toast.makeText(context, "Couldn’t confirm delivery. Check the chat before retrying.", Toast.LENGTH_LONG).show()
-                            uploading = false
-                        }
-                    }
-                },
-                room = state.room,
-                canOpenRoom = state.roomCandidates.isNotEmpty(),
-                onOpenRoom = {
-                    suggestionsOpen = false
-                    roomSheetOpen = true
-                },
-                roomBar = {
-                    RoomBar(state.room, state.speakerLooks, state.agentName, onOpen = { roomSheetOpen = true }, onClose = { onSetRoom(emptyList()) })
-                },
-            )
+                        roomSheetOpen = true
+                    },
+                    roomBar = {
+                        RoomBar(state.room, state.speakerLooks, state.agentName, onOpen = { roomSheetOpen = true }, onClose = { onSetRoom(emptyList()) })
+                    },
+                )
+            }
         }
     }
     if (roomSheetOpen) {
@@ -579,7 +594,7 @@ private fun Composer(
     val plusRotation by animateFloatAsState(if (suggestionsOpen) 45f else 0f, label = "plus-rotation")
     val suggestions = stringArrayResource(R.array.chat_suggestions)
 
-    Column(Modifier.fillMaxWidth().background(Ink.Surface).navigationBarsPadding()) {
+    Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
         AnimatedVisibility(
             visible = suggestionsOpen && voice.recording == null,
             enter = expandVertically() + fadeIn(),
@@ -659,14 +674,14 @@ private fun Composer(
                 contentDescription = if (zenSettings != null) "Attachments and settings" else stringResource(R.string.cd_suggestions),
                 onClick = onToggleSuggestions,
                 size = 40.dp,
-                modifier = Modifier.graphicsLayer { rotationZ = plusRotation },
+                modifier = Modifier.shadow(3.dp, CircleShape).graphicsLayer { rotationZ = plusRotation },
             )
             Spacer(Modifier.width(8.dp))
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(20.dp))
+                    .shadow(3.dp, RoundedCornerShape(20.dp))
                     .background(Ink.Fill)
                     .padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.Bottom,

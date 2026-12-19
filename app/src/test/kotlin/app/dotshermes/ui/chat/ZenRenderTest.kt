@@ -44,6 +44,7 @@ class ZenRenderTest {
     @Test fun floatingHeaderMatchesRegularChat() {
         AppContainer.init(RuntimeEnvironment.getApplication())
         val zen = mutableStateOf(true)
+        val keyboardHeight = mutableStateOf(0.dp)
         val messages = (1..30).map { ChatMessage("id$it", Sender.Agent,
             MessageContent.Text("Reminder $it for the weekend"), Instant.now()) }
         lateinit var view: android.view.View
@@ -54,8 +55,10 @@ class ZenRenderTest {
                 val state = ChatUiState(activity = AgentActivity.Idle,
                     rows = buildChatRows(messages, AgentActivity.Idle, zenMode = zen.value),
                     messageCount = messages.size)
-                ChatScreen(state, ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->}, {_,_->}, {},
-                    VoiceControls(null, Playback(), {true}, {}, {}, {}, {_,_->}))
+                Box(Modifier.padding(bottom = keyboardHeight.value)) {
+                    ChatScreen(state, ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->}, {_,_->}, {},
+                        VoiceControls(null, Playback(), {true}, {}, {}, {}, {_,_->}))
+                }
             }
         }
         val title = rule.onNodeWithText("Menaka", useUnmergedTree = true)
@@ -65,9 +68,34 @@ class ZenRenderTest {
         rule.onNodeWithText("31 ms").assertDoesNotExist()
         val list = rule.onNode(hasScrollToIndexAction())
         Assert.assertTrue(list.getUnclippedBoundsInRoot().top < bounds.top)
+        val field = rule.onNode(hasSetTextAction())
+        val plus = rule.onNodeWithContentDescription("Attachments and settings")
+        val bottom = list.getUnclippedBoundsInRoot().bottom
+        Assert.assertTrue(bottom > plus.getUnclippedBoundsInRoot().bottom)
+        fun checkNewest() {
+            rule.waitForIdle()
+            Assert.assertTrue(rule.onNodeWithText("Reminder 30 for the weekend")
+                .getUnclippedBoundsInRoot().bottom < field.getUnclippedBoundsInRoot().top)
+        }
+        checkNewest()
+        field.performTextInput("First line\nSecond line\nThird line")
+        checkNewest()
+        rule.runOnIdle { keyboardHeight.value = 300.dp }
+        checkNewest()
+        Assert.assertTrue(field.getUnclippedBoundsInRoot().bottom <= bottom - 300.dp)
+        rule.runOnIdle { keyboardHeight.value = 0.dp }
+        field.performTextClearance()
+        plus.performClick()
+        rule.mainClock.advanceTimeBy(600)
+        Assert.assertTrue(rule.onNodeWithText("Reminder 30 for the weekend")
+            .getUnclippedBoundsInRoot().bottom < rule.onNodeWithText("Photos").getUnclippedBoundsInRoot().top)
+        plus.performClick()
+        rule.mainClock.advanceTimeBy(600)
         list.performScrollToIndex(10)
         Assert.assertEquals(bounds, title.getUnclippedBoundsInRoot())
         captureView(view, "floating")
+        Assert.assertTrue(rule.onAllNodesWithText("Reminder ", substring = true, useUnmergedTree = true)
+            .fetchSemanticsNodes().any { it.boundsInRoot.bottom > field.fetchSemanticsNode().boundsInRoot.top })
         rule.runOnIdle { zen.value = false }
         rule.onNodeWithContentDescription("Activity").assertIsDisplayed()
         rule.onNodeWithContentDescription("My dots").assertIsDisplayed()
