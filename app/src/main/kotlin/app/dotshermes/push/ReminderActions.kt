@@ -7,25 +7,58 @@ import app.dotshermes.AppContainer
 import org.json.JSONObject
 
 object ReminderHints {
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    fun cancel() = handler.removeCallbacksAndMessages(null)
+
+    fun schedule(context: Context, grace: Long = 0) {
+        val app = context.applicationContext
+        handler.post {
+            cancel()
+            if (!PresenceService.enabled(app) || !app.inUse() || !app.reminderAlertsEnabled()) return@post
+            val now = System.currentTimeMillis()
+            val store = app.getSharedPreferences("reminders", 0)
+            val delay = AppContainer.agents.store.agents.value.mapNotNull { agent ->
+                val remote = agent.remoteId ?: return@mapNotNull null
+                nextCheck(store.getLong(remote, 0), store.getLong("last-$remote", 0), now)
+            }.minOrNull() ?: return@post
+            handler.postDelayed({
+                if (PresenceService.enabled(app) && app.inUse()) check(app)
+            }, maxOf(grace, delay))
+        }
+    }
+
     fun sync(context: Context, remote: String, next: Long) {
         if (remote.isNotBlank()) context.getSharedPreferences("reminders", 0).edit().putLong(remote, next).apply()
+        schedule(context)
     }
 
     fun register(context: Context) {
         ContextCompat.registerReceiver(context, object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) = check(c)
-        }, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED)
+            override fun onReceive(c: Context, i: Intent) {
+                when (i.action) {
+                    Intent.ACTION_SCREEN_OFF -> cancel()
+                    Intent.ACTION_TIME_CHANGED -> schedule(c)
+                    else -> schedule(c, 10_000)
+                }
+            }
+        }, IntentFilter(Intent.ACTION_USER_PRESENT).apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_TIME_CHANGED)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
+    @Synchronized
     fun check(context: Context) {
         val store = context.getSharedPreferences("reminders", 0)
         val now = System.currentTimeMillis()
         for (agent in AppContainer.agents.store.agents.value) {
             val remote = agent.remoteId ?: continue
-            if (store.getLong(remote, 0) !in 1L..now || now - store.getLong("last-$remote", 0) < 120000) continue
+            if (nextCheck(store.getLong(remote, 0), store.getLong("last-$remote", 0), now) != 0L) continue
             store.edit().putLong("last-$remote", now).apply()
             ReminderWorker.enqueue(context, agent.id, "", "")
         }
+        schedule(context)
     }
 }
 
@@ -42,6 +75,8 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result {
         val agent = inputData.getString("agent") ?: return Result.failure()
         val batch = inputData.getString("batch").orEmpty()
+        if (batch.isEmpty() && (!applicationContext.inUse() ||
+            (!AppContainer.inForeground && !PresenceService.enabled(applicationContext)))) return Result.success()
         val frame = JSONObject().put("type", if (batch.isEmpty()) "reminder_check" else "reminder_action")
             .put("batch", batch).put("action", inputData.getString("action"))
         val result = QuickReply.request(agent, frame, 15000)

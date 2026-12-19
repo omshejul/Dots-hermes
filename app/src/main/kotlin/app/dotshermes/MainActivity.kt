@@ -19,7 +19,8 @@ import android.graphics.Color
 import android.os.Build
 import android.content.Intent
 import android.os.Bundle
-import app.dotshermes.push.Notifications
+import app.dotshermes.push.*
+import android.provider.Settings
 import app.dotshermes.update.UpdateNotifications
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -51,8 +52,65 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(UpdateNotifications.EXTRA_OPEN_UPDATE, false) == true) AppContainer.checkOnOpen()
     }
 
-    // Refus sans conséquence : l'app marche, on ne reçoit simplement pas de push.
-    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private var prompt by mutableStateOf<Access?>(null)
+    private var returning = false
+    private val asked = mutableSetOf<Access>()
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        returning = false
+        checkAccess()
+    }
+    private val settings = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        returning = false
+        checkAccess()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!returning && prompt == null) {
+            asked.clear()
+            checkAccess()
+        }
+    }
+
+    private fun checkAccess() {
+        val alerts = reminderAlertsEnabled()
+        val enabled = PresenceService.enabled(this)
+        if (enabled && alerts && !PresenceService.ensure(this)) {
+            android.widget.Toast.makeText(this, "Couldn’t start unlock detection. Reopen Menaka to retry.", android.widget.Toast.LENGTH_LONG).show()
+        }
+        val battery = getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+        prompt = missingAccess(alerts, enabled, battery).firstOrNull { it !in asked }
+        prompt?.let { asked.add(it) }
+    }
+
+    private fun grant(access: Access) {
+        prompt = null
+        if (access == Access.DETECTION) {
+            PresenceService.enable(this, true)
+            checkAccess()
+            return
+        }
+        returning = true
+        val prefs = getSharedPreferences("reminders", 0)
+        if (access == Access.ALERTS && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            (!prefs.getBoolean("requested", false) || shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))) {
+            prefs.edit().putBoolean("requested", true).apply()
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        val target = when {
+            access == Access.BATTERY -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled() ->
+                Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_CHANNEL_ID, ChatSound.channel(this))
+            else -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        }.putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        try {
+            settings.launch(target)
+        } catch (_: android.content.ActivityNotFoundException) {
+            settings.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Barres système transparentes à icônes sombres : l'interface reste claire de bord à bord.
@@ -65,13 +123,19 @@ class MainActivity : ComponentActivity() {
             var ready by remember { mutableStateOf(BuildConfig.PHONE_INVITE.isEmpty() ||
                 AppContainer.agents.store.agents.value.isNotEmpty()) }
             if (ready) HermesApp() else Activate { ready = true }
+            prompt?.let { access ->
+                val (title, detail, button) = when (access) {
+                    Access.ALERTS -> Triple("Allow reminders?", "Turn on notifications so Menaka can remind you when a task is due.", "Continue")
+                    Access.DETECTION -> Triple("Remind you on unlock?", "Menaka checks for due tasks when you unlock or use your phone. A quiet notification lets you pause checks. No other apps are tracked.", "Turn on")
+                    Access.BATTERY -> Triple("Keep reminders running?", "For more reliable unlock checks, choose All apps, then Menaka, then Don’t optimize. This may use more battery.", "Open settings")
+                }
+                AlertDialog(onDismissRequest = { prompt = null },
+                    title = { Text(title) }, text = { Text(detail) },
+                    confirmButton = { TextButton(onClick = { grant(access) }) { Text(button) } },
+                    dismissButton = { TextButton(onClick = { checkAccess() }) { Text("Later") } })
+            }
         }
         openChatFrom(intent)
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
     }
 }
 
