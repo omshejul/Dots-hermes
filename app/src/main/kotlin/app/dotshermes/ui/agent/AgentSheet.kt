@@ -132,7 +132,7 @@ fun AgentSettings(
                 }
                 Hairline()
                 val prefs = LocalContext.current.getSharedPreferences("reminders", 0)
-                var personal by remember { mutableStateOf(prefs.getBoolean("personal", false)) }
+                var personal by remember { mutableStateOf(app.dotshermes.push.PersonalCheck.enabled(prefs)) }
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
                         Text("Personal check-ins", color = Ink.Primary)

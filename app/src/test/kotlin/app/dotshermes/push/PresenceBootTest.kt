@@ -14,6 +14,17 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class PresenceBootTest {
+    @Test fun personalChecksDefaultOnAndRespectSavedChoice() {
+        val app = RuntimeEnvironment.getApplication()
+        val prefs = app.getSharedPreferences("reminders", 0)
+        assertTrue(PersonalCheck.enabled(prefs))
+        assertFalse(PresenceService.enabled(app))
+        for (choice in listOf(false, true)) {
+            prefs.edit().putBoolean("personal", choice).commit()
+            assertEquals(choice, PersonalCheck.enabled(app.getSharedPreferences("reminders", 0)))
+        }
+    }
+
     @Test fun bootAndUpgradeRespectConsentAndPause() {
         val app = RuntimeEnvironment.getApplication()
         val boot = PresenceBoot()
