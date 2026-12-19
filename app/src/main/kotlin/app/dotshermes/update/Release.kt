@@ -1,15 +1,14 @@
 package app.dotshermes.update
 
-/** Une release GitHub de l'app : sa version et les liens de son APK (et de son empreinte SHA-256). */
-data class Release(
-    /** « 0.2.0.12 », sans le « v » du tag. */
-    val version: String,
-    val apkUrl: String,
-    val apkSize: Long,
-    /** Fichier `<apk>.sha256` publié à côté par la CI ; null pour une release sans empreinte. */
-    val sha256Url: String?,
-    val pageUrl: String,
-)
+data class Release(val version: String, val apkSize: Long, val sha256: String)
+
+internal fun parseRelease(line: String): Release? {
+    val fields = line.trim().split(" ")
+    if (fields.size != 3 || !Regex("""[0-9]+(\.[0-9]+){2,3}""").matches(fields[0])) return null
+    val size = fields[1].toLongOrNull()?.takeIf { it in 1..200_000_000L } ?: return null
+    if (!Regex("[a-f0-9]{64}").matches(fields[2])) return null
+    return Release(fields[0], size, fields[2])
+}
 
 /** « v0.2.0.12 » → [0, 2, 0, 12] ; null si ce n'est pas un numéro de version. */
 internal fun versionParts(version: String): List<Int>? =

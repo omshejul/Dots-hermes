@@ -7,6 +7,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReleaseTest {
+    @Test fun privateManifest() {
+        val hash = "a".repeat(64)
+        assertEquals(Release("0.3.1", 42, hash), parseRelease("0.3.1 42 $hash\n"))
+        assertNull(parseRelease("../x 42 $hash"))
+        assertNull(parseRelease("0.3.1 42"))
+        assertNull(parseRelease("0.3.1 0 $hash"))
+        assertNull(parseRelease("0.3.1 42 invalid"))
+    }
 
     @Test
     fun `versions compare number by number`() {

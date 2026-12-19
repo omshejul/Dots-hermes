@@ -353,7 +353,7 @@
     <string name="update_status_available">%1$s disponible</string>
     <string name="update_status_installing">Installation…</string>
     <string name="update_status_disabled">Mises à jour désactivées dans ce build</string>
-    <string name="update_error_check">Impossible de joindre GitHub. Vérifie ta connexion.</string>
+    <string name="update_error_check">Impossible de joindre le serveur de mise à jour. Vérifie ta connexion.</string>
     <string name="update_error_download">Le téléchargement a échoué. Réessaie.</string>
     <string name="update_error_checksum">Le fichier téléchargé est abîmé (empreinte différente). Réessaie.</string>
     <string name="update_error_install">Android a refusé la mise à jour.</string>

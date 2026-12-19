@@ -46,13 +46,18 @@ object UpdateNotifications {
         openUpdate = false,
     )
 
-    private fun post(context: Context, title: String, text: String, openUpdate: Boolean) {
+    fun confirm(context: Context, intent: Intent) = post(
+        context, context.getString(R.string.app_name),
+        context.getString(R.string.update_notif_available_text), false, intent
+    )
+
+    private fun post(context: Context, title: String, text: String, openUpdate: Boolean, confirmation: Intent? = null) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
         val open = PendingIntent.getActivity(
             context, 3,
-            Intent(context, MainActivity::class.java).putExtra(EXTRA_OPEN_UPDATE, openUpdate)
+            confirmation ?: Intent(context, MainActivity::class.java).putExtra(EXTRA_OPEN_UPDATE, openUpdate)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )

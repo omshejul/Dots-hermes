@@ -19,7 +19,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
+import okhttp3.Credentials
+import app.dotshermes.AppContainer
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -41,19 +42,11 @@ sealed interface UpdateState {
     data class Failed(val release: Release?, val reason: String) : UpdateState
 }
 
-/**
- * Mises à jour hors Play Store : la dernière release GitHub du dépôt [BuildConfig.UPDATE_REPO]
- * est comparée à la version installée ; son APK est téléchargé, vérifié (SHA-256 publié par la CI)
- * puis confié à [PackageInstaller]. Android refuse de lui-même un APK signé avec une autre clé.
- *
- * Désactivé dans les builds de debug (leur clé diffère de celle des releases : l'installation échouerait)
- * et quand aucun dépôt n'est configuré (fork, build local).
- */
 class AppUpdater(
     private val context: Context,
-    private val client: OkHttpClient = OkHttpClient.Builder().callTimeout(2, TimeUnit.MINUTES).build(),
+    private val client: OkHttpClient = OkHttpClient.Builder().followRedirects(false).callTimeout(6, TimeUnit.MINUTES).build(),
 ) {
-    val enabled: Boolean = BuildConfig.UPDATE_REPO.isNotBlank() && !BuildConfig.DEBUG
+    val enabled: Boolean = !BuildConfig.DEBUG
     val currentVersion: String = BuildConfig.VERSION_NAME
 
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
@@ -78,7 +71,7 @@ class AppUpdater(
     fun canInstall(): Boolean = context.packageManager.canRequestPackageInstalls()
 
     /**
-     * Interroge GitHub (au plus une fois par heure, sauf [force]) et renvoie la release plus récente
+     * Interroge le serveur (au plus une fois par heure, sauf [force]) et renvoie la release plus récente
      * que la version installée, ou null. Ne touche pas à un téléchargement en cours.
      */
     suspend fun check(force: Boolean = false): Release? {
@@ -97,7 +90,7 @@ class AppUpdater(
             return null
         }
         prefs.edit().putLong(KEY_LAST_CHECK, now).apply()
-        return if (release != null && isNewer(release.version, currentVersion)) {
+        return if (isNewer(release.version, currentVersion)) {
             _state.value = UpdateState.Available(release)
             release
         } else {
@@ -120,8 +113,8 @@ class AppUpdater(
         return true
     }
 
-    /** Télécharge, vérifie et installe [release]. À appeler depuis l'interface (l'utilisateur l'a demandé). */
-    suspend fun install(release: Release) {
+    /** Télécharge, vérifie et installe [release]. */
+    suspend fun install(release: Release, background: Boolean = false) {
         if (!busy.tryLock()) return
         try {
             if (!canInstall()) {
@@ -130,8 +123,14 @@ class AppUpdater(
             }
             _state.value = UpdateState.Downloading(release, 0f)
             val apk = withContext(Dispatchers.IO) { download(release) }
+            if (background && AppContainer.inForeground) {
+                _state.value = UpdateState.Available(release)
+                return
+            }
             _state.value = UpdateState.Installing(release)
             withContext(Dispatchers.IO) { commit(apk) }
+        } catch (e: SecurityException) {
+            onInstallFailed(context.getString(R.string.update_error_install))
         } catch (e: IOException) {
             Log.w(TAG, "Mise à jour impossible", e)
             _state.value = UpdateState.Failed(release, e.message ?: context.getString(R.string.update_error_download))
@@ -158,26 +157,20 @@ class AppUpdater(
 
     // -- Réseau et installation -------------------------------------------------------------------
 
-    private fun fetchLatest(): Release? {
-        val request = Request.Builder()
-            .url("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases/latest")
-            .header("Accept", "application/vnd.github+json")
-            .build()
-        client.newCall(request).execute().use { response ->
-            if (response.code == 404) return null // pas encore de release
-            if (!response.isSuccessful) throw IOException("GitHub HTTP ${response.code}")
-            val json = JSONObject(response.body?.string().orEmpty())
-            val assets = json.optJSONArray("assets") ?: return null
-            val all = List(assets.length()) { assets.getJSONObject(it) }
-            val apk = all.firstOrNull { it.optString("name").endsWith(".apk") } ?: return null
-            val apkName = apk.optString("name")
-            return Release(
-                version = json.optString("tag_name").removePrefix("v"),
-                apkUrl = apk.optString("browser_download_url"),
-                apkSize = apk.optLong("size"),
-                sha256Url = all.firstOrNull { it.optString("name") == "$apkName.sha256" }?.optString("browser_download_url"),
-                pageUrl = json.optString("html_url"),
-            )
+    private fun request(file: String): Request {
+        val key = AppContainer.agents.store.agents.value.firstOrNull {
+            it.url.trimEnd('/') == "wss://dots.theom.app/dots/ws"
+        }?.token?.trim() ?: throw IOException("Pair the phone before updating")
+        val password = MessageDigest.getInstance("SHA-256")
+            .digest("dots-ota-v1:$key".toByteArray()).joinToString("") { "%02x".format(it) }
+        return Request.Builder().url("https://dots.theom.app/ota/$file")
+            .header("Authorization", Credentials.basic("phone", password)).build()
+    }
+
+    private fun fetchLatest(): Release {
+        client.newCall(request("latest.txt")).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("Update HTTP ${response.code}")
+            return parseRelease(response.body?.string().orEmpty()) ?: throw IOException("Invalid release")
         }
     }
 
@@ -185,7 +178,7 @@ class AppUpdater(
         val dir = File(context.cacheDir, "updates").apply { deleteRecursively(); mkdirs() }
         val target = File(dir, "hermes-${release.version}.apk")
         val digest = MessageDigest.getInstance("SHA-256")
-        client.newCall(Request.Builder().url(release.apkUrl).build()).execute().use { response ->
+        client.newCall(request("Hermes-${release.version}.apk")).execute().use { response ->
             if (!response.isSuccessful) throw IOException(context.getString(R.string.update_error_download))
             val body = response.body ?: throw IOException(context.getString(R.string.update_error_download))
             val total = body.contentLength().takeIf { it > 0 } ?: release.apkSize
@@ -196,6 +189,7 @@ class AppUpdater(
                     while (true) {
                         val n = input.read(buffer)
                         if (n < 0) break
+                        if (done + n > release.apkSize) throw IOException("Unexpected APK size")
                         output.write(buffer, 0, n)
                         digest.update(buffer, 0, n)
                         done += n
@@ -204,15 +198,10 @@ class AppUpdater(
                 }
             }
         }
-        release.sha256Url?.let { url ->
-            // Fichier `sha256sum` : « <empreinte>  <nom> ».
-            val expected = client.newCall(Request.Builder().url(url).build()).execute().use { it.body?.string().orEmpty() }
-                .trim().substringBefore(' ').lowercase()
-            val actual = digest.digest().joinToString("") { "%02x".format(it) }
-            if (expected.isNotEmpty() && expected != actual) {
-                target.delete()
-                throw IOException(context.getString(R.string.update_error_checksum))
-            }
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        if (target.length() != release.apkSize || actual != release.sha256) {
+            target.delete()
+            throw IOException(context.getString(R.string.update_error_checksum))
         }
         return target
     }
@@ -222,8 +211,6 @@ class AppUpdater(
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
             setSize(apk.length())
-            // Android 12+ : sans confirmation si Hermes est déjà l'installateur de lui-même (après une
-            // première mise à jour par ce module) ; sinon Android affiche sa fenêtre habituelle.
             if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
         val sessionId = installer.createSession(params)

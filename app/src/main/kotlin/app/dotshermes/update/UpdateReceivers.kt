@@ -14,7 +14,14 @@ class InstallStatusReceiver : BroadcastReceiver() {
             // Android demande à l'utilisateur de confirmer : on ouvre sa fenêtre.
             PackageInstaller.STATUS_PENDING_USER_ACTION ->
                 IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
-                    ?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    ?.let {
+                        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        if (AppContainer.inForeground) context.startActivity(it)
+                        else {
+                            AppContainer.updater.onInstallAborted()
+                            UpdateNotifications.confirm(context, it)
+                        }
+                    }
             // En cas de succès, Android remplace l'app et arrête ce processus : voir [AppUpdatedReceiver].
             PackageInstaller.STATUS_SUCCESS -> Unit
             PackageInstaller.STATUS_FAILURE_ABORTED -> AppContainer.updater.onInstallAborted()

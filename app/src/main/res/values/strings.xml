@@ -353,7 +353,7 @@
     <string name="update_status_available">%1$s available</string>
     <string name="update_status_installing">Installing…</string>
     <string name="update_status_disabled">Updates off in this build</string>
-    <string name="update_error_check">Couldn\'t reach GitHub. Check your connection.</string>
+    <string name="update_error_check">Couldn\'t reach the update server. Check your connection.</string>
     <string name="update_error_download">The download failed. Try again.</string>
     <string name="update_error_checksum">The downloaded file is damaged (checksum mismatch). Try again.</string>
     <string name="update_error_install">Android refused the update.</string>

@@ -11,15 +11,18 @@ import androidx.work.WorkerParameters
 import app.dotshermes.AppContainer
 import java.util.concurrent.TimeUnit
 
-/**
- * Vérification en arrière-plan, deux fois par jour avec du réseau : une nouvelle version donne une
- * notification (une seule par version). Le téléchargement attend que l'utilisateur le demande.
- */
 class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
         val updater = AppContainer.updater
-        val release = updater.check(force = true) ?: return Result.success()
+        if (AppContainer.inForeground) return Result.retry()
+        val release = updater.check(force = true)
+            ?: return if (updater.state.value is UpdateState.Failed && runAttemptCount < 3) Result.retry() else Result.success()
+        if (updater.canInstall()) {
+            updater.install(release, background = true)
+            if (updater.state.value is UpdateState.Installing) return Result.success()
+            if (runAttemptCount < 3) return Result.retry()
+        }
         if (!AppContainer.inForeground && updater.markNotified(release)) {
             UpdateNotifications.showAvailable(applicationContext, release)
         }
