@@ -24,16 +24,7 @@ enum class ChatSound(val resource: Int) {
 
     fun register(context: Context): String {
         val id = "hermes_messages_${name.lowercase()}"
-        val manager = context.getSystemService(NotificationManager::class.java)
-        if (manager.getNotificationChannel(id) == null) {
-            val label = context.getString(R.string.notif_channel_name) + " · " + name
-            manager.createNotificationChannel(NotificationChannel(id, label, NotificationManager.IMPORTANCE_HIGH).apply {
-                description = context.getString(R.string.notif_channel_description)
-                setShowBadge(true)
-                setSound(uri(context), attributes)
-            })
-        }
-        return id
+        return registerChannel(context, id, name, uri(context))
     }
 
     fun select(context: Context) {
@@ -42,6 +33,19 @@ enum class ChatSound(val resource: Int) {
     }
 
     companion object {
+        private fun registerChannel(context: Context, id: String, name: String, uri: Uri): String {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (manager.getNotificationChannel(id) == null) {
+                val label = context.getString(R.string.notif_channel_name) + " · " + name
+                manager.createNotificationChannel(NotificationChannel(id, label, NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = context.getString(R.string.notif_channel_description)
+                    setShowBadge(true)
+                    setSound(uri, attributes)
+                })
+            }
+            return id
+        }
+
         private const val LEGACY = "hermes_messages"
         val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
@@ -49,6 +53,7 @@ enum class ChatSound(val resource: Int) {
 
         fun current(context: Context): ChatSound? {
             val saved = prefs(context).getString("tone", null)
+            if (saved == "system") return null
             entries.firstOrNull { it.name == saved }?.let { return it }
             val old = context.getSystemService(NotificationManager::class.java).getNotificationChannel(LEGACY)
             // Keep existing muted, quiet or customized channels until the user chooses a tone.
@@ -62,6 +67,24 @@ enum class ChatSound(val resource: Int) {
             return Kathak
         }
 
-        fun channel(context: Context) = current(context)?.register(context) ?: LEGACY
+        fun systemUri(context: Context): Uri? = prefs(context).run {
+            if (getString("tone", null) != "system") null
+            else getString("systemUri", null)?.let(Uri::parse) ?: Settings.System.DEFAULT_NOTIFICATION_URI
+        }
+
+        fun selectSystem(context: Context, uri: Uri) {
+            require(uri.scheme == "content")
+            systemChannel(context, uri)
+            prefs(context).edit().putString("tone", "system").putString("systemUri", uri.toString()).apply()
+        }
+
+        // Android fixes a channel's sound at creation. Reuse the same channel when a tone is reselected.
+        private fun systemChannel(context: Context, uri: Uri): String {
+            val key = java.util.UUID.nameUUIDFromBytes(uri.toString().toByteArray())
+            return registerChannel(context, "hermes_system_$key", "System", uri)
+        }
+
+        fun channel(context: Context) = systemUri(context)?.let { systemChannel(context, it) }
+            ?: current(context)?.register(context) ?: LEGACY
     }
 }

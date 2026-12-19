@@ -1,6 +1,14 @@
 package app.dotshermes.ui.agent
 
 import android.media.MediaPlayer
+import android.media.RingtoneManager
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.selection.selectable
@@ -363,14 +371,28 @@ private fun SoundPicker(alarm: Boolean = false) {
     val label = if (alarm) "Alarm sound" else "Notification sound"
     val context = LocalContext.current
     var saved by remember { mutableStateOf(if(alarm) Alarms.sound(context) else ChatSound.current(context)) }
-    var open by remember { mutableStateOf(false) }
+    var system by remember { mutableStateOf(if (alarm) null else ChatSound.systemUri(context)) }
+    var open by rememberSaveable { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().clickable { open = true }.padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), color = Ink.Primary)
-        Text(saved?.name ?: "System", color = LocalDotPalette.current.deep)
+        Text(saved?.name ?: systemToneName(system), color = LocalDotPalette.current.deep,
+            modifier = Modifier.fillMaxWidth(.44f), textAlign = TextAlign.End,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     if (!open) return
-    var choice by remember { mutableStateOf(saved) }
+    var choice by rememberSaveable { mutableStateOf(saved) }
+    var picked by rememberSaveable { mutableStateOf(system) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            @Suppress("DEPRECATION")
+            val uri = result.data?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            if (uri?.scheme == "content") {
+                picked = uri
+                choice = null
+            }
+        }
+    }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     DisposableEffect(Unit) { onDispose { player?.release() } }
     AlertDialog(
@@ -378,6 +400,27 @@ private fun SoundPicker(alarm: Boolean = false) {
         title = { Text(label) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (!alarm) Row(Modifier.fillMaxWidth().clickable {
+                    player?.release()
+                    player = null
+                    val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
+                        .putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
+                        .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                        .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                        .putExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, Settings.System.DEFAULT_NOTIFICATION_URI)
+                        .putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, picked ?: Settings.System.DEFAULT_NOTIFICATION_URI)
+                    runCatching { picker.launch(intent) }.onFailure {
+                        picked = Settings.System.DEFAULT_NOTIFICATION_URI
+                        choice = null
+                        android.widget.Toast.makeText(context, "Picker unavailable. Using phone default if saved.", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(choice == null && picked != null, onClick = null)
+                    Column(Modifier.padding(start = 16.dp)) {
+                        Text("System sounds")
+                        if (choice == null && picked != null) Text(systemToneName(picked), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 ChatSound.entries.forEach { tone ->
                     Row(Modifier.fillMaxWidth().selectable(choice == tone, role = androidx.compose.ui.semantics.Role.RadioButton) {
                         choice = tone
@@ -399,7 +442,11 @@ private fun SoundPicker(alarm: Boolean = false) {
             }
         },
         confirmButton = {
-            TextButton(enabled = choice != null, onClick = {
+            TextButton(enabled = choice != null || picked != null, onClick = {
+                if (!alarm && choice == null) picked?.let {
+                    ChatSound.selectSystem(context, it)
+                    system = it
+                }
                 choice?.let { if(alarm) Alarms.sound(context,it) else it.select(context) }
                 saved = choice
                 open = false
@@ -407,4 +454,16 @@ private fun SoundPicker(alarm: Boolean = false) {
         },
         dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } },
     )
+}
+
+@Composable
+private fun systemToneName(uri: Uri?): String {
+    if (uri == null) return "System"
+    if (uri == Settings.System.DEFAULT_NOTIFICATION_URI) return "Phone default"
+    val context = LocalContext.current
+    return produceState("System", uri) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { RingtoneManager.getRingtone(context, uri)?.getTitle(context) }.getOrNull() ?: "System"
+        }
+    }.value
 }
