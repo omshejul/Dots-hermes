@@ -159,11 +159,11 @@ class AppUpdater(
 
     private fun request(file: String): Request {
         val key = AppContainer.agents.store.agents.value.firstOrNull {
-            it.url.trimEnd('/') == "wss://dots.theom.app/dots/ws"
+            it.url.trimEnd('/') == "wss://menaka.theom.app/dots/ws"
         }?.token?.trim() ?: throw IOException("Pair the phone before updating")
         val password = MessageDigest.getInstance("SHA-256")
             .digest("dots-ota-v1:$key".toByteArray()).joinToString("") { "%02x".format(it) }
-        return Request.Builder().url("https://dots.theom.app/ota/$file")
+        return Request.Builder().url("https://menaka.theom.app/ota/$file")
             .header("Authorization", Credentials.basic("phone", password)).build()
     }
 
@@ -178,7 +178,7 @@ class AppUpdater(
         val dir = File(context.cacheDir, "updates").apply { deleteRecursively(); mkdirs() }
         val target = File(dir, "hermes-${release.version}.apk")
         val digest = MessageDigest.getInstance("SHA-256")
-        client.newCall(request("Hermes-${release.version}.apk")).execute().use { response ->
+        client.newCall(request("Menaka-${release.version}.apk")).execute().use { response ->
             if (!response.isSuccessful) throw IOException(context.getString(R.string.update_error_download))
             val body = response.body ?: throw IOException(context.getString(R.string.update_error_download))
             val total = body.contentLength().takeIf { it > 0 } ?: release.apkSize

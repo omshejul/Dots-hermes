@@ -2,7 +2,7 @@
 <!-- Textes de l'interface en français. Mêmes clés que values/strings.xml (anglais, langue par défaut). -->
 <resources>
     <!-- Profil de l'agent -->
-    <string name="profile_tagline_gateway">Agent personnel · gateway Hermes</string>
+    <string name="profile_tagline_gateway">Agent personnel · gateway Menaka</string>
     <string name="profile_tagline_demo">Agent personnel · serveur distant</string>
 
     <!-- Connexion au gateway -->
@@ -47,7 +47,7 @@
     <string name="demo_mode">Mode démo</string>
     <string name="demo_connect_step_1">Recherche du gateway…</string>
     <string name="demo_connect_step_2">Poignée de main sécurisée…</string>
-    <string name="demo_connect_step_3">Appairage avec Hermes…</string>
+    <string name="demo_connect_step_3">Appairage avec Menaka…</string>
     <string name="demo_greeting">Re ! Le gateway est connecté, je suis là 👋</string>
     <string name="demo_voice_transcript">(démo) Vocal de %1$d s bien reçu</string>
 
@@ -59,7 +59,7 @@
 
     <!-- Mode démo : historique de départ -->
     <string name="demo_seed_watching">Je surveille le serveur cette nuit. Je te préviens s\'il se passe quoi que ce soit.</string>
-    <string name="demo_seed_thanks">Parfait, merci Hermes !</string>
+    <string name="demo_seed_thanks">Parfait, merci Menaka !</string>
     <string name="demo_seed_good_evening">Bonne soirée 🌙</string>
     <string name="demo_seed_task_title">Rapport du matin</string>
     <string name="demo_seed_task_step_1">Vérifier l\'état des services</string>
@@ -78,8 +78,8 @@
     <string name="demo_fallback_2">Bonne idée. Je m\'en occupe en arrière-plan, tu n\'as rien à suivre.</string>
     <string name="demo_fallback_3">Je regarde ça de plus près et je reviens vers toi avec une proposition.</string>
     <string name="demo_fallback_4">C\'est dans ma liste. Je te préviens dès que c\'est prêt à relire.</string>
-    <string name="demo_reply_file">Fichier bien reçu ! Connecté au gateway, Hermes peut le lire, l\'analyser ou le transformer.</string>
-    <string name="demo_reply_voice">Bien reçu ton vocal ! En mode démo je ne l\'écoute pas vraiment, mais connecté au gateway, Hermes le transcrit avant de répondre.</string>
+    <string name="demo_reply_file">Fichier bien reçu ! Connecté au gateway, Menaka peut le lire, l\'analyser ou le transformer.</string>
+    <string name="demo_reply_voice">Bien reçu ton vocal ! En mode démo je ne l\'écoute pas vraiment, mais connecté au gateway, Menaka le transcrit avant de répondre.</string>
     <string name="demo_reply_thanks">Avec plaisir ! 🙌</string>
     <string name="demo_reply_hello">Salut ! Je suis là. Tout tourne bien côté serveur — tu veux un point rapide sur la nuit ?</string>
     <string name="demo_reply_deploy">Je lance ça tout de suite.</string>
@@ -251,22 +251,22 @@
     <string name="settings_latency">Latence</string>
     <string name="settings_encryption">Chiffrement</string>
     <string name="settings_source">Source</string>
-    <string name="settings_source_gateway">Gateway Hermes (plugin dots)</string>
+    <string name="settings_source_gateway">Gateway Menaka (plugin dots)</string>
     <string name="settings_source_demo">Données de démonstration</string>
     <string name="settings_mascot">Mascotte</string>
     <string name="settings_display">Affichage</string>
     <string name="settings_color">Couleur</string>
     <string name="settings_accessory">Accessoire</string>
     <string name="settings_disconnect">Se déconnecter</string>
-    <!-- Plusieurs agents Hermes (un gateway, donc un profil Hermes, par agent) -->
+    <!-- Plusieurs agents Menaka (un gateway, donc un profil Menaka, par agent) -->
     <string name="agents_title">Agents</string>
     <string name="agents_add_row">Ajouter un agent</string>
     <string name="agents_add_title">Nouvel agent</string>
-    <string name="agents_add_tagline">Un autre agent Hermes, avec son propre gateway.\nSes conversations, sa mémoire et ses outils restent à part.</string>
+    <string name="agents_add_tagline">Un autre agent Menaka, avec son propre gateway.\nSes conversations, sa mémoire et ses outils restent à part.</string>
     <string name="agents_add_cancel">Annuler</string>
     <string name="agents_switch_to">Ou ouvrir un autre agent :</string>
     <string name="agents_remove">Retirer cet agent</string>
-    <string name="agents_add_hint">Pour un agent Hermes dont le gateway est déjà installé (un autre profil Hermes, avec sa mémoire, ses outils et ses clés). Pour répartir le travail d\'un même agent, crée plutôt un sous-dot depuis « Mes dots ».</string>
+    <string name="agents_add_hint">Pour un agent Menaka dont le gateway est déjà installé (un autre profil Menaka, avec sa mémoire, ses outils et ses clés). Pour répartir le travail d\'un même agent, crée plutôt un sous-dot depuis « Mes dots ».</string>
     <string name="agents_busy">Au travail…</string>
     <string name="cd_switch_agent">Changer d\'agent</string>
     <string name="theme_auto">Auto</string>
@@ -311,7 +311,7 @@
     <string name="dot_close_confirm">Fermer le dot</string>
 
     <!-- Notifications -->
-    <string name="notif_channel_name">Messages de Hermes</string>
+    <string name="notif_channel_name">Messages de Menaka</string>
     <string name="notif_channel_description">Réponses, questions et demandes de feu vert de ton agent</string>
     <string name="notif_me">Moi</string>
     <string name="notif_reply_not_sent">%1$s  (non envoyé — ouvre l\'app)</string>
@@ -330,15 +330,15 @@
     <string name="settings_app">Application</string>
     <string name="settings_version">Version %1$s</string>
     <string name="update_channel_name">Mises à jour de l\'app</string>
-    <string name="update_channel_description">Quand une nouvelle version de Hermes est disponible</string>
-    <string name="update_notif_available_title">Hermes %1$s est disponible</string>
+    <string name="update_channel_description">Quand une nouvelle version de Menaka est disponible</string>
+    <string name="update_notif_available_title">Menaka %1$s est disponible</string>
     <string name="update_notif_available_text">Touche pour installer la mise à jour.</string>
-    <string name="update_notif_updated_title">Hermes mis à jour en %1$s</string>
+    <string name="update_notif_updated_title">Menaka mis à jour en %1$s</string>
     <string name="update_notif_updated_text">Touche pour ouvrir l\'app.</string>
     <string name="update_title">Mise à jour disponible</string>
     <string name="update_available_text">La version %1$s est prête (tu as la %2$s). Elle s\'installe par-dessus celle-ci : tes conversations et tes réglages sont conservés.</string>
     <string name="update_permission_title">Encore une étape</string>
-    <string name="update_permission_text">Android a besoin de ton accord une seule fois : autorise Hermes à installer des applis, puis reviens ici. La mise à jour reprendra toute seule.</string>
+    <string name="update_permission_text">Android a besoin de ton accord une seule fois : autorise Menaka à installer des applis, puis reviens ici. La mise à jour reprendra toute seule.</string>
     <string name="update_downloading">Téléchargement… %1$d %%</string>
     <string name="update_installing">Installation… Android peut te demander de confirmer.</string>
     <string name="update_failed_title">La mise à jour a échoué</string>
@@ -389,7 +389,7 @@
         <item>Qu\'as-tu fait cette nuit ?</item>
         <item>Qu\'est-ce qui m\'attend aujourd\'hui ?</item>
         <item>Résume mes derniers messages</item>
-        <item>Merci Hermes !</item>
+        <item>Merci Menaka !</item>
     </string-array>
     <!-- Salon de groupe -->
     <string name="room_chip">Salon de groupe</string>
@@ -415,12 +415,12 @@
     <string name="web_scan_title">Connecter un navigateur</string>
     <string name="web_scan_hint">Ouvre l\'app web Dots sur ton ordinateur et vise le QR code qu\'elle affiche.</string>
     <string name="web_camera_title">Scanne le QR code de l\'app web</string>
-    <string name="web_camera_rationale">Hermes n\'utilise l\'appareil photo que pour lire le QR code affiché par l\'app web. Rien n\'est enregistré ni envoyé.</string>
-    <string name="web_camera_blocked">L\'accès à l\'appareil photo est désactivé pour Hermes. Autorise-le dans les réglages de l\'app pour scanner le QR code.</string>
+    <string name="web_camera_rationale">Menaka n\'utilise l\'appareil photo que pour lire le QR code affiché par l\'app web. Rien n\'est enregistré ni envoyé.</string>
+    <string name="web_camera_blocked">L\'accès à l\'appareil photo est désactivé pour Menaka. Autorise-le dans les réglages de l\'app pour scanner le QR code.</string>
     <string name="web_camera_allow">Autoriser l\'appareil photo</string>
     <string name="web_camera_settings">Ouvrir les réglages</string>
     <string name="web_qr_not_pairing">Ce QR code ne vient pas de l\'app web Dots.</string>
-    <string name="web_qr_unsupported">Ce QR code vient d\'une app web plus récente : mets d\'abord Hermes à jour.</string>
+    <string name="web_qr_unsupported">Ce QR code vient d\'une app web plus récente : mets d\'abord Menaka à jour.</string>
     <string name="web_qr_insecure">Refusé : l\'app web doit être servie en https.</string>
     <string name="web_qr_malformed">QR code illisible. Recharge la page de l\'app web et scanne à nouveau.</string>
     <string name="web_confirm_title">Connecter un navigateur sur %1$s ?</string>

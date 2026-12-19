@@ -20,7 +20,7 @@ data class DotAppearance(
     val theme: ThemeMode = ThemeMode.System,
 )
 
-const val DEFAULT_AGENT_NAME = "Hermes"
+const val DEFAULT_AGENT_NAME = "Menaka"
 const val AGENT_NAME_MAX = 24
 
 /**

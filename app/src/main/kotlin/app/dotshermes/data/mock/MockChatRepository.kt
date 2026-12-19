@@ -49,7 +49,7 @@ class MockChatRepository(
     private val clock: () -> Instant = Instant::now,
 ) : ChatRepository {
 
-    private val _profile = MutableStateFlow(AgentProfile(name = "Hermes", tagline = context.getString(R.string.profile_tagline_demo)))
+    private val _profile = MutableStateFlow(AgentProfile(name = "Menaka", tagline = context.getString(R.string.profile_tagline_demo)))
     override val profile: StateFlow<AgentProfile> = _profile.asStateFlow()
 
     private val _connection = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)

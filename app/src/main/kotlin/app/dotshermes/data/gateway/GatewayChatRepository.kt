@@ -99,7 +99,7 @@ class GatewayChatRepository(
 ) : ChatRepository {
 
     override val profile: StateFlow<AgentProfile> =
-        MutableStateFlow(AgentProfile(name = "Hermes", tagline = context.getString(R.string.profile_tagline_gateway))).asStateFlow()
+        MutableStateFlow(AgentProfile(name = "Menaka", tagline = context.getString(R.string.profile_tagline_gateway))).asStateFlow()
 
     /** Identité annoncée par le gateway dans `welcome` (plugin 1.2+) ; null avant, ou avec un plugin plus ancien. */
     private val _serverAgent = MutableStateFlow<ServerAgent?>(null)

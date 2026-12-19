@@ -28,7 +28,7 @@ android {
         versionCode = setting("VERSION_CODE", "appVersionCode", "2").toInt()
         versionName = setting("VERSION_NAME", "appVersionName", "0.2.0")
         // Adresse proposée sur l'écran d'appairage ; vide par défaut (chacun saisit la sienne).
-        buildConfigField("String", "DEFAULT_GATEWAY_URL", "\"${setting("DEFAULT_GATEWAY_URL", "defaultGatewayUrl", "")}\"")
+        buildConfigField("String", "DEFAULT_GATEWAY_URL", "\"${setting("DEFAULT_GATEWAY_URL", "defaultGatewayUrl", "wss://menaka.theom.app/dots/ws")}\"")
         // Dépôt GitHub dont les releases mettent l'app à jour (« owner/repo ») ; vide = pas de mise à jour
         // intégrée. La CI y met le dépôt qui publie : un fork ne propose donc que ses propres releases.
         buildConfigField("String", "UPDATE_REPO", "\"${setting("UPDATE_REPO", "updateRepo", "")}\"")

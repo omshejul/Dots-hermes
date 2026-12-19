@@ -940,7 +940,7 @@ class DotsAdapter(BasePlatformAdapter):
     def _chat_name(self, chat: str) -> str:
         room = self._room_parts(chat)
         dot = self._dots.get(room[0] if room else chat)
-        return dot["name"] if dot else "Hermes"
+        return dot["name"] if dot else self._agent_name
 
     def _dots_payload(self) -> list[dict[str, Any]]:
         return [{**d, "last_ts": self._history.last_ts(d["id"])} for d in self._dots.all()]
