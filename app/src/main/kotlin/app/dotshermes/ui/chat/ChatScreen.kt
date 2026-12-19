@@ -258,7 +258,7 @@ fun ChatScreen(
                 otherAgentsUnread = otherAgentsUnread,
             )
             BrowsingPill(
-                visible = browsing && screen.hasFrame,
+                visible = !appearance.zenMode && browsing && screen.hasFrame,
                 agentName = state.agentName,
                 onClick = onOpenScreen,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
@@ -331,7 +331,9 @@ private fun ChatHeader(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { ConnectionPill(connection) }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (!appearance.zenMode || connection?.online != true || connection.demo) ConnectionPill(connection)
+        }
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
@@ -364,7 +366,7 @@ private fun ChatHeader(
                     }
                 }
             }
-            AnimatedContent(
+            if (!appearance.zenMode || activity != AgentActivity.Idle) AnimatedContent(
                 // En plein débat, l'en-tête annonce qui a la parole ; le dot de la conversation reste au centre.
                 targetState = speakingName?.let { stringResource(R.string.room_speaking, it) } ?: activity.statusLabel(),
                 transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
@@ -379,7 +381,7 @@ private fun ChatHeader(
             }
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-            CircleIconButton(Icons.Rounded.Insights, stringResource(R.string.activity_title), onOpenActivity, container = Ink.Raised.copy(alpha = 0.85f))
+            if (!appearance.zenMode) CircleIconButton(Icons.Rounded.Insights, stringResource(R.string.activity_title), onOpenActivity, container = Ink.Raised.copy(alpha = 0.85f))
             Box {
                 CircleIconButton(Icons.Rounded.MoreHoriz, stringResource(R.string.cd_my_dots), onOpenAgent, container = Ink.Raised.copy(alpha = 0.85f))
                 if (otherUnread > 0) {

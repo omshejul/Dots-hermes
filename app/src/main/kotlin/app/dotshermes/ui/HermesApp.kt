@@ -284,6 +284,7 @@ fun HermesApp(
                         onName = viewModel::setAgentName,
                         onSpecies = viewModel::setSpecies,
                         onTheme = viewModel::setTheme,
+                        onOpenActivity = { agentSheetOpen = false; activityOpen = true },
                         onZenMode = viewModel::setZenMode,
                         onPalette = viewModel::setPalette,
                         onAccessory = viewModel::setAccessory,

@@ -67,6 +67,7 @@ fun AgentSettings(
     appearance: DotAppearance,
     onName: (String) -> Unit,
     onSpecies: (DotSpecies) -> Unit,
+    onOpenActivity: () -> Unit,
     onZenMode: (Boolean) -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onPalette: (DotPalette) -> Unit,
@@ -89,30 +90,50 @@ fun AgentSettings(
 
     run {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(profile.tagline, style = MaterialTheme.typography.bodyMedium, color = Ink.Secondary)
+            if (!appearance.zenMode) Text(profile.tagline, style = MaterialTheme.typography.bodyMedium, color = Ink.Secondary)
+
+            SectionLabel(stringResource(R.string.settings_app))
+            GroupedCard {
+                Row(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Zen mode", color = Ink.Primary)
+                        Text("Keep commands and connection details out of chat. You’ll still see approval requests.",
+                            style = MaterialTheme.typography.bodySmall, color = Ink.Secondary)
+                    }
+                    androidx.compose.material3.Switch(checked = appearance.zenMode, onCheckedChange = onZenMode)
+                }
+            }
+            GroupedCard {
+                LinkRow(stringResource(R.string.activity_title), onOpenActivity)
+            }
 
             SectionLabel(stringResource(R.string.settings_name))
             GroupedCard {
                 NameField(appearance.name, onName)
             }
 
-            SectionLabel(stringResource(R.string.settings_connection))
-            GroupedCard {
-                InfoRow(stringResource(R.string.connect_gateway), connected?.gatewayUrl ?: "—")
-                Hairline()
-                InfoRow(stringResource(R.string.settings_latency), connected?.let { stringResource(R.string.latency_ms, it.latencyMs) } ?: "—")
-                Hairline()
-                InfoRow(stringResource(R.string.settings_encryption), if (connected?.demo == false) "TLS · Let's Encrypt" else "—")
-                Hairline()
-                InfoRow(stringResource(R.string.settings_source), stringResource(if (connected?.demo == false) R.string.settings_source_gateway else R.string.settings_source_demo))
-                if (connected?.demo == false && onAddAgent != null) {
+            if (!appearance.zenMode) {
+                SectionLabel(stringResource(R.string.settings_connection))
+                GroupedCard {
+                    InfoRow(stringResource(R.string.connect_gateway), connected?.gatewayUrl ?: "—")
                     Hairline()
-                    Text(
-                        stringResource(R.string.agents_add_row),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = palette.deep,
-                        modifier = Modifier.fillMaxWidth().clickable(onClick = onAddAgent).padding(horizontal = 16.dp, vertical = 13.dp),
-                    )
+                    InfoRow(stringResource(R.string.settings_latency), connected?.let { stringResource(R.string.latency_ms, it.latencyMs) } ?: "—")
+                    Hairline()
+                    InfoRow(stringResource(R.string.settings_encryption), if (connected?.demo == false) "TLS · Let's Encrypt" else "—")
+                    Hairline()
+                    InfoRow(stringResource(R.string.settings_source), stringResource(if (connected?.demo == false) R.string.settings_source_gateway else R.string.settings_source_demo))
+                    if (connected?.demo == false && onAddAgent != null) {
+                        Hairline()
+                        Text(
+                            stringResource(R.string.agents_add_row),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = palette.deep,
+                            modifier = Modifier.fillMaxWidth().clickable(onClick = onAddAgent).padding(horizontal = 16.dp, vertical = 13.dp),
+                        )
+                    }
                 }
             }
 
@@ -169,20 +190,6 @@ fun AgentSettings(
                 }
             }
 
-            SectionLabel(stringResource(R.string.settings_app))
-            GroupedCard {
-                Row(
-                    Modifier.fillMaxWidth().padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Zen mode", color = Ink.Primary)
-                        Text("Hide commands and tool activity in chat. Approval requests stay visible.",
-                            style = MaterialTheme.typography.bodySmall, color = Ink.Secondary)
-                    }
-                    androidx.compose.material3.Switch(checked = appearance.zenMode, onCheckedChange = onZenMode)
-                }
-            }
             GroupedCard {
                 Box(Modifier.fillMaxWidth().clickable(onClick = onUpdateRow)) {
                     InfoRow(stringResource(R.string.settings_version, appVersion), updateStatus)
