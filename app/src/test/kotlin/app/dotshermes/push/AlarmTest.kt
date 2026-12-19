@@ -38,4 +38,25 @@ class AlarmTest {
         assertNull(Alarms.current.value)
         assertNull(alarmChoice(.3f))
     }
+
+    @Test fun dailyContinuesOfflineAfterStopAndSnooze() {
+        androidx.work.WorkManager.initialize(RuntimeEnvironment.getApplication(), androidx.work.Configuration.Builder().build())
+        val c = RuntimeEnvironment.getApplication()
+        val now = System.currentTimeMillis()/1000*1000
+        val ring = Ring("alarm-pills-"+now/1000,"test","Tablets","",now,period=1)
+        val tomorrow = ring.following(now)!!
+        assertEquals(now+86400000L,tomorrow.at)
+        assertEquals(now+604800000L,ring.copy(period=7).following(now)!!.at)
+        Alarms.sync(c,"test",listOf(ring))
+        Alarms.action(c,ring.id,now,"snooze")
+        val store = c.getSharedPreferences("menaka_alarms",0)
+        val later = Ring.decode(store.getString("ring:"+ring.id,null)!!)
+        assertEquals(tomorrow,later.following(now))
+        Alarms.action(c,ring.id,later.at,"stop")
+        Alarms.sync(c,"test",listOf(ring))
+        assertNull(Alarms.current.value)
+        assertEquals(tomorrow,Ring.decode(store.getString("ring:"+tomorrow.id,null)!!))
+        Alarms.sync(c,"test",emptyList())
+        assertFalse(store.contains("ring:"+tomorrow.id))
+    }
 }

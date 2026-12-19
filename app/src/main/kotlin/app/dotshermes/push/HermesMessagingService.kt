@@ -32,7 +32,7 @@ class HermesMessagingService : FirebaseMessagingService() {
         if (kind.startsWith("reminder") && id.isNotBlank()) {
             if (message.data["urgent"] == "true") {
                 Alarms.deliver(this,Ring(id,agent,body,message.data["description"].orEmpty(),
-                    message.data["at"]?.toLongOrNull() ?: System.currentTimeMillis(), checkin=message.data["checkin"].orEmpty()))
+                    message.data["at"]?.toLongOrNull() ?: System.currentTimeMillis(), checkin=message.data["checkin"].orEmpty(), period=message.data["period"]?.toIntOrNull() ?: 0))
                 return
             }
             if (AppContainer.inForeground) DueReminders.show(DueReminder(id, body, agent, kind == "reminder_group"))

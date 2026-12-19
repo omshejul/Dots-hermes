@@ -235,3 +235,39 @@ class Tests(IsolatedAsyncioTestCase):
             self.assertIn("event:abc",reply.call_args.args[1])
             self.assertEqual(self.s.a.heartbeat_schedule.interval(self.now),120)
             self.assertFalse(self.s.profile()["items"])
+
+    async def test_twice_daily_dismiss_retry_and_cancel(self):
+        for clock in ("10:30","21:30"):
+            args = dict(action="add",title="Tablets",urgent=True,at="2030-02-01T"+clock)
+            r.manage(self.db,args)
+            for _ in range(2):
+                r.manage(self.db,dict(args,repeat="daily"))
+        self.assertEqual(len(self.s.profile()["items"]),2)
+        self.a._activity_of.return_value="typing"
+        for day in ("01","02","03"):
+            for clock in ("10:30","21:30"):
+                self.now = r.stamp("2030-02-"+day+"T"+clock)
+                await self.s.tick(False)
+                await self.s.tick(False)
+                event = self.a._push.call_args.args[0]
+                self.assertEqual(event["at"],self.now*1000)
+                self.assertEqual(event["period"],1)
+                for _ in range(2):
+                    self.assertTrue(r.respond(self.db,event["id"],"done",self.now+540))
+                self.assertEqual(len(self.s.profile()["items"]),2)
+        self.assertEqual(self.a._notify.call_count,6)
+        tasks = r.manage(self.db,{"action":"list"})["tasks"]
+        self.assertTrue(all(i["repeat"]=="daily" and "2030-02-04" in i["at"] for i in tasks))
+        r.manage(self.db,dict(action="cancel",id=tasks[0]["id"]))
+        self.assertEqual(len(self.s.profile()["items"]),1)
+
+    async def test_weekly_downtime_and_edit(self):
+        r.manage(self.db,dict(action="add",title="Keys",urgent=True,at="2030-02-01T10:30",repeat="weekly"))
+        self.now = r.stamp("2030-02-17T08:00")
+        await self.s.tick(False)
+        self.a._notify.assert_not_called()
+        item, = self.s.profile()["items"]
+        self.assertEqual(item["next_ms"],r.stamp("2030-02-22T10:30")*1000)
+        self.assertTrue(self.s.edit(dict(original=item,title="Keys",urgent=True,period=1)))
+        self.assertEqual(self.s.profile()["items"][0]["period"],1)
+        self.assertFalse(self.s.edit(dict(original=item,title="Keys",urgent=True,period=0)))

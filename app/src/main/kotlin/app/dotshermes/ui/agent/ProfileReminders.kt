@@ -65,7 +65,8 @@ internal fun ProfileReminders(agentId: String, scheduled: List<ScheduledReminder
             if (index > 0) Hairline()
             val whenText = DateUtils.formatDateTime(context, item.nextMs,
                 DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH)
-            ReminderRow(item.title, if (item.urgent) "Alarm · $whenText" else if (item.exact) whenText else "From $whenText", false, expanded || !canExpand) { editing = item }
+            val label = when(item.period) { 1 -> "Daily"; 7 -> "Weekly"; else -> "Alarm" }
+            ReminderRow(item.title, if (item.urgent) "$label · $whenText" else if (item.exact) whenText else "From $whenText", false, expanded || !canExpand) { editing = item }
         }
         for ((index, rule) in rules.take(limit - times.size).withIndex()) {
             if (times.isNotEmpty() || index > 0) Hairline()
@@ -111,6 +112,7 @@ private fun EditTime(agent: String, item: ScheduledReminder, available: Boolean,
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var urgent by remember { mutableStateOf(item.urgent) }
+    var period by remember { mutableIntStateOf(item.period) }
     var description by remember { mutableStateOf(item.description) }
     var title by remember { mutableStateOf(item.title) }
     var time by remember { mutableStateOf(item.nextMs) }
@@ -127,7 +129,15 @@ private fun EditTime(agent: String, item: ScheduledReminder, available: Boolean,
                 Text("Urgent alarm",Modifier.weight(1f))
                 Switch(urgent,{urgent=it},enabled=!busy)
             }
-            if (urgent) Text("Rings until you stop it or snooze for 9 minutes.")
+            if (urgent) {
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                    for ((days, label) in listOf(0 to "Once",1 to "Daily",7 to "Weekly")) {
+                        FilterChip(selected=period==days,onClick={period=days},enabled=!busy,label={Text(label)})
+                    }
+                }
+                Text(if (period==0) "Rings until you stop it or snooze for 9 minutes."
+                     else "Repeats in India time. Snooze or Stop affects only this occurrence.")
+            }
             Row {
                 TextButton(enabled = !busy, onClick = {
                     val c = calendar()
@@ -158,12 +168,13 @@ private fun EditTime(agent: String, item: ScheduledReminder, available: Boolean,
         }
     }, confirmButton = {
         TextButton(enabled = available && !busy && !past && item.id.isNotEmpty() && title.isNotBlank() &&
-            (changed || title.trim() != item.title || description != item.description || urgent != item.urgent), onClick = {
+            (changed || title.trim() != item.title || description != item.description || urgent != item.urgent || period != item.period), onClick = {
             busy = true
             val frame = JSONObject().put("type", "reminder_edit").put("title", title.trim())
-                .put("urgent",urgent).put("description",description)
+                .put("urgent",urgent).put("description",description).put("period",if(urgent) period else 0)
                 .put("original", JSONObject().put("title", item.title).put("id", item.id)
                     .put("exact", item.exact).put("next_ms", item.nextMs).apply {
+                        if (item.urgent) put("period",item.period).put("checkin",item.checkin)
                         if (item.urgent || item.description.isNotEmpty()) put("urgent",item.urgent).put("description",item.description)
                     })
             if (changed) frame.put("time_ms", time)

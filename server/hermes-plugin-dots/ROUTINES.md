@@ -10,6 +10,7 @@ For requested to-dos check tasks list @default --all first. Match open items by 
 For meetings and events check calendar events primary --from ... --to ... --all-pages first. Use calendar create primary --summary ... --from ... --to ... --visibility=private --send-updates=none --no-reminders. Use IST with +05:30 unless specified. Default to 30 minutes. All-day dates use --all-day with exclusive end. Verify with calendar get primary ID.
 Check returned IDs, names and times before claiming success. If uncertain, read back before retrying. Update an existing match for a correction. Never repeat an uncertain write.
 ## Phone and heartbeat
+For recurring ringing alarms use phone_reminder add with urgent=true, repeat=daily or weekly and the next future IST occurrence per time. Verify each repeat via list. Never use cron for these. Stop affects one occurrence, cancel ends the series.
 Use phone_reminder for a timed phone alert. Check the list first. A Google task date alone does not set an alarm.
 For arrival or departure requests, including Hinglish, use location_reminder directly.
 Text means a message in Menaka unless another channel is explicit. Put the actual short, natural message to deliver in task.

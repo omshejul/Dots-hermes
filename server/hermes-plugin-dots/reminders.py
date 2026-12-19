@@ -28,6 +28,7 @@ SCHEMA = {
             "title": {"type": "string"},
             "at": {"type": "string"},
             "urgent": {"type": "boolean", "default": False},
+            "repeat": {"type": "string", "enum": ["once", "daily", "weekly"]},
             "description": {"type": "string"},
             "question": {"type": "string", "description": "Write a specific check-in for after Stop when creating an alarm."},
             "options": {"type": "array", "items": {"type": "string"}, "description": "2 to 4 short replies in Shruti’s voice."},
@@ -46,6 +47,8 @@ def init(db):
     CREATE TABLE IF NOT EXISTS planned(source TEXT PRIMARY KEY, task TEXT, sent INTEGER);
     """)
     columns = {r[1] for r in db.execute("PRAGMA table_info(tasks)")}
+    if "period" not in columns:
+        db.execute("ALTER TABLE tasks ADD COLUMN period INTEGER NOT NULL DEFAULT 0")
     if "urgent" not in columns:
         db.execute("ALTER TABLE tasks ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0")
     if "checkin" not in columns:
@@ -71,10 +74,28 @@ def stamp(value):
     return int((date if date.tzinfo else date.replace(tzinfo=IST)).timestamp())
 
 
+PERIOD = {"once": 0, "daily": 1, "weekly": 7}
+
+
+def advance(db, ident, due, period, now):
+    # IST is fixed-offset. Always anchor to the scheduled time, never dismissal.
+    step = period * 86400
+    following = due + max(1, (now - due) // step + 1) * step
+    return db.execute("UPDATE tasks SET due=?,next=?,batch=NULL,tries=0 WHERE id=? AND due=? AND period=?",
+                      (following, following, ident, due, period))
+
+
+def rollover(db, now):
+    # After downtime, avoid replaying stale alarms. Keep the latest if still recent.
+    for ident,due,period in db.execute("SELECT id,due,period FROM tasks WHERE period>0 AND due<=?", (now-7200,)).fetchall():
+        advance(db, ident, due, period, now-7200)
+
+
 def manage(db, args):
     action = args["action"]
     now = int(time.time())
     if action == "list":
+        rollover(db, now)
         return {
             "now": datetime.now(IST).isoformat(),
             "tasks": [
@@ -82,12 +103,12 @@ def manage(db, args):
                     "id": i,
                     "title": t,
                     "at": datetime.fromtimestamp(d, IST).isoformat(),
-                    "priority": p, "urgent": bool(u), "description": desc,
+                    "repeat": {0:"once",1:"daily",7:"weekly"}[period], "priority": p, "urgent": bool(u), "description": desc,
                     "explicit": bool(e),
                     "last_reminded": last,
                 }
-                for i, t, d, p, e, last, u, desc in db.execute(
-                    "SELECT id,title,due,priority,explicit,last,urgent,description FROM tasks ORDER BY last DESC,due"
+                for i, t, d, p, e, last, u, desc, period in db.execute(
+                    "SELECT id,title,due,priority,explicit,last,urgent,description,period FROM tasks ORDER BY last DESC,due"
                 )
             ],
         }
@@ -105,10 +126,16 @@ def manage(db, args):
         urgent = args.get("urgent") is True
         if urgent and (len(args["at"]) <= 10 or due <= now):
             raise ValueError("An alarm needs a future time")
+        period = PERIOD.get(args.get("repeat","once"))
+        if period is None or (period and not urgent):
+            raise ValueError("Daily and weekly ringing alarms require urgent=true")
+        if period:
+            db.execute("UPDATE tasks SET period=?,urgent=1,explicit=1,next=due WHERE title=? COLLATE NOCASE AND due=?",
+                       (period, title, due))
         ident = uuid.uuid4().hex[:16]
         db.execute(
-            """INSERT INTO tasks(id,title,due,priority,explicit,next,urgent,description,checkin)
-                   SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE title=? COLLATE NOCASE AND due=?)""",
+            """INSERT INTO tasks(id,title,due,priority,explicit,next,urgent,description,checkin,period)
+                   SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE title=? COLLATE NOCASE AND due=?)""",
             (
                 ident,
                 title,
@@ -116,12 +143,18 @@ def manage(db, args):
                 min(2, max(0, int(args.get("priority", 1)))),
                 int(urgent or explicit),
                 due, int(urgent), args.get("description", "").strip()[:500],
-                checkin(args.get("question"), args.get("options")) if urgent else "",
+                checkin(args.get("question"), args.get("options")) if urgent else "", period,
                 title,
                 due,
             ),
         )
         return manage(db, {"action": "list"})
+    if action == "done":
+        row = db.execute("SELECT due,period FROM tasks WHERE id=? AND period>0", (args["id"],)).fetchone()
+        if row:
+            if row[0] > now:
+                return {"updated": 0}
+            return {"updated": advance(db, args["id"], *row, now).rowcount}
     if action in ("done", "cancel"):
         cur = db.execute("DELETE FROM tasks WHERE id=?", (args["id"],))
     elif action == "later":
@@ -170,7 +203,11 @@ def respond(db, batch, action, now):
     ):
         return False
     if action == "done" and batch.startswith("alarm-"):
-        db.execute("DELETE FROM tasks WHERE urgent=1 AND 'alarm-'||id||'-'||due=?", (batch,))
+        row = db.execute("SELECT id,due,period FROM tasks WHERE urgent=1 AND 'alarm-'||id||'-'||due=?", (batch,)).fetchone()
+        if row and row[2]:
+            advance(db, *row, now)
+        elif row:
+            db.execute("DELETE FROM tasks WHERE id=? AND due=? AND period=0", row[:2])
         return True
     if action == "done":
         cur = db.execute("DELETE FROM tasks WHERE batch=?", (batch,))
@@ -216,13 +253,14 @@ class Reminders:
         return rows[0][0] * 1000 if rows else 0
 
     def profile(self):
+        rollover(self.db, int(time.time()))
         extra = {i: (bool(u), desc) for i,u,desc in self.db.execute("SELECT id,urgent,description FROM tasks")}
         items = [
             {"id": ident, "title": title, "next_ms": at * 1000, "exact": bool(explicit)}
             for at, _, ident, title, explicit, _ in schedule(self.db, int(time.time()))
         ]
-        for i,t,d,q in self.db.execute("SELECT id,title,due,checkin FROM tasks WHERE urgent=1"):
-            items.append(dict(id=i, title=t, next_ms=d*1000, exact=True, checkin=q))
+        for i,t,d,q,period in self.db.execute("SELECT id,title,due,checkin,period FROM tasks WHERE urgent=1"):
+            items.append(dict(id=i, title=t, next_ms=d*1000, exact=True, checkin=q, period=period))
         for item in items:
             urgent, description = extra[item["id"]]
             if urgent or description:
@@ -232,23 +270,29 @@ class Reminders:
     def edit(self, frame):
         title = frame["title"].strip()
         old = frame["original"]
-        if not 0 < len(title) <= 120 or old not in self.profile()["items"]:
+        current = next((i for i in self.profile()["items"] if i["id"] == old.get("id")), None)
+        if current and current.get("urgent"):
+            old = {"checkin":current["checkin"], "period":current["period"], **old}
+        if not 0 < len(title) <= 120 or old != current:
             return False
         due = frame.get("time_ms")
         if due is not None and (type(due) is not int or not time.time()*1000 < due < 253402300800000):
             return False
         urgent = frame.get("urgent", old.get("urgent", False)) is True
+        period = frame.get("period",old.get("period",0)) if urgent else 0
+        if type(period) is not int or period not in PERIOD.values():
+            return False
         desc = frame.get("description", old.get("description", "")).strip()[:500]
         if urgent != old.get("urgent", False) and due is None:
             due = old["next_ms"]
         if urgent and (due or old["next_ms"]) <= time.time()*1000:
             return False
         if due is None:
-            cur = self.db.execute("UPDATE tasks SET title=?,description=? WHERE id=? AND title=?",
-                                  (title, desc, old["id"], old["title"]))
+            cur = self.db.execute("UPDATE tasks SET title=?,description=?,period=? WHERE id=? AND title=?",
+                                  (title, desc, period, old["id"], old["title"]))
         else:
-            cur = self.db.execute("UPDATE tasks SET title=?,description=?,urgent=?,next=?,due=?,explicit=1,batch=NULL,tries=0 WHERE id=? AND title=?",
-                                  (title, desc, urgent, due//1000, due//1000, old["id"], old["title"]))
+            cur = self.db.execute("UPDATE tasks SET title=?,description=?,period=?,urgent=?,next=?,due=?,explicit=1,batch=NULL,tries=0 WHERE id=? AND title=?",
+                                  (title, desc, period, urgent, due//1000, due//1000, old["id"], old["title"]))
         if cur.rowcount:
             self.db.execute("UPDATE planned SET task=NULL WHERE task=?", (old["id"],))
         self.wake.set()
@@ -289,15 +333,16 @@ class Reminders:
 
     async def tick(self, opportunity):
         now = int(time.time())
-        for ident, title, desc, due, q in self.db.execute(
-            "SELECT id,title,description,due,checkin FROM tasks WHERE urgent=1 AND batch IS NULL AND due<=?", (now,)
+        rollover(self.db, now)
+        for ident, title, desc, due, q, period in self.db.execute(
+            "SELECT id,title,description,due,checkin,period FROM tasks WHERE urgent=1 AND batch IS NULL AND due<=?", (now,)
         ).fetchall():
             batch = f"alarm-{ident}-{due}"
             if not self.db.execute("UPDATE tasks SET batch=?,last=? WHERE id=? AND due=? AND urgent=1 AND batch IS NULL",
                                    (batch, now, ident, due)).rowcount:
                 continue
             event = self.hist.add(dict(type="message", id=batch, role="agent", chat="owner", text=title,
-                                       ts=now*1000, final=True, reminder=True, urgent=True, description=desc, checkin=q, at=due*1000))
+                                       ts=now*1000, final=True, reminder=True, urgent=True, description=desc, checkin=q, period=period, at=due*1000))
             self.a._notify("reminder", batch, title)
             await self.a._push(dict(event, reminder_group=False))
         if self.busy():

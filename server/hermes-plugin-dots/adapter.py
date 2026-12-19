@@ -1833,7 +1833,7 @@ class DotsAdapter(BasePlatformAdapter):
         if kind == "reminder" and event_id.startswith("alarm-"):
             alarm = self._history.get(event_id)
             if alarm:
-                data.update(urgent="true", checkin=alarm.get("checkin", ""), description=alarm.get("description", ""), at=str(alarm["at"]))
+                data.update(urgent="true", period=str(alarm.get("period",0)), checkin=alarm.get("checkin", ""), description=alarm.get("description", ""), at=str(alarm["at"]))
         if kind == "message":
             event = self._history.get(event_id)
             if event:

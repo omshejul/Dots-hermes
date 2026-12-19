@@ -628,7 +628,7 @@ class GatewayChatRepository(
                 if (frame.optBoolean("urgent") && frame.has("reminder_group") &&
                     config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                     app.dotshermes.push.Alarms.deliver(context, app.dotshermes.push.Ring(frame.getString("id"),
-                        localAgent,frame.getString("text"),frame.optString("description"),frame.getLong("at"),checkin=frame.optString("checkin")))
+                        localAgent,frame.getString("text"),frame.optString("description"),frame.getLong("at"),checkin=frame.optString("checkin"),period=frame.optInt("period")))
                 } else if (frame.has("reminder_group") && frame.optString("role") == "agent" &&
                     app.dotshermes.AppContainer.inForeground && config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                     app.dotshermes.AppContainer.agents.store.forPush(_serverAgent.value?.id)?.let { link ->
@@ -688,11 +688,11 @@ class GatewayChatRepository(
                 _scheduled.value = List(items.length()) { index ->
                     val item = items.getJSONObject(index)
                     ScheduledReminder(item.getString("title"), item.getLong("next_ms"), item.getBoolean("exact"), item.optString("id"),
-                        item.optBoolean("urgent"), item.optString("description"),item.optString("checkin"))
+                        item.optBoolean("urgent"), item.optString("description"),item.optString("checkin"),item.optInt("period"))
                 }
                 if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                     app.dotshermes.push.Alarms.sync(context,localAgent,_scheduled.value.orEmpty().filter { it.urgent }.map {
-                        app.dotshermes.push.Ring("alarm-${it.id}-${it.nextMs/1000}",localAgent,it.title,it.description,it.nextMs,checkin=it.checkin)
+                        app.dotshermes.push.Ring("alarm-${it.id}-${it.nextMs/1000}",localAgent,it.title,it.description,it.nextMs,checkin=it.checkin,period=it.period)
                     })
                 }
             }
@@ -929,4 +929,4 @@ class GatewayChatRepository(
 internal const val PART_BYTES = 3 * 1024 * 1024
 internal fun partCount(bytes: Long) = ((bytes + PART_BYTES - 1) / PART_BYTES).toInt().coerceAtLeast(1)
 
-data class ScheduledReminder(val title: String, val nextMs: Long, val exact: Boolean, val id: String = "", val urgent: Boolean = false, val description: String = "", val checkin: String = "")
+data class ScheduledReminder(val title: String, val nextMs: Long, val exact: Boolean, val id: String = "", val urgent: Boolean = false, val description: String = "", val checkin: String = "", val period: Int = 0)

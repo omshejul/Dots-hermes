@@ -19,13 +19,21 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 
 internal data class Ring(val id: String, val agent: String, val title: String, val description: String, val at: Long,
-                         val local: Boolean = false, val snoozed: Boolean = false, val checkin: String = "") {
+                         val local: Boolean = false, val snoozed: Boolean = false, val checkin: String = "", val period: Int = 0) {
     fun encode() = JSONObject().put("id",id).put("agent",agent).put("title",title).put("description",description)
-        .put("at",at).put("local",local).put("snoozed",snoozed).put("checkin",checkin).toString()
+        .put("at",at).put("local",local).put("snoozed",snoozed).put("checkin",checkin).put("period",period).toString()
+    // The occurrence ID keeps the original IST slot even after local snoozes.
+    fun following(now: Long): Ring? {
+        if (period != 1 && period != 7 || local || !id.startsWith("alarm-")) return null
+        val base = (id.substringAfterLast('-').toLongOrNull() ?: return null) * 1000L
+        val step = period * 86400000L
+        val next = base + maxOf(1L,(now - base) / step + 1) * step
+        return copy(id=id.substringBeforeLast('-')+"-"+next/1000,at=next,snoozed=false)
+    }
     companion object {
         fun decode(raw: String) = JSONObject(raw).run {
             Ring(getString("id"), getString("agent"), getString("title"), optString("description"), getLong("at"),
-                optBoolean("local"), optBoolean("snoozed"),optString("checkin"))
+                optBoolean("local"), optBoolean("snoozed"),optString("checkin"),optInt("period"))
         }
     }
 }
@@ -64,9 +72,13 @@ internal object Alarms {
         edit.commit()
     }
     @Synchronized fun sync(c: Context, agent: String, rings: List<Ring>) {
+        val now = System.currentTimeMillis()
+        val expected = rings.flatMap { r ->
+            if (r.at <= now) listOfNotNull(r, r.following(now)) else listOf(r)
+        }
         val existing = all(c).filter { !it.local && it.agent == agent }
-        existing.filter { old -> rings.none { it.id == old.id } }.forEach { remove(c,it) }
-        rings.forEach { r ->
+        existing.filter { old -> expected.none { it.id == old.id } }.forEach { remove(c,it) }
+        expected.forEach { r ->
             val old = existing.find { it.id == r.id }
             if (old != r && old?.snoozed != true) {
                 if (old == null && r.at > System.currentTimeMillis()) prefs(c).edit().remove("done:"+r.id).apply()
@@ -84,11 +96,16 @@ internal object Alarms {
         if (!prefs(c).contains("ring:"+r.id)) save(c,r)
         refresh(c)
     }
+    private fun armNext(c: Context, r: Ring, now: Long) {
+        val next = r.following(now) ?: return
+        if (!prefs(c).contains("ring:"+next.id)) save(c,next)
+    }
     @Synchronized fun restore(c: Context) {
         all(c).forEach { schedule(c,it) }
     }
     @Synchronized fun action(c: Context, id: String, at: Long, action: String) {
         val r = all(c).find { it.id == id && it.at == at } ?: return
+        if (r.at <= System.currentTimeMillis()) armNext(c,r,System.currentTimeMillis())
         when (action) {
             "stop" -> {
                 stopped.value += r
@@ -101,7 +118,13 @@ internal object Alarms {
         refresh(c)
     }
     @Synchronized fun refresh(c: Context) {
-        val next = all(c).firstOrNull { it.at <= System.currentTimeMillis() }
+        val now = System.currentTimeMillis()
+        val due = all(c).filter { it.at <= now }
+        due.forEach { armNext(c,it,now) }
+        // Don't replay a backlog after the phone has been powered off.
+        val stale = due.filter { it.period > 0 && now - it.at >= 7200000L }
+        stale.forEach { remove(c,it) }
+        val next = due.firstOrNull { it !in stale }
         val previous = current.value
         current.value = next
         if (next == null) {

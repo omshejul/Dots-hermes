@@ -13,11 +13,11 @@ HOME = Path.home()
 @app.tool()
 def phone_reminder(action: Literal["list", "add", "later", "done", "cancel"],
                    title: str = "", at: str = "", id: str = "", urgent: bool = False, description: str = "",
-                   question: str = "", options: list[str] | None = None) -> dict:
-    """When setting a ringing alarm, supply a task-specific question for after Stop and 2-4 short reply options. Set useful phone reminders proactively. Use urgent=true only for explicitly urgent or ringing alarms. Keep title short and description optional. For add/later use an ISO datetime in IST. Use returned id for changes."""
+                   question: str = "", options: list[str] | None = None, repeat: Literal["once","daily","weekly"] = "once") -> dict:
+    """For recurring alarms use add, urgent=true, repeat=daily or weekly, and the next future IST occurrence. Stop ends one occurrence, cancel removes the series and later shifts the series. When setting a ringing alarm, supply a task-specific question for after Stop and 2-4 short reply options. Set useful phone reminders proactively. Use urgent=true only for explicitly urgent or ringing alarms. Keep title short and description optional. For add/later use an ISO datetime in IST. Use returned id for changes."""
     if action in ("add", "later") and len(at) <= 10:
         raise ValueError("A reminder needs a time")
-    args = dict(action=action, title=title, at=at, id=id, explicit=True, urgent=urgent, description=description, question=question, options=options)
+    args = dict(action=action, title=title, at=at, id=id, explicit=True, urgent=urgent, description=description, question=question, options=options, repeat=repeat)
     return json.loads(command(args, HOME / ".hermes"))
 
 
