@@ -45,8 +45,8 @@ class ZenRenderTest {
         AppContainer.init(RuntimeEnvironment.getApplication())
         val zen = mutableStateOf(true)
         val keyboardHeight = mutableStateOf(0.dp)
-        val messages = (1..30).map { ChatMessage("id$it", Sender.Agent,
-            MessageContent.Text("Reminder $it for the weekend"), Instant.now()) }
+        var messages by mutableStateOf((1..30).map { ChatMessage("id$it", Sender.Agent,
+            MessageContent.Text("Reminder $it for the weekend"), Instant.now()) })
         lateinit var view: android.view.View
         rule.setContent {
             view = LocalView.current
@@ -96,6 +96,16 @@ class ZenRenderTest {
         captureView(view, "floating")
         Assert.assertTrue(rule.onAllNodesWithText("Reminder ", substring = true, useUnmergedTree = true)
             .fetchSemanticsNodes().any { it.boundsInRoot.bottom > field.fetchSemanticsNode().boundsInRoot.top })
+        val reading = rule.onNodeWithText("Reminder 15 for the weekend")
+        val before = reading.getUnclippedBoundsInRoot()
+        rule.runOnIdle { messages = messages + ChatMessage("new", Sender.Agent, MessageContent.Text("New reply"), Instant.now()) }
+        rule.mainClock.advanceTimeBy(700)
+        Assert.assertEquals(before, reading.getUnclippedBoundsInRoot())
+        rule.onNodeWithContentDescription("Jump to latest").performClick()
+        rule.mainClock.advanceTimeBy(1200)
+        checkNewest()
+        rule.onNodeWithContentDescription("Jump to latest").assertDoesNotExist()
+        rule.onNodeWithText("New reply").assertIsDisplayed()
         rule.runOnIdle { zen.value = false }
         rule.onNodeWithContentDescription("Activity").assertIsDisplayed()
         rule.onNodeWithContentDescription("My dots").assertIsDisplayed()
@@ -172,6 +182,14 @@ class ZenRenderTest {
                     VoiceControls(null, Playback(), {true}, {}, {}, {}, {_,_->}))
             }
         }
+        rule.onNode(hasSetTextAction()).performTextInput("Draft")
+        rule.onNodeWithText("How about three?").performTouchInput { swipeRight() }
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithText("Replying to").assertIsDisplayed()
+        rule.onNode(hasSetTextAction()).assertIsFocused().assertTextEquals("Draft")
+        rule.onNodeWithText("Cancel").performClick()
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNode(hasSetTextAction()).performTextClearance()
         rule.onNodeWithText("Lunch?").performTouchInput { click() }
         rule.mainClock.advanceTimeBy(600)
         captureView(view, "menu")

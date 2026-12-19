@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -45,12 +46,15 @@ data class MessageTarget(val message: ChatMessage, val text: String, val bounds:
     val lift = Animatable(0f)
 }
 
+private val quickReactions = listOf("❤️", "👍", "👎", "😂", "😮", "😢")
+
 @Composable
 fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (String) -> Unit, onReply: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val palette = LocalDotPalette.current
     val outgoing = target.message.sender == Sender.User
+    val export = remember(target) { if (outgoing) target.text else whatsAppText(target.text) }
     val scope = rememberCoroutineScope()
     val progress = target.lift
     var closing by remember { mutableStateOf(false) }
@@ -72,7 +76,10 @@ fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (Strin
     }
     fun copy(value: String) = close { clipboard.setText(AnnotatedString(value)) }
     BackHandler { if (selecting) selecting = false else close() }
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().semantics {
+        paneTitle = if (selecting) "Select text" else "Message actions"
+        dismiss { close(); true }
+    }) {
         Box(Modifier.matchParentSize().graphicsLayer { alpha = progress.value }
             .background(Color.Black.copy(alpha = if (Ink.dark) 0.62f else 0.36f))
             .pointerInput(Unit) { detectTapGestures { close() } })
@@ -85,7 +92,7 @@ fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (Strin
         ) { selection ->
             if (selection) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    SelectMessageText(target.text, Modifier.graphicsLayer { alpha = progress.value },
+                    SelectMessageText(export, Modifier.graphicsLayer { alpha = progress.value },
                         onCopy = ::copy, onBack = { selecting = false })
                 }
             } else {
@@ -93,7 +100,13 @@ fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (Strin
                     val density = LocalDensity.current
                     val topInset = WindowInsets.safeDrawing.getTop(density) + with(density) { 14.dp.roundToPx() }
                     var height by remember { mutableIntStateOf(0) }
-                    val start = target.bounds.top - topInset - with(density) { 64.dp.toPx() }
+                    // Keep the lifted bubble aligned with its source until a window edge forces a shift.
+                    val reactionSize = 48.dp
+                    val reactionPadding = 2.dp
+                    val gap = 10.dp
+                    val start = target.bounds.top - topInset - with(density) {
+                        (reactionSize + reactionPadding * 2 + gap).toPx()
+                    }
                     val end = start.coerceIn(0f, (constraints.maxHeight - height).coerceAtLeast(0).toFloat())
                     val edge = if (outgoing) 1f else 0f
                     fun Modifier.reveal(delay: Float, pivot: Float) = graphicsLayer {
@@ -112,16 +125,25 @@ fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (Strin
                             }
                             .verticalScroll(rememberScrollState()),
                         horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(gap),
                     ) {
-                        Row(Modifier.reveal(0.14f, 1f).widthIn(max = 300.dp).fillMaxWidth()
-                            .clip(CircleShape).background(Ink.Raised).padding(3.dp)) {
-                            for (emoji in listOf("❤️", "👍", "👎", "😂", "😮", "😢")) {
+                        Row(Modifier.reveal(0.14f, 1f).clip(CircleShape).background(Ink.Raised)
+                            .horizontalScroll(rememberScrollState()).padding(reactionPadding)) {
+                            quickReactions.forEachIndexed { index, emoji ->
+                                // Reveal from the bubble side, on the same clock as the lift.
+                                val order = if (outgoing) quickReactions.lastIndex - index else index
                                 val pop by animateFloatAsState(if (picked == emoji) 1.24f else 1f,
                                     tween(85), label = "reaction-pop")
-                                Box(Modifier.weight(1f).height(48.dp).graphicsLayer {
-                                    scaleX = pop
-                                    scaleY = pop
+                                Box(Modifier.size(reactionSize).semantics {
+                                    selected = target.message.reactions[Sender.User] == emoji
+                                    contentDescription = "React with $emoji"
+                                }.graphicsLayer {
+                                    val reveal = ((progress.value - 0.14f - order * 0.045f) / 0.55f).coerceIn(0f, 1f)
+                                    val eased = LinearOutSlowInEasing.transform(reveal)
+                                    alpha = eased
+                                    translationY = (1f - eased) * size.height * 0.16f
+                                    scaleX = pop * (0.78f + 0.22f * eased)
+                                    scaleY = scaleX
                                 }.clip(CircleShape)
                                     .background(if (target.message.reactions[Sender.User] == emoji) palette.light else Color.Transparent)
                                     .clickable { picked = emoji; close { onReact(emoji) } }, contentAlignment = Alignment.Center) {
@@ -138,12 +160,12 @@ fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (Strin
                         Column(Modifier.reveal(0.35f, 0f).width(202.dp)
                             .clip(RoundedCornerShape(22.dp)).background(Ink.Raised).padding(vertical = 4.dp)) {
                             Action("Reply", Icons.AutoMirrored.Rounded.Reply) { close(onReply) }
-                            Action("Copy", Icons.Rounded.ContentCopy) { copy(target.text) }
+                            Action("Copy", Icons.Rounded.ContentCopy) { copy(export) }
                             Action("Select text", Icons.Rounded.SelectAll) { selecting = true }
                             Action("Share", Icons.Rounded.Share) {
                                 close {
                                     val share = Intent(Intent.ACTION_SEND).setType("text/plain")
-                                        .putExtra(Intent.EXTRA_TEXT, target.text)
+                                        .putExtra(Intent.EXTRA_TEXT, export)
                                     context.startActivity(Intent.createChooser(share, null))
                                 }
                             }

@@ -79,7 +79,10 @@ fun parseMarkdown(text: String): List<MdBlock> {
                 val rows = ArrayList<List<String>>()
                 i += 2
                 while (i < lines.size && lines[i].contains('|') && lines[i].isNotBlank()) rows += cells(lines[i++]).let { row ->
-                    List(header.size) { c -> row.getOrElse(c) { "" } }
+                    List(header.size) { c ->
+                        if (c == header.lastIndex && row.size > header.size) row.drop(c).joinToString(" | ")
+                        else row.getOrElse(c) { "" }
+                    }
                 }
                 blocks += MdBlock.Table(header, rows)
                 continue
@@ -174,12 +177,13 @@ private fun AnnotatedString.Builder.appendInline(text: String, colors: MdColors)
                 i += url.length; continue
             }
         }
-        if (c == '~' && text.startsWith("~~", i)) {
-            val close = text.indexOf("~~", i + 2)
-            if (close > i + 2) {
+        if (c == '~' && (i == 0 || !text[i - 1].isLetterOrDigit())) {
+            val run = minOf(2, text.runLength(i, c))
+            val close = findClosing(text, i + run, c, run)
+            if (close > i + run && !text[i + run].isWhitespace()) {
                 flush()
-                withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { appendInline(text.substring(i + 2, close), colors) }
-                i = close + 2; continue
+                withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { appendInline(text.substring(i + run, close), colors) }
+                i = close + run; continue
             }
         }
         if (c == '*' || c == '_') {
@@ -191,7 +195,7 @@ private fun AnnotatedString.Builder.appendInline(text: String, colors: MdColors)
             if (close > 0) {
                 flush()
                 val style = when (run) {
-                    1 -> SpanStyle(fontStyle = FontStyle.Italic)
+                    1 -> if (c == '*') SpanStyle(fontWeight = FontWeight.SemiBold) else SpanStyle(fontStyle = FontStyle.Italic)
                     2 -> SpanStyle(fontWeight = FontWeight.SemiBold)
                     else -> SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic)
                 }
@@ -236,9 +240,55 @@ private fun parseLink(text: String, start: Int): ParsedLink? {
         j++
     }
     if (j >= text.length || j + 1 >= text.length || text[j + 1] != '(') return null
-    val close = text.indexOf(')', j + 2)
-    if (close < 0) return null
+    var close = j + 2
+    while (close < text.length) {
+        when (text[close]) {
+            '(' -> depth++
+            ')' -> if (depth-- == 0) break
+        }
+        close++
+    }
+    if (close == text.length) return null
     val url = text.substring(j + 2, close).trim().substringBefore(' ')
     if (url.isEmpty()) return null
     return ParsedLink(text.substring(start + 1, j), url, close + 1)
 }
+
+// Preserve literal URLs and inline code when translating older Markdown messages.
+private val exportTokens = Regex("""`[^`\n]+`|(?:https?://|www\.)[^\s]+|\[([^\]\n]+)]\((https?://(?:[^\s()]++|\([^()\s]*\))++)\)|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|(?<!\w)__([^\n]+?)__(?!\w)|~~([^~\n]+)~~""")
+
+private fun compatibleInline(text: String, depth: Int = 0): String = exportTokens.replace(text) { match ->
+    fun nested(value: String) = if (depth < 4) compatibleInline(value, depth + 1) else value
+    val g = match.groupValues
+    when {
+        g[1].isNotEmpty() -> if (g[1] == g[2]) g[2] else nested(g[1]) + " " + g[2]
+        g[3].isNotEmpty() -> "*_" + nested(g[3]) + "_*"
+        g[4].isNotEmpty() -> "*" + nested(g[4]) + "*"
+        g[5].isNotEmpty() -> "*" + nested(g[5]) + "*"
+        g[6].isNotEmpty() -> "~" + nested(g[6]) + "~"
+        else -> match.value
+    }
+}
+
+internal fun whatsAppText(text: String): String = parseMarkdown(text).filterNot { it is MdBlock.Rule }.joinToString("\n\n") { block ->
+    when (block) {
+        is MdBlock.Heading -> "*" + compatibleInline(block.text).trim('*') + "*"
+        is MdBlock.Paragraph -> compatibleInline(block.text)
+        is MdBlock.Quote -> block.text.lines().joinToString("\n") { "> " + compatibleInline(it) }
+        is MdBlock.Bullets -> block.items.joinToString("\n") {
+            val prefix = when (it.checked) {
+                true -> "✅"
+                false -> "☐"
+                null -> if (it.marker == "•") "-" else it.marker
+            }
+            "  ".repeat(it.depth) + prefix + " " + compatibleInline(it.text)
+        }
+        is MdBlock.Code -> "```\n" + block.code + "\n```"
+        is MdBlock.Table -> block.rows.joinToString("\n\n") { row ->
+            block.header.zip(row).joinToString("\n") { (key, value) ->
+                "*" + key.trim('*') + "* " + compatibleInline(value)
+            }
+        }.ifEmpty { block.header.joinToString(" | ") }
+        MdBlock.Rule -> ""
+    }
+}.ifBlank { text }

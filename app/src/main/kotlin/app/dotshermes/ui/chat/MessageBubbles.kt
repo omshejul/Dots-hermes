@@ -11,6 +11,19 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,30 +81,73 @@ fun MessageRow(
     /** Salon de groupe : la mascotte de qui parle, posée au-dessus de la bulle ; null hors salon. */
     speakerLook: DotAppearance? = null,
     onMenu: (MessageTarget) -> Unit,
+    onReply: (String) -> Unit,
 ) {
     val message = row.message
     val fromUser = message.sender == Sender.User
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(top = if ((row.groupedWithPrev || row.afterTools) && speakerLook == null) 4.dp else 12.dp),
-        horizontalAlignment = if (fromUser) Alignment.End else Alignment.Start,
-    ) {
-        speakerLook?.let { SpeakerHeader(it) }
-        when (val content = message.content) {
-            is MessageContent.Text -> TextBubble(message, content.text, fromUser, row.groupedWithPrev, row.groupedWithNext, onReact, onMenu)
-            is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f))
-            is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f))
-            is MessageContent.Clarify -> ClarifyCard(content, onClarify, Modifier.fillMaxWidth(0.86f))
-            is MessageContent.Voice -> VoiceBubble(message.id, content, fromUser, playback, onToggleVoice, onSeekVoice)
-            is MessageContent.File -> attachments?.let { FileBubble(message.id, content, fromUser, it) }
-            is MessageContent.Takeover -> TakeoverCard(content, onTakeover, Modifier.fillMaxWidth(0.86f))
+    val body = (message.content as? MessageContent.Text)?.text
+    val latestBody by rememberUpdatedState(body)
+    val reply by rememberUpdatedState(onReply)
+    val haptic = LocalHapticFeedback.current
+    val threshold = with(LocalDensity.current) { 60.dp.toPx() }
+    var drag by remember(message.id) { mutableFloatStateOf(0f) }
+    val dragging by remember { derivedStateOf { drag > 0f } }
+    val settle by animateFloatAsState(if (dragging) 1f else 0f,
+        if (dragging) snap() else spring(dampingRatio = 0.85f, stiffness = 500f), label = "swipe-reply")
+    var released by remember { mutableFloatStateOf(0f) }
+    fun displacement() = if (dragging) drag else released * settle
+    val showReply by remember { derivedStateOf { dragging || settle > 0.01f } }
+    val swipe = if (body == null) Modifier else Modifier.pointerInput(message.id, threshold) {
+        var signalled = false
+        detectHorizontalDragGestures(
+            onDragStart = { signalled = false },
+            onDragCancel = { released = drag; drag = 0f },
+            onDragEnd = {
+                released = drag
+                val commit = drag >= threshold
+                drag = 0f
+                if (commit) latestBody?.let { reply(it) }
+            },
+        ) { change, dx ->
+            change.consume()
+            drag = (drag + dx).coerceIn(0f, threshold * 1.4f)
+            if (!signalled && drag >= threshold) {
+                signalled = true
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
         }
-        if (row.showReceipt) {
-            Text(
-                text = receiptLabel(message),
-                style = MaterialTheme.typography.labelSmall,
-                color = Ink.Secondary,
-                modifier = Modifier.padding(top = 4.dp, end = 4.dp),
-            )
+    }
+    Box(Modifier.fillMaxWidth().then(swipe)) {
+        if (showReply) {
+            Icon(Icons.AutoMirrored.Rounded.Reply, null,
+                Modifier.align(Alignment.CenterStart).padding(start = 8.dp).size(26.dp).graphicsLayer {
+                    alpha = (displacement() / threshold).coerceIn(0f, 1f)
+                    scaleX = 0.6f + 0.4f * alpha
+                    scaleY = scaleX
+                }, tint = LocalDotPalette.current.deep)
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth().graphicsLayer { translationX = displacement() }.padding(top = if ((row.groupedWithPrev || row.afterTools) && speakerLook == null) 4.dp else 12.dp),
+            horizontalAlignment = if (fromUser) Alignment.End else Alignment.Start,
+        ) {
+            speakerLook?.let { SpeakerHeader(it) }
+            when (val content = message.content) {
+                is MessageContent.Text -> TextBubble(message, content.text, fromUser, row.groupedWithPrev, row.groupedWithNext, onReact, onMenu)
+                is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f))
+                is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f))
+                is MessageContent.Clarify -> ClarifyCard(content, onClarify, Modifier.fillMaxWidth(0.86f))
+                is MessageContent.Voice -> VoiceBubble(message.id, content, fromUser, playback, onToggleVoice, onSeekVoice)
+                is MessageContent.File -> attachments?.let { FileBubble(message.id, content, fromUser, it) }
+                is MessageContent.Takeover -> TakeoverCard(content, onTakeover, Modifier.fillMaxWidth(0.86f))
+            }
+            if (row.showReceipt) {
+                Text(
+                    text = receiptLabel(message),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Ink.Secondary,
+                    modifier = Modifier.padding(top = 4.dp, end = 4.dp),
+                )
+            }
         }
     }
 }

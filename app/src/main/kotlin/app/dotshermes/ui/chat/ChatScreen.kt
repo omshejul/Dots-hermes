@@ -42,6 +42,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Mic
@@ -217,10 +223,30 @@ fun ChatScreen(
         return state.speakerLooks[id] ?: DotAppearance(name = message.speakerName ?: "Dot", palette = DotPalettes.Sky, species = DotSpecies.Nuage)
     }
 
-    // Liste inversée : l'index 0 est le plus récent. On ne ramène en bas que si l'utilisateur y est déjà.
+    val inputFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun beginReply(source: String) {
+        val text = source.lineSequence().joinToString(" ") { it.trim() }.trim()
+        reply = if (text.length > 240) text.take(240) + "…" else text
+        suggestionsOpen = false
+        if (voice.recording == null) {
+            inputFocus.requestFocus()
+            keyboard?.show()
+        }
+    }
+
+    val threshold = with(LocalDensity.current) { 48.dp.roundToPx() }
+    val atLatest by remember(listState, threshold) {
+        derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= threshold }
+    }
+    fun jumpToLatest() {
+        scope.launch { listState.animateScrollToItem(0) }
+    }
+    // Capture the old viewport before the reverse list anchors to a new first row.
     val newestKey = state.rows.firstOrNull()?.key
+    val follow = remember(newestKey) { atLatest && menu == null && !listState.isScrollInProgress }
     LaunchedEffect(newestKey) {
-        if (listState.firstVisibleItemIndex <= 3) listState.animateScrollToItem(0)
+        if (follow && menu == null && !listState.isScrollInProgress) listState.animateScrollToItem(0)
     }
 
     // Seul le sur-message le plus récent porte l'aperçu de l'écran : c'est lui qui correspond au navigateur actuel.
@@ -240,6 +266,7 @@ fun ChatScreen(
             return
         }
         onSend(outgoing)
+        jumpToLatest()
         reply = null
         draft = ""
         suggestionsOpen = false
@@ -255,7 +282,9 @@ fun ChatScreen(
 
     Box(Modifier.fillMaxSize().background(Ink.Surface)) {
         Box(Modifier.fillMaxWidth().height(320.dp).background(Brush.verticalGradient(listOf(palette.light, Ink.Surface))))
-        Box(Modifier.fillMaxSize().imePadding()) {
+        ChatDoodles()
+        Box(Modifier.fillMaxSize().imePadding()
+            .then(if (menu != null) Modifier.clearAndSetSemantics {} else Modifier)) {
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
@@ -273,6 +302,7 @@ fun ChatScreen(
                             is ChatRow.Bubble -> MessageRow(
                                 row = row,
                                 onMenu = { menu = it },
+                                onReply = ::beginReply,
                                 speakerLook = if (row.showSpeaker) lookFor(row.message) else null,
                                 onReact = { emoji -> onReact(row.message.id, emoji) },
                                 onApproval = { approved -> onApproval(row.message.id, approved) },
@@ -306,6 +336,15 @@ fun ChatScreen(
                 onOpenAgents = onOpenAgents,
                 otherAgentsUnread = otherAgentsUnread,
             )
+            AnimatedVisibility(
+                visible = !atLatest && menu == null && !suggestionsOpen,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = composerHeight + 6.dp),
+                enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.75f),
+                exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.75f),
+            ) {
+                CircleIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", ::jumpToLatest,
+                    modifier = Modifier.shadow(4.dp, CircleShape), size = 48.dp, container = Ink.Raised)
+            }
             BrowsingPill(
                 visible = !appearance.zenMode && browsing && screen.hasFrame,
                 agentName = state.agentName,
@@ -368,6 +407,7 @@ fun ChatScreen(
                     }
                 }
                 Composer(
+                    inputFocus = inputFocus,
                     zenSettings = if (appearance.zenMode) ({ suggestionsOpen = false; onOpenAgent() }) else null,
                     draft = draft,
                     onDraftChange = { draft = it },
@@ -407,11 +447,7 @@ fun ChatScreen(
             MessageActions(target,
                 onDismiss = { menu = null },
                 onReact = { onReact(target.message.id, it) },
-                onReply = {
-                    val text = target.text.lineSequence().joinToString(" ") { it.trim() }.trim()
-                    reply = if (text.length > 240) text.take(240) + "…" else text
-                    suggestionsOpen = false
-                },
+                onReply = { beginReply(target.text) },
             )
         }
     }
@@ -575,6 +611,7 @@ private fun DaySeparator(label: String) {
 
 @Composable
 private fun Composer(
+    inputFocus: FocusRequester,
     zenSettings: (() -> Unit)?,
     draft: String,
     onDraftChange: (String) -> Unit,
@@ -715,7 +752,7 @@ private fun Composer(
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink.Primary),
                         cursorBrush = SolidColor(palette.base),
                         maxLines = 6,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
                     )
                 }
                 if (draft.isNotBlank()) {
