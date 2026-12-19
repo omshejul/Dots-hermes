@@ -1,6 +1,17 @@
 package app.dotshermes.ui
 
 import android.graphics.Color as AndroidColor
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
+import app.dotshermes.ui.components.ProfilePortrait
+import app.dotshermes.ui.theme.Ink
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -53,7 +64,31 @@ import app.dotshermes.ui.update.UpdateDialog
 import app.dotshermes.ui.update.updateStatusText
 import kotlinx.coroutines.launch
 
-/** Racine : écran d'appairage tant que le gateway n'est pas connecté, puis la conversation unique. */
+@Composable
+internal fun Startup(look: DotAppearance, connection: ConnectionState, saved: Boolean, adding: Boolean, pairing: @Composable () -> Unit) {
+    var setup by remember { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = setup && !adding) { setup = false }
+    if (adding || setup) {
+        pairing()
+        return
+    }
+    var slow by remember { mutableStateOf(false) }
+    LaunchedEffect(saved) {
+        if (saved) {
+            kotlinx.coroutines.delay(8000)
+            slow = true
+        }
+    }
+    Column(Modifier.fillMaxSize().background(Ink.Surface),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        ProfilePortrait(look.displayName, look, 64.dp)
+        if (!saved || connection is ConnectionState.Failed || slow) {
+            if (saved) Text(if (connection is ConnectionState.Failed) "Couldn’t connect" else "Reconnecting…", color = Ink.Secondary)
+            TextButton(onClick = { setup = true }) { Text(if (saved) "Connection settings" else "Connect") }
+        }
+    }
+}
+
 @Composable
 fun HermesApp(
     viewModel: HermesViewModel = viewModel {
@@ -177,16 +212,18 @@ fun HermesApp(
                     ),
                 )
             } else {
-                ConnectScreen(
-                    connection = connection,
-                    appearance = appearance,
-                    initialUrl = remember(activeAgent, addingAgent) { viewModel.gatewayUrlHint() },
-                    onConnect = viewModel::connect,
-                    adding = addingAgent,
-                    onCancelAdd = viewModel::cancelAddAgent,
-                    otherAgents = agentList.filter { it.id != activeAgent && it.connection is ConnectionState.Connected },
-                    onSelectAgent = viewModel::selectAgent,
-                )
+                Startup(appearance, connection, activeAgent != null, addingAgent) {
+                    ConnectScreen(
+                        connection = connection,
+                        appearance = appearance,
+                        initialUrl = remember(activeAgent, addingAgent) { viewModel.gatewayUrlHint() },
+                        onConnect = viewModel::connect,
+                        adding = addingAgent,
+                        onCancelAdd = viewModel::cancelAddAgent,
+                        otherAgents = agentList.filter { it.id != activeAgent && it.connection is ConnectionState.Connected },
+                        onSelectAgent = viewModel::selectAgent,
+                    )
+                }
             }
         }
 

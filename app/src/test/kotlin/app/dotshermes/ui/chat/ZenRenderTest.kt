@@ -258,6 +258,24 @@ class ZenRenderTest {
         ChatSound.Jhumka.select(app)
     }
 
+    @Test fun startupOnlyShowsPairingOnRequest() {
+        var connection by mutableStateOf<ConnectionState>(ConnectionState.Disconnected)
+        rule.setContent {
+            DotsTheme(DotAppearance().palette, dark = true) {
+                app.dotshermes.ui.Startup(DotAppearance(), connection, saved = true, adding = false) {
+                    androidx.compose.material3.Text("Pairing key")
+                }
+            }
+        }
+        rule.onNodeWithText("Pairing key").assertDoesNotExist()
+        rule.runOnIdle { connection = ConnectionState.Connecting("Syncing") }
+        rule.onNodeWithText("Pairing key").assertDoesNotExist()
+        rule.runOnIdle { connection = ConnectionState.Failed("Expired") }
+        rule.onNodeWithText("Pairing key").assertDoesNotExist()
+        rule.onNodeWithText("Connection settings").performClick()
+        rule.onNodeWithText("Pairing key").assertIsDisplayed()
+    }
+
     @Test fun mutedLegacyChatStaysMutedUntilAnExplicitChoice() {
         val context = RuntimeEnvironment.getApplication()
         val manager = context.getSystemService(android.app.NotificationManager::class.java)

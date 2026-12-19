@@ -281,7 +281,7 @@ fun ChatScreen(
     val composerHeight = with(LocalDensity.current) { composerHeightPx.toDp() }
 
     Box(Modifier.fillMaxSize().background(Ink.Surface)) {
-        Box(Modifier.fillMaxWidth().height(320.dp).background(Brush.verticalGradient(listOf(palette.light, Ink.Surface))))
+        Box(Modifier.fillMaxWidth().height(160.dp).background(Brush.verticalGradient(listOf(palette.light, Ink.Surface))))
         ChatDoodles()
         Box(Modifier.fillMaxSize().imePadding()
             .then(if (menu != null) Modifier.clearAndSetSemantics {} else Modifier)) {
@@ -493,9 +493,9 @@ private fun ChatHeader(
         modifier
             .fillMaxWidth()
             // Blanc franc sous la barre d'état, qui s'évanouit vers le bas : les messages passent dessous.
-            .background(Brush.verticalGradient(0f to Ink.Surface, 0.7f to Ink.Surface.copy(alpha = 0.92f), 1f to Ink.Surface.copy(alpha = 0f)))
+            .background(Brush.verticalGradient(0f to Ink.Surface, 0.79f to Ink.Surface.copy(alpha = 0.89f), 1f to Ink.Surface.copy(alpha = 0f)))
             .statusBarsPadding()
-            .padding(top = 4.dp, bottom = 18.dp),
+            .padding(top = 0.dp, bottom = 8.dp),
     ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
@@ -509,12 +509,12 @@ private fun ChatHeader(
             modifier = Modifier
                 .clip(RoundedCornerShape(20.dp))
                 .clickable(onClick = onOpenAgent)
-                .padding(horizontal = 12.dp, vertical = 2.dp),
+                .padding(horizontal = 12.dp, vertical = 0.dp),
         ) {
             if (heroDots.size > 1) {
-                HeroDots(heroDots, activeChat, activity.toMood(), 68.dp, onSwitch = onSwitchDot)
+                HeroDots(heroDots, activeChat, activity.toMood(), 44.dp, onSwitch = onSwitchDot)
             } else {
-                ClayDot(palette, Modifier.size(68.dp), mood = activity.toMood(), accessory = appearance.accessory, species = appearance.species)
+                ClayDot(palette, Modifier.size(44.dp), mood = activity.toMood(), accessory = appearance.accessory, species = appearance.species)
             }
             if (appearance.zenMode || onOpenAgents == null) {
                 Text(name, style = MaterialTheme.typography.titleSmall.copy(shadow = shadow), color = Ink.Primary)
