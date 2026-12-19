@@ -41,6 +41,39 @@ class ZenRenderTest {
     @Test fun light() = render(false)
     @Test @Config(qualifiers="w320dp-h640dp-mdpi") fun compact() = render(true)
 
+    @Test fun floatingHeaderMatchesRegularChat() {
+        AppContainer.init(RuntimeEnvironment.getApplication())
+        val zen = mutableStateOf(true)
+        val messages = (1..30).map { ChatMessage("id$it", Sender.Agent,
+            MessageContent.Text("Reminder $it for the weekend"), Instant.now()) }
+        lateinit var view: android.view.View
+        rule.setContent {
+            view = LocalView.current
+            val look = DotAppearance(zenMode = zen.value)
+            DotsTheme(look.palette, dark = true) {
+                val state = ChatUiState(activity = AgentActivity.Idle,
+                    rows = buildChatRows(messages, AgentActivity.Idle, zenMode = zen.value),
+                    messageCount = messages.size)
+                ChatScreen(state, ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->}, {_,_->}, {},
+                    VoiceControls(null, Playback(), {true}, {}, {}, {}, {_,_->}))
+            }
+        }
+        val title = rule.onNodeWithText("Menaka", useUnmergedTree = true)
+        val bounds = title.getUnclippedBoundsInRoot()
+        rule.onNodeWithContentDescription("Activity").assertDoesNotExist()
+        rule.onNodeWithContentDescription("My dots").assertDoesNotExist()
+        rule.onNodeWithText("31 ms").assertDoesNotExist()
+        val list = rule.onNode(hasScrollToIndexAction())
+        Assert.assertTrue(list.getUnclippedBoundsInRoot().top < bounds.top)
+        list.performScrollToIndex(10)
+        Assert.assertEquals(bounds, title.getUnclippedBoundsInRoot())
+        captureView(view, "floating")
+        rule.runOnIdle { zen.value = false }
+        rule.onNodeWithContentDescription("Activity").assertIsDisplayed()
+        rule.onNodeWithContentDescription("My dots").assertIsDisplayed()
+        Assert.assertEquals(bounds, title.getUnclippedBoundsInRoot())
+    }
+
     @Test fun settingsKeepMenakaAfterUpgrade() {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("legacy", 0).edit().putString("species", "Nuage")

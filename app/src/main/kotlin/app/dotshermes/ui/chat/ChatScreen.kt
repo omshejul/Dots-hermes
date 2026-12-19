@@ -80,7 +80,6 @@ import app.dotshermes.data.model.ConnectionState
 import app.dotshermes.ui.ChatUiState
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.components.CircleIconButton
-import app.dotshermes.ui.components.ProfilePortrait
 import app.dotshermes.ui.dot.ClayDot
 import app.dotshermes.ui.dot.DotMood
 import app.dotshermes.ui.theme.Ink
@@ -244,30 +243,14 @@ fun ChatScreen(
     val headerHeight = with(LocalDensity.current) { headerHeightPx.toDp() }
 
     Box(Modifier.fillMaxSize().background(Ink.Surface)) {
-        if (!appearance.zenMode) Box(Modifier.fillMaxWidth().height(320.dp).background(Brush.verticalGradient(listOf(palette.light, Ink.Surface))))
-        Column(Modifier.fillMaxSize().imePadding().then(if (appearance.zenMode) Modifier.statusBarsPadding() else Modifier)) {
-            if (appearance.zenMode) {
-                val status = when (state.activity) {
-                    AgentActivity.Idle, AgentActivity.Reacting -> null
-                    AgentActivity.Typing -> AgentActivity.Typing.statusLabel()
-                    else -> AgentActivity.Thinking.statusLabel()
-                }
-                ProfilePortrait(
-                    state.agentName, appearance, 56.dp,
-                    Modifier.align(Alignment.CenterHorizontally).clip(RoundedCornerShape(18.dp))
-                        .clickable(onClick = onOpenAgent).padding(horizontal = 16.dp, vertical = 6.dp),
-                    status,
-                )
-            }
-            if (appearance.zenMode && (connection?.online != true || connection.demo)) {
-                Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) { ConnectionPill(connection) }
-            }
+        Box(Modifier.fillMaxWidth().height(320.dp).background(Brush.verticalGradient(listOf(palette.light, Ink.Surface))))
+        Column(Modifier.fillMaxSize().imePadding()) {
           Box(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = if (appearance.zenMode) 12.dp else headerHeight, bottom = 12.dp),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerHeight, bottom = 12.dp),
             ) {
                 items(state.rows, key = { it.key }, contentType = { it::class }) { row ->
                     Box(Modifier.animateItem().fillMaxWidth()) {
@@ -296,7 +279,7 @@ fun ChatScreen(
                     }
                 }
             }
-            if (!appearance.zenMode) ChatHeader(
+            ChatHeader(
                 state.agentName, state.activity, connection, appearance, onOpenAgent,
                 Modifier.onSizeChanged { headerHeightPx = it.height },
                 onOpenActivity = onOpenActivity,
@@ -425,7 +408,7 @@ private fun ChatHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            ConnectionPill(connection)
+            if (!appearance.zenMode) ConnectionPill(connection)
         }
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -439,7 +422,7 @@ private fun ChatHeader(
             } else {
                 ClayDot(palette, Modifier.size(68.dp), mood = activity.toMood(), accessory = appearance.accessory, species = appearance.species)
             }
-            if (onOpenAgents == null) {
+            if (appearance.zenMode || onOpenAgents == null) {
                 Text(name, style = MaterialTheme.typography.titleSmall, color = Ink.Primary)
             } else {
                 // Changer d'agent (un autre profil Hermes) : par le nom, à part de la mascotte et du « … »,
@@ -461,7 +444,13 @@ private fun ChatHeader(
             }
             AnimatedContent(
                 // En plein débat, l'en-tête annonce qui a la parole ; le dot de la conversation reste au centre.
-                targetState = speakingName?.let { stringResource(R.string.room_speaking, it) } ?: activity.statusLabel(),
+                targetState = when {
+                    appearance.zenMode && connection == null -> stringResource(R.string.conn_offline)
+                    appearance.zenMode && connection?.online != true -> stringResource(R.string.conn_reconnecting)
+                    appearance.zenMode && connection?.demo == true -> stringResource(R.string.conn_demo)
+                    appearance.zenMode && activity is AgentActivity.Working -> AgentActivity.Thinking.statusLabel()
+                    else -> speakingName?.let { stringResource(R.string.room_speaking, it) } ?: activity.statusLabel()
+                },
                 transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
                 label = "status",
             ) { label ->
@@ -473,7 +462,9 @@ private fun ChatHeader(
                 )
             }
         }
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+        if (appearance.zenMode) {
+            Spacer(Modifier.weight(1f))
+        } else Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
             CircleIconButton(Icons.Rounded.Insights, stringResource(R.string.activity_title), onOpenActivity, container = Ink.Raised.copy(alpha = 0.85f))
             Box {
                 CircleIconButton(Icons.Rounded.MoreHoriz, stringResource(R.string.cd_my_dots), onOpenAgent, container = Ink.Raised.copy(alpha = 0.85f))
