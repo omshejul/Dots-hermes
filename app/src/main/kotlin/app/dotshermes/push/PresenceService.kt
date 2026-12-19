@@ -14,10 +14,10 @@ internal fun Context.inUse(): Boolean {
         !lock.isKeyguardLocked && !lock.isDeviceLocked
 }
 
-internal fun Context.reminderAlertsEnabled(): Boolean {
+internal fun Context.reminderAlertsEnabled(urgent: Boolean = false): Boolean {
     val manager = getSystemService(NotificationManager::class.java)
     return manager.areNotificationsEnabled() &&
-        manager.getNotificationChannel(ChatSound.channel(this))?.importance != NotificationManager.IMPORTANCE_NONE
+        manager.getNotificationChannel(if (urgent) Alarms.CHANNEL else ChatSound.channel(this))?.importance != NotificationManager.IMPORTANCE_NONE
 }
 
 class PresenceBoot : BroadcastReceiver() {

@@ -41,7 +41,7 @@ internal class PlaceRequest(val command: PlaceCommand, val action: String, val i
             val request = PlaceRequest(if (action == "cancel") existing!!.command else c, action, id, respond)
             val saved = places.point(c.place)
             if (action == "add" && c.place != "a location" && saved != null && context.fineLocation() && context.backgroundLocation() &&
-                context.reminderAlertsEnabled() && LocationManagerCompat.isLocationEnabled(context.getSystemService(android.location.LocationManager::class.java))) {
+                context.reminderAlertsEnabled(c.urgent) && LocationManagerCompat.isLocationEnabled(context.getSystemService(android.location.LocationManager::class.java))) {
                 places.add(c, saved) { ok -> respond(JSONObject().put("status", if (ok) "saved" else "registration failed")) }
             } else if (!pending.compareAndSet(null, request)) respond(JSONObject().put("status", "busy"))
         }

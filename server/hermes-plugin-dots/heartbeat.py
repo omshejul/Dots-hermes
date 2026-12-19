@@ -100,15 +100,15 @@ class TaskSnapshot(list):
     """Keep the existing overdue list and reuse the same Google read for planning."""
 
 
-async def plan(r, results, recent, now):
+async def plan(r, results, recent, now, seen=()):
     import yaml
     from .reminder_voice import isolated_reply
     from .reminders import stamp
     db = r.db
     candidates = {}
+    active = {}
     snapshot = results.get("tasks")
     if isinstance(snapshot, TaskSnapshot):
-        active = {}
         for row in snapshot.rows:
             if row.get("status") != "needsAction" or row.get("deleted") or not row.get("id"):
                 continue
@@ -118,18 +118,20 @@ async def plan(r, results, recent, now):
             if source not in active and task:
                 db.execute("DELETE FROM tasks WHERE id=? AND urgent=0", (task,))
                 db.execute("DELETE FROM planned WHERE source=?", (source,))
-        candidates.update(active)
     for name in ("whatsapp", "gmail", "delegated"):
-        for _, ident, text in results.get(name, [])[:8]:
+        for flag, ident, text in results.get(name, [])[:8]:
+            if ident in seen or (name != "delegated" and flag):
+                continue
             candidates[name+":"+ident] = text[:300]
     for m in recent:
         if m.get("role") == "user" and m.get("text") and now-86400 < m.get("ts",0)/1000:
             candidates["chat:"+key(m.get("id"))] = m["text"][:500]
+    today = datetime.fromtimestamp(now, IST).date()
+    candidates.update((k,v) for k,v in active.items() if not v[1] or v[1] >= today.isoformat())
     known = dict(db.execute("SELECT source,task FROM planned"))
     remaining = 3 - db.execute("SELECT count(*) FROM planned WHERE sent>=?", (int(midnight(now).timestamp()),)).fetchone()[0]
     candidates = dict(list((k,v) for k,v in candidates.items() if k not in known)[:60])
     # Reserve space across the horizon so a busy week cannot crowd out later months.
-    today = datetime.fromtimestamp(now, IST).date()
     future = results.get("outlook", [])
     for low, high in ((1,7),(8,30),(31,90)):
         window = [(date,title,ident) for date,title,ident in future
@@ -140,7 +142,7 @@ async def plan(r, results, recent, now):
     existing = list(db.execute("SELECT title,due FROM tasks ORDER BY due"))
     schedule = getattr(r.a, "heartbeat_schedule", None)
     remaining = max(0, min(remaining, 2))
-    prompt = Path(__file__).with_name("ROUTINES.md").read_text().split("## Heartbeat planner")[-1]
+    prompt = Path(__file__).with_name("HEARTBEAT.md").read_text()
     payload = json.dumps(dict(now=datetime.fromtimestamp(now, IST).isoformat(), sources=candidates,
                               existing=existing[:80], reminder_limit=remaining,
                               recent_chat=[m.get("text","")[:240] for m in recent if m.get("role")=="user"
@@ -170,11 +172,20 @@ async def plan(r, results, recent, now):
         if db.execute("SELECT 1 FROM tasks WHERE title=? COLLATE NOCASE", (title,)).fetchone():
             continue
         ident = uuid.uuid4().hex[:16]
-        if db.execute("INSERT OR IGNORE INTO planned VALUES (?,?,?)", (source, ident, now)).rowcount:
+        db.execute("SAVEPOINT plan_reminder")
+        try:
+            if not db.execute("INSERT OR IGNORE INTO planned VALUES (?,?,?)", (source, ident, now)).rowcount:
+                continue
             db.execute("INSERT INTO tasks(id,title,due,priority,explicit,next) VALUES(?,?,?,1,1,?)", (ident,title,due,due))
             if ":" in source and source.split(":")[0] in ("whatsapp","gmail","delegated"):
                 db.execute("INSERT OR IGNORE INTO heartbeat_seen VALUES (?,?)", (source.split(":",1)[1], now))
-            r.wake.set()
+        except Exception:
+            db.execute("ROLLBACK TO plan_reminder")
+            raise
+        finally:
+            db.execute("RELEASE plan_reminder")
+        r.wake.set()
+
 
 def tasks(home, now):
     rows = google(home, "tasks", "list", "@default", "--all")["tasks"] or []
@@ -423,22 +434,26 @@ async def tick(r):
     if hasattr(r.a, "heartbeat_schedule"):
         r.a.heartbeat_schedule.observe(results, now)
     recent = r.hist.page("owner", None, 6)[0]
-    if hasattr(r, "wake"):
+    # Time-sensitive alerts should not wait on inference or a quiet chat.
+    urgent_item = choose(results, datetime.fromtimestamp(now, IST), seen, False)
+    if not urgent_item and hasattr(r, "wake"):
         try:
-            await plan(r, results, recent, now)
-            seen.update(row[0] for row in db.execute("SELECT id FROM heartbeat_seen"))
+            await plan(r, results, recent, now, seen)
         except Exception as exc:
             log.warning("Reminder planning unavailable (%s)", type(exc).__name__)
+            if hasattr(r.a, "heartbeat_schedule"):
+                r.a.heartbeat_schedule.decide(10)
+        seen.update(row[0] for row in db.execute("SELECT id FROM heartbeat_seen"))
         if r.busy() or seq != r.hist.seq:
             if hasattr(r.a, "heartbeat_schedule"):
                 r.a.heartbeat_schedule.decide(10)
             return
-    if any(now - m.get("ts", 0)/1000 < 180 for m in recent if m.get("type") == "message"):
+    if not urgent_item and any(now - m.get("ts", 0)/1000 < 180 for m in recent if m.get("type") == "message"):
         return
     count, last = db.execute("SELECT sum(sent>=?),max(sent) FROM nudges WHERE casual=1",
                              (int(midnight(now).timestamp()),)).fetchone()
     casual = (count or 0) < 3 and now - (last or 0) >= 7200
-    item = choose(results, datetime.fromtimestamp(now, IST), seen, casual)
+    item = urgent_item or choose(results, datetime.fromtimestamp(now, IST), seen, casual)
     selected = [item] if item else []
     if item:
         ident, body, urgent = item
@@ -547,20 +562,25 @@ class HeartbeatSchedule:
 async def heartbeat(reminders):
     schedule = reminders.a.heartbeat_schedule
     while True:
-        schedule.changed.clear()
-        delay = schedule.due(time.time()) - time.time()
-        if delay > 0:
-            try:
-                await asyncio.wait_for(schedule.changed.wait(), delay)
-                continue
-            except asyncio.TimeoutError:
-                pass
-        schedule.minutes = None
         try:
-            await tick(reminders)
-        except Exception as exc:
-            log.warning("Heartbeat paused until next tick (%s)", type(exc).__name__)
-        schedule.record(int(time.time()))
+            schedule.changed.clear()
+            delay = schedule.due(time.time()) - time.time()
+            if delay > 0:
+                try:
+                    await asyncio.wait_for(schedule.changed.wait(), delay)
+                    continue
+                except asyncio.TimeoutError:
+                    pass
+            schedule.minutes = None
+            try:
+                await tick(reminders)
+            except Exception as exc:
+                log.warning("Heartbeat paused until next tick (%s)", type(exc).__name__)
+                schedule.decide(10)
+            schedule.record(int(time.time()))
+        except Exception:
+            log.exception("Heartbeat schedule unavailable, retrying in one minute")
+            await asyncio.sleep(60)
 
 
 if __name__ == "__main__":

@@ -64,11 +64,11 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
         asked = !app.fineLocation()
         revision++
     }
-    val step = remember(revision, asked) {
+    val step = remember(revision, asked, urgent) {
         when {
             !app.fineLocation() -> if (asked) "Open settings" else "Allow precise location"
             reminder && !app.backgroundLocation() -> "Allow all the time"
-            reminder && !app.reminderAlertsEnabled() -> "Enable notifications"
+            reminder && !app.reminderAlertsEnabled(urgent) -> "Enable notifications"
             !LocationManagerCompat.isLocationEnabled(app.getSystemService(android.location.LocationManager::class.java)) -> "Turn on location"
             else -> null
         }

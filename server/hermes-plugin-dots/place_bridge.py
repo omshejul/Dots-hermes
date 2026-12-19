@@ -43,14 +43,13 @@ class PlaceBridge:
             items = [i for i in a.reminders.profile()["items"] if i["id"] in ids and i.get("period")]
             if len(items) != len(ids):
                 return {"status":"unverified"}
-            times = [dict(title=i["title"], time=datetime.fromtimestamp(i["next_ms"]/1000, IST).strftime("%H:%M"),
+            times = [dict(time=datetime.fromtimestamp(i["next_ms"]/1000, IST).strftime(
+                          "%H:%M" if i["period"] == 1 else "%A %H:%M"),
                           repeat="daily" if i["period"] == 1 else "weekly") for i in items]
-            text = ("System update from Menaka: phone_reminder now supports urgent=true and repeat=daily or weekly. "
-                    "The schedule changed AFTER the earlier conversation. Recheck it now with phone_reminder(action='list'). "
-                    "Use the current repeat field, not the prior chat, to confirm the new schedule to Shruti. "
-                    "Correct any earlier one-time status in a single short sentence with repeat and both times in IST. "
-                    "Read only. No writes or external sends. Current gateway schedule data: "
-                    + json.dumps(times, ensure_ascii=False))
+            text = ("System update from Menaka: phone_reminder supports recurring alarms. "
+                    "Confirm these verified alarm times and repeats to Shruti in one short sentence in IST. "
+                    "Do not claim anything changed. No tools, writes or external sends. "
+                    + json.dumps(times))
             await a.handle_message(MessageEvent(text=text, message_type=MessageType.TEXT,
                 source=a._source("owner"), user_name="System", internal=True, allow_gateway_control=False,
                 channel_prompt=a._channel_prompt("owner")))

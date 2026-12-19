@@ -1,6 +1,7 @@
 package app.dotshermes.places
 
 import android.app.Application
+import app.dotshermes.push.ChatSound
 import android.app.NotificationManager
 import com.google.android.gms.location.Geofence
 import org.junit.Assert.*
@@ -107,6 +108,20 @@ class PlacesTest {
         val rule = Rule("test", PlaceCommand("home", false, "Call Mum", repeat), p)
         app.getSharedPreferences("local_places", 0).edit().putString("rule:test", rule.encode()).commit()
         return Places(app).also { assertEquals(rule, it.rules().single()) }
+    }
+
+    @Test fun mutedChatDoesNotMuteUrgentArrival() {
+        val places = seed(false)
+        val chat = ChatSound.channel(app)
+        manager.createNotificationChannel(android.app.NotificationChannel(chat, "Chat", NotificationManager.IMPORTANCE_NONE))
+        places.deliver("test", Geofence.GEOFENCE_TRANSITION_DWELL, 123)
+        assertTrue(manager.activeNotifications.isEmpty())
+        val rule = places.rules().single()
+        val urgent = rule.copy(command = rule.command.copy(urgent = true))
+        app.getSharedPreferences("local_places", 0).edit().putString("rule:test", urgent.encode()).commit()
+        val now = System.currentTimeMillis()
+        places.deliver("test", Geofence.GEOFENCE_TRANSITION_DWELL, now)
+        assertTrue(app.getSharedPreferences("menaka_alarms", 0).contains("ring:test-$now"))
     }
 
     @Test fun arrivalOnlyOnce() {

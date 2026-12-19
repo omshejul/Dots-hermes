@@ -135,7 +135,9 @@ def manage(db, args):
         ident = uuid.uuid4().hex[:16]
         db.execute(
             """INSERT INTO tasks(id,title,due,priority,explicit,next,urgent,description,checkin,period)
-                   SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE title=? COLLATE NOCASE AND due=?)""",
+                   SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM tasks
+                       WHERE title=? COLLATE NOCASE AND
+                       (due=? OR (period>0 AND period=? AND (due-?) % (period*86400)=0)))""",
             (
                 ident,
                 title,
@@ -144,8 +146,7 @@ def manage(db, args):
                 int(urgent or explicit),
                 due, int(urgent), args.get("description", "").strip()[:500],
                 checkin(args.get("question"), args.get("options")) if urgent else "", period,
-                title,
-                due,
+                title, due, period, due,
             ),
         )
         return manage(db, {"action": "list"})
@@ -338,11 +339,18 @@ class Reminders:
             "SELECT id,title,description,due,checkin,period FROM tasks WHERE urgent=1 AND batch IS NULL AND due<=?", (now,)
         ).fetchall():
             batch = f"alarm-{ident}-{due}"
-            if not self.db.execute("UPDATE tasks SET batch=?,last=? WHERE id=? AND due=? AND urgent=1 AND batch IS NULL",
-                                   (batch, now, ident, due)).rowcount:
-                continue
-            event = self.hist.add(dict(type="message", id=batch, role="agent", chat="owner", text=title,
-                                       ts=now*1000, final=True, reminder=True, urgent=True, description=desc, checkin=q, period=period, at=due*1000))
+            previous_seq = self.hist.seq
+            try:
+                with self.db:
+                    self.db.execute("BEGIN IMMEDIATE")
+                    if not self.db.execute("UPDATE tasks SET batch=?,last=? WHERE id=? AND due=? AND urgent=1 AND batch IS NULL",
+                                           (batch, now, ident, due)).rowcount:
+                        continue
+                    event = self.hist.add(dict(type="message", id=batch, role="agent", chat="owner", text=title,
+                                               ts=now*1000, final=True, reminder=True, urgent=True, description=desc, checkin=q, period=period, at=due*1000))
+            except Exception:
+                self.hist.seq = previous_seq
+                raise
             self.a._notify("reminder", batch, title)
             await self.a._push(dict(event, reminder_group=False))
         if self.busy():

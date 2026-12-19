@@ -43,6 +43,21 @@ def main():
     ws = object()
     adapter = NS(_history=hist, _agent_name="Menaka", _clients={ws:{"web":None}},
                  _activity_of=lambda _: "idle", _source=lambda _: src, _push=AsyncMock())
+    prompt = DotsAdapter._channel_prompt(NS(reminders=NS(home=home, last_prompt=lambda: "")), "owner")
+    assert "phone_reminder" in prompt and "Return only compact JSON" not in prompt
+    from .place_bridge import PlaceBridge
+    items = [dict(id=str(i), period=1, title="untrusted title", next_ms=i*3600000) for i in range(3)]
+    stub = NS(reminders=NS(busy=lambda:False, profile=lambda:dict(items=items)),
+              morning=NS(idle=NS(is_set=lambda:True)), _source=lambda _:src,
+              _channel_prompt=lambda _:prompt, handle_message=AsyncMock())
+    bridge = PlaceBridge(stub)
+    for ids in [["0"], ["0","1","2"]]:
+        assert asyncio.run(bridge.call(dict(tool="alarm_notice", ids=ids)))["status"] == "submitted"
+        event = stub.handle_message.call_args.args[0]
+        assert event.internal and event.user_name == "System" and not event.allow_gateway_control
+        assert event.text.count('"daily"') == len(ids) and "untrusted title" not in event.text
+    assert asyncio.run(bridge.call(dict(tool="alarm_notice", ids=["missing"])))["status"] == "unverified"
+    assert stub.handle_message.await_count == 2
     def send(mode, seq=None):
         frame = dict(type="clear_main", ref="example", seq=hist.seq if seq is None else seq, mode=mode)
         with patch("gateway.run._gateway_runner_ref",return_value=runner):

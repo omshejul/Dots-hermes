@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 
-from . import heartbeat as h
+from . import heartbeat as h, reminder_voice
 from .reminders import init
 
 
@@ -49,6 +49,48 @@ class Check(IsolatedAsyncioTestCase):
         await h.tick(self.r)
         await h.tick(self.r)
         self.r.a.send.assert_awaited_once_with("owner", "check")
+
+    def setup_planner(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.r.home = Path(tmp.name)
+        (self.r.home / "config.yaml").write_text("model: {default: test}")
+        self.r.wake = Mock()
+
+    @patch.object(h, "allowed", return_value=True)
+    @patch.object(reminder_voice, "isolated_reply")
+    async def test_urgent_inbox_bypasses_planner(self, reply, guard):
+        self.setup_planner()
+        tasks = h.TaskSnapshot()
+        tasks.rows = [dict(status="needsAction", id=str(i), title=str(i)) for i in range(60)]
+        now = self.now.timestamp()
+        recent = [dict(type="message", role="user", text="Call", id="msg", ts=now*1000)]
+        self.r.hist.page = lambda *args: (recent, False)
+        results = {"tasks":tasks, "gmail":[(True,"e","Email")], "whatsapp":[(True,"w","WhatsApp")]}
+        reply.return_value = '[{"source":"gmail:e","title":"Later","at":"2030-01-01T12:00"}]'
+        with patch.object(h.time, "time", return_value=now), patch.object(h, "collect", return_value=results):
+            await h.tick(self.r)
+            reply.assert_not_called()
+            await h.tick(self.r)
+        sources = h.json.loads(reply.call_args.args[1])["sources"]
+        self.assertIn("chat:"+h.key("msg"), sources)
+        self.assertNotIn("gmail:e", sources)
+        self.assertNotIn("whatsapp:w", sources)
+        self.assertFalse(self.db.execute("SELECT * FROM planned").fetchall())
+        self.r.a.send.assert_awaited_once_with("owner", "WhatsApp\nEmail")
+
+    @patch.object(reminder_voice, "isolated_reply")
+    async def test_failed_insert_releases_planned_source(self, reply):
+        self.setup_planner()
+        self.db.isolation_level = None
+        self.db.execute("CREATE TRIGGER fail BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT,'test'); END")
+        recent = [dict(role="user", text="Call", id="msg", ts=self.now.timestamp()*1000)]
+        reply.return_value = h.json.dumps([dict(source="chat:"+h.key("msg"), title="Call", at="2030-01-01T12:00")])
+        with self.assertRaises(sqlite3.IntegrityError):
+            await h.plan(self.r, {}, recent, self.now.timestamp())
+        self.assertFalse(self.db.in_transaction)
+        self.assertFalse(self.db.execute("SELECT * FROM planned").fetchall())
+        self.r.wake.set.assert_not_called()
 
     @patch.object(h, "allowed", return_value=True)
     async def test_conversation_changed(self, guard):
@@ -146,6 +188,15 @@ class ScheduleTest(IsolatedAsyncioTestCase):
         self.db = sqlite3.connect(":memory:", isolation_level=None)
         self.addCleanup(self.db.close)
         self.schedule = h.HeartbeatSchedule(self.db)
+
+    async def test_scheduler_recovers(self):
+        reminders = SimpleNamespace(a=SimpleNamespace(heartbeat_schedule=self.schedule))
+        with patch.object(self.schedule, "due", side_effect=[sqlite3.OperationalError, 0]), \
+             patch.object(h.asyncio, "sleep") as sleep, \
+             patch.object(h, "tick", side_effect=h.asyncio.CancelledError), \
+             self.assertLogs(h.log, level="ERROR"), self.assertRaises(h.asyncio.CancelledError):
+            await h.heartbeat(reminders)
+        sleep.assert_awaited_once_with(60)
 
     def test_calendar_accelerates_and_expires(self):
         self.schedule.observe({"calendar": [(2200,"evt","meeting")]}, 100)

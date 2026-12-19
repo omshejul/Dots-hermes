@@ -105,7 +105,9 @@ class Morning:
         self.session = None
         self.idle = asyncio.Event()
         self.idle.set()
-        r.db.execute("CREATE TABLE IF NOT EXISTS morning (id INTEGER PRIMARY KEY, day TEXT, reviewed INTEGER)")
+        r.db.execute("CREATE TABLE IF NOT EXISTS morning (id INTEGER PRIMARY KEY, day TEXT, reviewed INTEGER, reviewed_day TEXT)")
+        if "reviewed_day" not in {row[1] for row in r.db.execute("PRAGMA table_info(morning)")}:
+            r.db.execute("ALTER TABLE morning ADD COLUMN reviewed_day TEXT")
 
     async def yield_to_chat(self):
         if self.session:
@@ -115,7 +117,7 @@ class Morning:
     async def check(self, day):
         import yaml
         r = self.r
-        saved = r.db.execute("SELECT day,reviewed FROM morning WHERE id=1").fetchone()
+        saved = r.db.execute("SELECT day,reviewed,reviewed_day FROM morning WHERE id=1").fetchone()
         if saved and saved[0] >= day:
             return True
         if r.busy():
@@ -143,12 +145,15 @@ class Morning:
                 batch, size = [], 0
             batch.append([event.get("ts"),event["role"],text[:12000]])
             size += len(text)
-        if batch or (any(previous.values()) and last == seq and (not saved or saved[0] != day)):
+        if batch or (any(previous.values()) and (not saved or saved[2] != day)):
             updated = await asyncio.to_thread(reflect, r.home, updated, batch, day, model)
         if r.busy() or seq != r.hist.seq or binding(r) != target or notes(r.home) != previous:
             return False
-        save(r.home, updated)
-        r.db.execute("INSERT OR REPLACE INTO morning VALUES (1,?,?)", (saved[0] if saved else "",seq))
+        if updated != previous:
+            save(r.home, updated)
+        # Persist review progress separately so interrupted compaction can retry alone.
+        r.db.execute("INSERT OR REPLACE INTO morning (id,day,reviewed,reviewed_day) VALUES (1,?,?,?)",
+                     (saved[0] if saved else "", seq, day))
         agent = r.runner._cached_agent_for(KEY, lockless_fallback=True)
         session = getattr(agent, "_codex_session", None)
         cold = session is None

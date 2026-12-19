@@ -65,6 +65,24 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertFalse((self.home/"memories").exists())
         self.session.compact_thread.assert_not_called()
 
+    @patch.object(m,"binding",return_value=("s","abc"))
+    async def test_retry_after_restart_and_daily_cleanup(self,_):
+        self.r.db.execute("DROP TABLE morning")
+        self.r.db.execute("CREATE TABLE morning (id INTEGER PRIMARY KEY, day TEXT, reviewed INTEGER)")
+        self.job = m.Morning(self.r)
+        with patch.object(m,"reflect",return_value=self.data) as review, patch.object(m,"save",wraps=m.save) as save:
+            self.session.compact_thread.return_value.interrupted = True
+            self.assertFalse(await self.job.check("2030-01-01"))
+            self.session.compact_thread.return_value.interrupted = False
+            self.job = m.Morning(self.r)
+            self.assertTrue(await self.job.check("2030-01-01"))
+            review.assert_called_once()
+            save.assert_called_once()
+            self.assertEqual(self.session.compact_thread.call_count,2)
+            self.assertTrue(await self.job.check("2030-01-02"))
+            self.assertEqual(review.call_count,2)
+            self.assertEqual(review.call_args.args[2],[])
+
     def test_failed_resume_never_starts_new_thread(self):
         self.session.ensure_started.return_value="other"
         self.assertFalse(m.compact(self.session,"abc",True))
@@ -77,5 +95,5 @@ class Tests(IsolatedAsyncioTestCase):
         self.session._interrupt_event.clear.assert_called_once()
 
     def test_instructions(self):
-        for name in ("ROUTINES.md","REFLECT.md"):
+        for name in ("ROUTINES.md","REFLECT.md","HEARTBEAT.md"):
             self.assertLessEqual(len(Path(__file__).with_name(name).read_text().splitlines()),50)

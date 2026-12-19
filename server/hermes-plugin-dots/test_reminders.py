@@ -261,6 +261,32 @@ class Tests(IsolatedAsyncioTestCase):
         r.manage(self.db,dict(action="cancel",id=tasks[0]["id"]))
         self.assertEqual(len(self.s.profile()["items"]),1)
 
+    def test_retries_match_same_time_in_cycle(self):
+        for repeat, retry in (("daily", "02"), ("weekly", "08")):
+            args = dict(action="add", title=repeat, urgent=True, repeat=repeat, at="2030-02-01T10:30")
+            first = r.manage(self.db, args)["tasks"]
+            again = r.manage(self.db, dict(args, title=repeat.upper(), at=f"2030-02-{retry}T10:30"))["tasks"]
+            self.assertEqual(first, again)
+        other = r.manage(self.db, dict(args, at="2030-02-02T10:30"))["tasks"]
+        self.assertEqual(len(other), 3)
+
+    async def test_alarm_history_failure_retries(self):
+        r.manage(self.db, dict(action="add", title="Keys", urgent=True, repeat="daily", at="2030-02-01T09:01"))
+        self.now += 60
+
+        def fail(event):
+            self.hist.seq += 1
+            raise sqlite3.IntegrityError()
+
+        with patch.object(self.hist, "add", fail), self.assertRaises(sqlite3.IntegrityError):
+            await self.s.tick(False)
+        self.assertEqual(self.hist.seq, 13)
+        self.assertEqual(self.db.execute("SELECT batch,last FROM tasks").fetchone(), (None, 0))
+        self.a._notify.assert_not_called()
+        await self.s.tick(False)
+        await self.s.tick(False)
+        self.a._notify.assert_called_once()
+
     async def test_weekly_downtime_and_edit(self):
         r.manage(self.db,dict(action="add",title="Keys",urgent=True,at="2030-02-01T10:30",repeat="weekly"))
         self.now = r.stamp("2030-02-17T08:00")

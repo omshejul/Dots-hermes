@@ -98,7 +98,7 @@ internal class Places(private val context: Context) {
             return
         }
         if (transition != (if (c.leave) Geofence.GEOFENCE_TRANSITION_EXIT else Geofence.GEOFENCE_TRANSITION_DWELL)) return
-        if (!context.reminderAlertsEnabled()) return
+        if (!context.reminderAlertsEnabled(c.urgent)) return
         if (c.after.isNotEmpty()) {
             val time = if (c.leave) crossing else store.getLong("entered:$id", crossing)
             val local = java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.systemDefault()).toLocalTime()
