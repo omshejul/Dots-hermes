@@ -112,7 +112,7 @@ class AgentRegistry(
     private fun create(id: String): GatewayChatRepository {
         // L'agent historique garde son cache d'avant ; les autres ont le leur, à part.
         val cache = if (id == AgentStore.PRIMARY_ID) File(context.cacheDir, "voice") else File(context.cacheDir, "agents/$id/voice")
-        val repo = GatewayChatRepository(context, scope, cache, onApprovalResolved = { approvalId -> onApprovalResolved(id, approvalId) })
+        val repo = GatewayChatRepository(context, scope, cache, localAgent = id, onApprovalResolved = { approvalId -> onApprovalResolved(id, approvalId) })
         repo.setForeground(foreground)
         repo.setShown(id == _activeId.value)
         pushToken?.let(repo::setPushToken)
@@ -198,6 +198,7 @@ class AgentRegistry(
 
     /** Oublie un agent : sa connexion se ferme, son jeton et son apparence sont effacés de l'appareil. */
     fun remove(id: String) {
+        repo(id).receipts.forget()
         drop(id)
         store.remove(id)
         appearance(id).forget()

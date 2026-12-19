@@ -64,6 +64,8 @@ import app.dotshermes.AppContainer
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Videocam
 import kotlinx.coroutines.launch
+import androidx.lifecycle.compose.currentStateAsState
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -175,6 +177,8 @@ fun ChatScreen(
     /** Tous les dots dans l'ordre : le suivant se devine derrière la mascotte, un glissement y passe. */
     heroDots: List<HeroDot> = emptyList(),
     activeChat: String = MAIN_CHAT,
+    canRead: Boolean = false,
+    chatUnread: Int = 0,
     onSwitchDot: (String) -> Unit = {},
     onSendFile: (uri: Uri, caption: String, onTooBig: () -> Unit) -> Unit = { _, _, _ -> },
     attachments: AttachmentControls? = null,
@@ -216,6 +220,15 @@ fun ChatScreen(
     var suggestionsOpen by rememberSaveable { mutableStateOf(false) }
     var roomSheetOpen by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val requested by app.dotshermes.push.Notifications.requestedChat.collectAsStateWithLifecycle()
+    LaunchedEffect(requested, agent, activeChat, state.rows.isEmpty(), canRead) {
+        val target = requested ?: return@LaunchedEffect
+        if (canRead && target.agent == agent && target.chat == activeChat && state.rows.isNotEmpty()) {
+            menu = null
+            listState.scrollToItem(0)
+            app.dotshermes.push.Notifications.requestedChat.compareAndSet(target, null)
+        }
+    }
 
     /** Qui parle dans un salon : un sous-dot invité, ou le dot de la conversation ; un sous-dot fermé depuis garde son nom. */
     fun lookFor(message: ChatMessage): DotAppearance {
@@ -279,6 +292,35 @@ fun ChatScreen(
     // The viewport extends under both overlays. Only the scroll endpoints need clearance.
     var composerHeightPx by remember { mutableIntStateOf(0) }
     val composerHeight = with(LocalDensity.current) { composerHeightPx.toDp() }
+    val lifecycle by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val visible = canRead && focused && lifecycle == androidx.lifecycle.Lifecycle.State.RESUMED &&
+        menu == null && !roomSheetOpen && !suggestionsOpen
+    val currentRows by androidx.compose.runtime.rememberUpdatedState(state.rows)
+    LaunchedEffect(visible, agent, activeChat, listState) {
+        val id = agent ?: return@LaunchedEffect
+        if (!visible) return@LaunchedEffect
+        val receipts = AppContainer.agents.repo(id).receipts
+        androidx.compose.runtime.snapshotFlow {
+            val layout = listState.layoutInfo
+            // Reverse layout measures from the composer upwards. Ignore both floating overlays.
+            val top = layout.viewportEndOffset - headerHeightPx
+            if (listState.isScrollInProgress || headerHeightPx == 0 || composerHeightPx == 0) null
+            else layout.visibleItemsInfo.firstNotNullOfOrNull { item ->
+                val bubble = currentRows.getOrNull(item.index) as? ChatRow.Bubble
+                val shown = minOf(item.offset + item.size, top) - maxOf(item.offset, 0)
+                bubble?.message?.seq?.takeIf {
+                    item.key == bubble.key && bubble.message.sender == app.dotshermes.data.model.Sender.Agent &&
+                        shown >= minOf(item.size, threshold, top / 2) && shown > 0
+                }
+            }
+        }.collectLatest { seq ->
+            if (seq != null) {
+                kotlinx.coroutines.delay(300)
+                receipts.readThrough(activeChat, seq)
+            }
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Ink.Surface)) {
         Box(Modifier.fillMaxWidth().height(160.dp).background(Brush.verticalGradient(listOf(palette.light, Ink.Surface))))
@@ -343,8 +385,14 @@ fun ChatScreen(
                 enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.75f),
                 exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.75f),
             ) {
-                CircleIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", ::jumpToLatest,
-                    modifier = Modifier.shadow(4.dp, CircleShape), size = 48.dp, container = Ink.Raised)
+                androidx.compose.material3.BadgedBox(badge = {
+                    if (chatUnread > 0) androidx.compose.material3.Badge {
+                        androidx.compose.material3.Text(if (chatUnread > 99) "99+" else chatUnread.toString())
+                    }
+                }) {
+                    CircleIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", ::jumpToLatest,
+                        modifier = Modifier.shadow(4.dp, CircleShape), size = 48.dp, container = Ink.Raised)
+                }
             }
             BrowsingPill(
                 visible = !appearance.zenMode && browsing && screen.hasFrame,

@@ -5,7 +5,12 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.location.Geocoder
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
@@ -44,11 +49,11 @@ import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.tasks.CancellationTokenSource
 import com.google.maps.android.compose.*
 import kotlin.coroutines.resume
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 
 private fun Point.latLng() = LatLng(lat, lng)
@@ -83,14 +88,18 @@ private suspend fun Context.locate(): Location? = suspendCancellableCoroutine { 
 
 @Suppress("DEPRECATION")
 @Composable
-internal fun MapPicker(initial: String, reminderPin: Point? = null, close: () -> Unit, save: (String, Point) -> Unit) {
+internal fun MapPicker(initial: String, reminderPin: Point? = null, close: () -> Unit, suggestions: (suspend (String, LatLng?) -> List<PlaceMatch>)? = null, save: (String, Point) -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext
     val places = remember { Places(app) }
     val start = remember(initial, reminderPin) { reminderPin ?: places.point(initial) }
     var name by rememberSaveable { mutableStateOf(initial) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var results by remember { mutableStateOf(emptyList<Pair<String, Point>>()) }
+    val search = remember { PlaceSearch(app) }
+    var query by remember { mutableStateOf("") }
+    var editing by remember { mutableStateOf(false) }
+    var lookup by remember { mutableStateOf<Job?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf(emptyList<PlaceMatch>()) }
     var hint by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var pin by remember { mutableStateOf(start) }
@@ -141,16 +150,24 @@ internal fun MapPicker(initial: String, reminderPin: Point? = null, close: () ->
             camera.animate(CameraUpdateFactory.newLatLngZoom(p.latLng(), zoom), 500)
         }
     }
-    fun choose(p: Point) {
+    fun clearSearch(label: String = "") {
+        lookup?.cancel()
+        search.reset()
+        query = label
+        editing = false
+        searching = false
+        results = emptyList()
+    }
+    fun choose(p: Point, label: String = "") {
+        clearSearch(label)
         keyboard?.hide()
         stopLocating()
         pin = p
-        results = emptyList()
         centre(p, camera.position.zoom.coerceAtLeast(16f))
     }
     fun locate(ask: Boolean) {
+        clearSearch()
         keyboard?.hide()
-        results = emptyList()
         stopLocating()
         permitted = app.canLocate()
         when {
@@ -162,6 +179,50 @@ internal fun MapPicker(initial: String, reminderPin: Point? = null, close: () ->
                 settings = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
             }
             else -> locating = true
+        }
+    }
+    fun find(text: String, submit: Boolean = false) {
+        stopLocating()
+        lookup?.cancel()
+        query = text
+        editing = text.isNotBlank()
+        results = emptyList()
+        searching = false
+        val term = text.trim()
+        if (term.isEmpty()) { search.reset(); return }
+        if (submit) keyboard?.hide() else if (term.length < 2) return
+        lookup = scope.launch {
+            if (!submit) delay(350)
+            searching = true
+            val near = camera.position.takeIf { it.zoom >= 10f }?.target
+            try {
+                val matches = try {
+                    withTimeoutOrNull(6500) { suggestions?.invoke(term, near) ?: search.suggest(term, near) }.orEmpty()
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                results = if (matches.isEmpty() && submit) {
+                    withTimeoutOrNull(5000) { search.addresses(term) }.orEmpty()
+                } else matches
+                hint = when {
+                    results.isNotEmpty() -> ""
+                    submit -> "Try a different address or tap the map."
+                    else -> "Try adding a city or tap Search."
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { hint = "Search unavailable. Tap the map to set the pin." }
+            finally { searching = false }
+        }
+    }
+    fun select(match: PlaceMatch) {
+        keyboard?.hide()
+        busy = true
+        scope.launch {
+            try {
+                val point = withTimeoutOrNull(9000) { search.resolve(match) }
+                if (point != null) choose(point, match.title)
+                else hint = "Couldn’t locate this place. Try again."
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { hint = "Couldn’t load this place. Search again or tap the map." }
+            finally { busy = false }
         }
     }
     LaunchedEffect(retry) {
@@ -202,41 +263,41 @@ internal fun MapPicker(initial: String, reminderPin: Point? = null, close: () ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = close) { Text("Cancel") }
                     val key = placeKey(name)
-                    TextButton(enabled = key.isNotBlank() && (reminderPin != null || key != "here") && pin != null && !busy && !locating && fix == null,
+                    TextButton(enabled = key.isNotBlank() && (reminderPin != null || key != "here") && pin != null && !editing && !busy && !locating && fix == null,
                         onClick = { pin?.let { save(key, it) } }) {
                         Text(if (reminderPin != null) "Use this pin" else if (places.point(key) == null) "Save place" else "Replace place")
                     }
                 }
-                if (reminderPin == null) OutlinedTextField(name, { name = it.take(40) }, Modifier.fillMaxWidth(),
+                if (reminderPin == null && (!editing || initial.isEmpty())) OutlinedTextField(name, { name = it.take(40) }, Modifier.fillMaxWidth(),
                     enabled = initial.isEmpty(), singleLine = true, label = { Text("Place name") })
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    OutlinedTextField(query, { query = it; results = emptyList(); stopLocating() }, Modifier.weight(1f),
-                        enabled = !busy, singleLine = true, label = { Text("Address or landmark") })
-                    TextButton(enabled = !busy && query.isNotBlank(), onClick = {
-                        keyboard?.hide()
-                        stopLocating()
-                        busy = true
-                        scope.launch {
-                            results = withTimeoutOrNull(12000) { withContext(Dispatchers.IO) {
-                                runCatching { Geocoder(app).getFromLocationName(query.trim(), 5).orEmpty()
-                                    .filter { it.hasLatitude() && it.hasLongitude() }.map {
-                                        (it.getAddressLine(0) ?: it.featureName ?: query) to Point(it.latitude, it.longitude)
-                                    }
-                                }.getOrDefault(emptyList())
-                            } }.orEmpty()
-                            hint = if (results.isEmpty()) "No results. Try another address or tap the map." else "Choose a result."
-                            busy = false
-                        }
-                    }) { Text(if (busy) "…" else "Search") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(query, { find(it) }, Modifier.weight(1f),
+                        enabled = !busy, singleLine = true, label = { Text("Address or landmark") },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { find(query, true) }),
+                        trailingIcon = {
+                            if (query.isNotEmpty()) IconButton(enabled = !busy, onClick = { find("") }) {
+                                Icon(Icons.Filled.Close, "Clear search")
+                            }
+                        })
+                    TextButton(enabled = !busy && query.isNotBlank(), onClick = { find(query, true) }) { Text("Search") }
                 }
-                if (results.isNotEmpty()) LazyColumn(Modifier.heightIn(max = 145.dp)) {
-                    items(results) { (address, point) -> TextButton(onClick = { choose(point) }) { Text(address) } }
+                if (busy || searching) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (results.isNotEmpty()) LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                    items(results) { match ->
+                        ListItem(
+                            modifier = Modifier.clickable(enabled = !busy) { select(match) },
+                            leadingContent = { Icon(Icons.Filled.LocationOn, null) },
+                            headlineContent = { Text(match.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = { Text(match.address, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(when {
                         locating -> "Finding your location…"
                         hint.isNotBlank() -> hint
                         fix != null -> "Your location · accurate to ${fix!!.accuracy.toInt().coerceAtLeast(1)} m"
+                        editing -> "Choose a result or tap the map."
                         pin != null -> "100 m radius · Tap to move the pin"
                         else -> "Search or tap the map to drop a pin."
                     }, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -256,6 +317,7 @@ internal fun MapPicker(initial: String, reminderPin: Point? = null, close: () ->
                         properties = MapProperties(isMyLocationEnabled = permitted && app.canLocate()),
                         uiSettings = MapUiSettings(mapToolbarEnabled = false, myLocationButtonEnabled = false, zoomControlsEnabled = false),
                         onMapClick = { if (!busy) choose(Point(it.latitude, it.longitude)) },
+                        onPOIClick = { if (!busy) choose(Point(it.latLng.latitude, it.latLng.longitude), it.name) },
                         onMapLongClick = { if (!busy) choose(Point(it.latitude, it.longitude)) }
                     ) {
                         pin?.let { p ->
@@ -268,7 +330,7 @@ internal fun MapPicker(initial: String, reminderPin: Point? = null, close: () ->
                         onLocate = { locate(true) },
                         onReturn = {
                             stopLocating()
-                            results = emptyList()
+                            clearSearch()
                             pin?.let { centre(it) }
                         },
                         onUse = {
@@ -289,7 +351,7 @@ internal fun BoxScope.LocatorControls(
 ) {
     Column(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.End) {
-        if (hasPin) FloatingActionButton(onClick = onReturn, modifier = Modifier.size(48.dp),
+        if (hasPin) FloatingActionButton(onClick = { if (!busy) onReturn() }, modifier = Modifier.size(48.dp),
             shape = CircleShape, containerColor = MaterialTheme.colorScheme.surface) {
             Icon(Icons.Filled.LocationOn, "Back to pin", tint = Color(0xFFE4483D))
         }

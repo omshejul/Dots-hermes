@@ -328,6 +328,7 @@ class Reminders:
                     {
                         "type": "message",
                         "id": batch,
+                        "reminder": True,
                         "role": "agent",
                         "chat": "owner",
                         "text": body,

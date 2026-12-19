@@ -26,6 +26,7 @@ enum class ChatSound(val resource: Int) {
             val label = context.getString(R.string.notif_channel_name) + " · " + name
             manager.createNotificationChannel(NotificationChannel(id, label, NotificationManager.IMPORTANCE_HIGH).apply {
                 description = context.getString(R.string.notif_channel_description)
+                setShowBadge(true)
                 setSound(uri(context), attributes)
             })
         }

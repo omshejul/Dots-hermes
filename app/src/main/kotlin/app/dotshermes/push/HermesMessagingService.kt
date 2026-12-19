@@ -34,6 +34,12 @@ class HermesMessagingService : FirebaseMessagingService() {
             else Notifications.reminder(this, agent, id, body, kind == "reminder_group")
             return
         }
+        val seq = message.data["seq"]?.toLongOrNull()
+        if (kind == "message" && seq != null && seq > 0) {
+            AppContainer.agents.repo(agent).receipts.incoming(
+                message.data["chat"].orEmpty().ifEmpty { MAIN_CHAT }, seq, body, message.data["title"].orEmpty())
+            return
+        }
         if (AppContainer.inForeground) return
         if (kind == "approval" && id.isNotEmpty()) {
             // Le plugin envoie la commande seule ; les anciennes versions la préfixaient : on retire ce préfixe.

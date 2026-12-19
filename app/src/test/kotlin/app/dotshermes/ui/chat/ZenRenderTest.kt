@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import app.dotshermes.data.AgentLink
 import app.dotshermes.places.LocatorControls
 import app.dotshermes.push.ChatSound
 import app.dotshermes.push.DueReminder
@@ -119,6 +120,32 @@ class ZenRenderTest {
         Assert.assertTrue(moved)
     }
 
+    @Test fun liveSearchCancelsOldResultsAndRequiresConfirmation() {
+        val old = app.dotshermes.places.Point(19.0, 73.0)
+        val target = app.dotshermes.places.Point(28.46716, 77.08181)
+        var saved: app.dotshermes.places.Point? = null
+        rule.setContent {
+            DotsTheme(DotAppearance().palette) {
+                app.dotshermes.places.MapPicker("work", old, {}, suggestions = { term, _ ->
+                    if (term == "Gal") kotlinx.coroutines.delay(1800)
+                    listOf(app.dotshermes.places.PlaceMatch(term, "Gurugram", point = target))
+                }) { _, point -> saved = point }
+            }
+        }
+        val input = rule.onNode(hasSetTextAction())
+        input.performTextInput("Gal")
+        rule.mainClock.advanceTimeBy(450)
+        rule.onNodeWithText("Use this pin").assertIsNotEnabled()
+        input.performTextReplacement("Galleria Market")
+        rule.mainClock.advanceTimeBy(2500)
+        rule.onNodeWithText("Gal").assertDoesNotExist()
+        rule.onNodeWithText("Gurugram").performClick()
+        rule.waitForIdle()
+        Assert.assertNull(saved)
+        rule.onNodeWithText("Use this pin").performClick()
+        Assert.assertEquals(target, saved)
+    }
+
     @Test fun unknownWorkOpensSearchableMap() {
         val request = app.dotshermes.places.PlaceRequest(
             app.dotshermes.places.PlaceCommand("work", true, "You’ve left work."), "add", "") {}
@@ -185,6 +212,41 @@ class ZenRenderTest {
         rule.onNodeWithText("Call Mum").performClick()
         rule.onNodeWithText("Edit reminder").assertIsDisplayed()
         rule.onNodeWithText("Save").assertIsNotEnabled()
+    }
+
+    @Test fun coveredChatDoesNotClearNewReplies() {
+        val app = RuntimeEnvironment.getApplication()
+        AppContainer.init(app)
+        val agents = AppContainer.agents
+        agents.store.upsert(AgentLink("test-read", "wss://localhost", "test"))
+        agents.select("test-read")
+        val inbox = agents.repo("test-read").receipts
+        val messages = (1..30).map {
+            ChatMessage("id$it", Sender.Agent, MessageContent.Text("Reminder $it for the weekend"),
+                Instant.now(), seq = it.toLong())
+        }
+        val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = true),
+            messageCount = messages.size)
+        var canRead by mutableStateOf(false)
+        AppContainer.inForeground = false
+        inbox.incoming("owner", 30, "Reminder 30 for the weekend")
+        rule.setContent {
+            DotsTheme(DotAppearance().palette) {
+                ChatScreen(state, ConnectionState.Connected("test", 31), DotAppearance(), {}, {_,_->}, {_,_->}, {_,_->}, {},
+                    VoiceControls(null, Playback(), {true}, {}, {}, {}, {_,_->}), canRead = canRead)
+            }
+        }
+        rule.mainClock.advanceTimeBy(1100)
+        Assert.assertEquals(1, inbox.counts.value["owner"])
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(18)
+        rule.runOnIdle { canRead = true }
+        rule.mainClock.advanceTimeBy(1100)
+        Assert.assertEquals(1, inbox.counts.value["owner"])
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        rule.mainClock.advanceTimeBy(1100)
+        rule.waitForIdle()
+        Assert.assertTrue(inbox.counts.value.isEmpty())
+        agents.remove("test-read")
     }
 
     @Test fun floatingHeaderMatchesRegularChat() {

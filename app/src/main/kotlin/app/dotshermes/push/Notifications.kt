@@ -38,6 +38,8 @@ object Notifications {
     /** Fil de l'agent historique : le même identifiant qu'avant le multi-agents. */
     private const val PRIMARY_CONVERSATION_ID = 1
     const val KEY_REPLY = "reply_text"
+    internal data class OpenChat(val agent: String, val chat: String, val at: Long = android.os.SystemClock.elapsedRealtimeNanos())
+    internal val requestedChat = kotlinx.coroutines.flow.MutableStateFlow<OpenChat?>(null)
     const val EXTRA_CHAT = "chat"
     const val EXTRA_AGENT = "agent"
 
@@ -50,13 +52,13 @@ object Notifications {
      * Message d'un dot. Tous les dots partagent un seul fil de notification, chacun sous son nom :
      * [title] vient du gateway pour un sous-dot (vide pour le principal, dont le nom est choisi ici).
      */
-    fun showAgentMessage(context: Context, agent: String, kind: String, body: String, chat: String = MAIN_CHAT, title: String = "") {
+    fun showAgentMessage(context: Context, agent: String, kind: String, body: String, chat: String = MAIN_CHAT, title: String = "", count: Int = 1, seq: Long = 0) {
         val text = when (kind) {
             "approval" -> "🔐 $body"
             "clarify" -> "❓ $body"
             else -> body
         }.replace(MarkdownMarks, "")
-        post(context, agent, alert = true, chat = chat) { style -> style.addMessage(text, System.currentTimeMillis(), sender(context, agent, chat, title)) }
+        post(context, agent, alert = true, chat = chat, count = count, seq = seq) { style -> style.addMessage(text, System.currentTimeMillis(), sender(context, agent, chat, title)) }
     }
 
     /** La réponse rapide s'ajoute au fil de la notification, sans re-sonner. */
@@ -65,16 +67,26 @@ object Notifications {
         post(context, agent, alert = false, chat = chat) { style -> style.addMessage(shown, System.currentTimeMillis(), null as Person?) }
     }
 
-    /** L'app revient à l'écran : les fils de tous les agents s'effacent. */
-    fun clear(context: Context) {
-        val manager = NotificationManagerCompat.from(context)
-        manager.cancel(PRIMARY_CONVERSATION_ID)
-        AppContainer.agents.store.agents.value.forEach { manager.cancel(conversationId(it.id)) }
-    }
+    private fun conversationId(agent: String, chat: String) =
+        if (chat == MAIN_CHAT && agent == AgentStore.PRIMARY_ID) PRIMARY_CONVERSATION_ID
+        else 0x40000000 or ("$agent/$chat".hashCode() and 0x3fffffff)
 
-    /** Un fil par agent ; 100..1123 pour les autres, loin de la mise à jour (2) et des feux verts (1000+). */
-    private fun conversationId(agent: String) =
-        if (agent == AgentStore.PRIMARY_ID) PRIMARY_CONVERSATION_ID else 100 + (agent.hashCode() and 0x3FF)
+    @android.annotation.SuppressLint("MissingPermission")
+    fun readThrough(context: Context, agent: String, chat: String, seq: Long, remaining: Int) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val id = conversationId(agent, chat)
+        if (remaining == 0) {
+            manager.cancel(id)
+            return
+        }
+        val notification = manager.activeNotifications.firstOrNull { it.id == id }?.notification ?: return
+        if (!canNotify(context)) return
+        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+        style?.messages?.removeAll { it.extras.getLong("seq") in 1..seq }
+        val builder = NotificationCompat.Builder(context, notification).setNumber(remaining).setOnlyAlertOnce(true)
+        if (style != null) builder.setStyle(style)
+        manager.notify(id, builder.build())
+    }
 
     /**
      * Demande de feu vert : notification à part (une par commande), avec ses deux boutons.
@@ -169,19 +181,20 @@ object Notifications {
 
     /** Ouvre l'app sur l'agent qui demande le feu vert (code de requête propre à l'agent). */
     private fun openApp(context: Context, agent: String) = PendingIntent.getActivity(
-        context, 50_000 + conversationId(agent),
+        context, 50_000 + conversationId(agent, MAIN_CHAT),
         Intent(context, MainActivity::class.java).putExtra(EXTRA_AGENT, agent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
     /** [chat] : conversation du dernier message ; « Répondre » et l'ouverture de l'app y mènent. */
-    private fun post(context: Context, agent: String, alert: Boolean, chat: String, add: (NotificationCompat.MessagingStyle) -> Unit) {
+    private fun post(context: Context, agent: String, alert: Boolean, chat: String, count: Int? = null, seq: Long = 0, add: (NotificationCompat.MessagingStyle) -> Unit) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
-        val id = conversationId(agent)
+        val id = conversationId(agent, chat)
         val style = currentStyle(context, id) ?: NotificationCompat.MessagingStyle(me(context))
         add(style)
+        if (seq > 0) style.messages.last().extras.putLong("seq", seq)
 
         // Un code de requête par agent : avec FLAG_UPDATE_CURRENT, un code commun ferait répondre
         // le fil d'un agent avec les extras (agent, conversation) du dernier agent notifié.
@@ -210,7 +223,8 @@ object Notifications {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(open)
             .addAction(replyAction)
-            .setAutoCancel(true)
+            .setNumber(count ?: AppContainer.agents.repo(agent).unread.value[chat] ?: 0)
+            .setAutoCancel(seq == 0L)
             .setOnlyAlertOnce(!alert)
             .build()
         NotificationManagerCompat.from(context).notify(id, notification)

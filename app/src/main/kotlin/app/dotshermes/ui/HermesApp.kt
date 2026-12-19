@@ -130,6 +130,15 @@ fun HermesApp(
     val agentList by viewModel.agentList.collectAsStateWithLifecycle()
     val activeAgent by viewModel.activeAgent.collectAsStateWithLifecycle()
     val addingAgent by viewModel.addingAgent.collectAsStateWithLifecycle()
+    val requested by app.dotshermes.push.Notifications.requestedChat.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(requested) {
+        if (requested != null) {
+            agentSheetOpen = false
+            agentMenuOpen = false
+            activityOpen = false
+            screenOpen = false
+        }
+    }
     val otherAgentsUnread by viewModel.otherAgentsUnread.collectAsStateWithLifecycle()
     val demo = (connection as? ConnectionState.Connected)?.demo == true
     var creatingDot by rememberSaveable { mutableStateOf(false) }
@@ -177,6 +186,9 @@ fun HermesApp(
         ) { inChat ->
             if (inChat) {
                 ChatScreen(
+                    chatUnread = unread[activeChat] ?: 0,
+                    canRead = !demo && !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen &&
+                        !webPairOpen && !webSessionsOpen && placeInput == null && !updateRequired,
                     state = chat,
                     connection = connection as? ConnectionState.Connected,
                     appearance = look.appearance,

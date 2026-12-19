@@ -1808,8 +1808,8 @@ class DotsAdapter(BasePlatformAdapter):
     # -- Push --------------------------------------------------------------------------------------
 
     def _notify(self, kind: str, event_id: str, body: str, chat: str = OWNER) -> None:
-        """Push only when nobody is looking: no live socket, or the app is in the background."""
-        if self._foreground:
+        """Chat visibility is decided on-device. A foreground socket can be stale or behind a sheet."""
+        if self._foreground and kind != "message":
             return
         if not self._push_sender.enabled or not self._push_sender.tokens or not body.strip():
             return
@@ -1821,6 +1821,12 @@ class DotsAdapter(BasePlatformAdapter):
         # routes the notification, its reply and its approval buttons to this one.
         data = {"kind": kind, "id": event_id, "agent": self._agent_id, "chat": room[1] if room else chat, "title": title,
                 "body": body[:PUSH_BODY_LIMIT], "ts": str(_now_ms())}
+        if kind == "message":
+            event = self._history.get(event_id)
+            if event:
+                data["seq"] = str(event["seq"])
+            # FCM limits payload bytes, not characters (e.g. Marathi and emoji).
+            data["body"] = data["body"].encode("utf-8")[:3000].decode("utf-8", "ignore")
         asyncio.ensure_future(self._push_sender.send(data))
 
     _FAIL_EMOJI = "⚠️"

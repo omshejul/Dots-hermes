@@ -73,7 +73,6 @@ private data class ChatData(
     /** Première page reçue ; sinon elle est demandée à l'ouverture de la conversation. */
     val loaded: Boolean = false,
     val loadingOlder: Boolean = false,
-    val unread: Int = 0,
     /** Salon de groupe : sous-dots invités ; chaque message tapé ici leur est soumis. */
     val room: List<String> = emptyList(),
     /** Sous-dot qui parle en ce moment dans le salon (trame `activity`) ; null : le dot lui-même. */
@@ -97,6 +96,7 @@ class GatewayChatRepository(
     /** Une demande de feu vert a été tranchée (ici ou ailleurs) : sa notification peut partir. */
     private val onApprovalResolved: (approvalId: String) -> Unit = {},
     private val client: OkHttpClient = OkHttpClient.Builder().pingInterval(25, TimeUnit.SECONDS).build(),
+    localAgent: String = app.dotshermes.data.AgentStore.PRIMARY_ID,
 ) : ChatRepository {
 
     private val _scheduled = MutableStateFlow<List<ScheduledReminder>?>(null)
@@ -129,8 +129,8 @@ class GatewayChatRepository(
 
     override val chatActivity: StateFlow<Map<String, AgentActivity>> =
         chats.map { all -> all.mapValues { it.value.activity } }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
-    override val unread: StateFlow<Map<String, Int>> =
-        chats.map { all -> all.mapValues { it.value.unread }.filterValues { it > 0 } }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
+    internal val receipts = app.dotshermes.push.ChatReceipts(context, localAgent, scope)
+    override val unread: StateFlow<Map<String, Int>> = receipts.counts
 
     private val _dots = MutableStateFlow<List<SubDot>>(emptyList())
     override val dots: StateFlow<List<SubDot>> = _dots.asStateFlow()
@@ -143,14 +143,7 @@ class GatewayChatRepository(
     /** Cet agent est celui affiché (voir [setShown]). */
     @Volatile private var shown = true
 
-    /**
-     * L'agent passe à l'écran (ou le quitte, quand on en choisit un autre). Caché, ses messages
-     * comptent comme non lus même dans sa conversation ouverte ; affiché, celle-ci redevient lue.
-     */
-    fun setShown(shown: Boolean) {
-        this.shown = shown
-        if (shown) updateChat(_activeChat.value) { it.copy(unread = 0) }
-    }
+    fun setShown(shown: Boolean) { this.shown = shown }
     @Volatile private var pushToken: String? = null
 
     private val _screen = MutableStateFlow(ScreenState())
@@ -233,7 +226,6 @@ class GatewayChatRepository(
         }
         requestedChat = null
         _activeChat.value = chat
-        updateChat(chat) { it.copy(unread = 0) }
         requestFirstPage(chat)
     }
 
@@ -644,9 +636,7 @@ class GatewayChatRepository(
                 GatewayProtocol.toMessage(frame)?.let { message ->
                     val chat = GatewayProtocol.chatOf(frame)
                     upsert(chat, listOf(message))
-                    // Un message de l'agent dans une conversation cachée : pastille sur son dot.
-                    // Agent pas affiché (un autre agent est à l'écran) : même sa conversation ouverte compte.
-                    if ((chat != _activeChat.value || !shown) && message.sender == Sender.Agent) updateChat(chat) { it.copy(unread = it.unread + 1) }
+                    incomingMessage(frame)
                 }
                 bumpSeq(frame)
             }
@@ -709,6 +699,7 @@ class GatewayChatRepository(
                 val result = frame.optString("result")
                 if (result == "ok") {
                     lastSeq = maxOf(lastSeq, frame.getLong("seq"))
+                    receipts.readThrough(MAIN_CHAT, frame.getLong("seq"))
                     updateChat(MAIN_CHAT) { data ->
                         ChatData(loaded = true, messages = data.messages.filter { it.sender == Sender.User && it.remoteId == null })
                     }
@@ -766,6 +757,16 @@ class GatewayChatRepository(
         requestedChat?.takeIf { it in known }?.let(::selectChat)
     }
 
+    private fun incomingMessage(event: JSONObject) {
+        if (event.optString("type") != "message" || event.optString("role") != "agent" ||
+            event.has("reminder_group") || event.optBoolean("reminder") || event.optString("kind") == "takeover" ||
+            !event.optBoolean("final", true) || GatewayProtocol.speakerOf(event) != null) return
+        val body = event.optString("text").ifBlank {
+            if (event.optString("kind") == "voice") "Voice message" else event.optString("name")
+        }
+        receipts.incoming(GatewayProtocol.chatOf(event), event.optLong("seq"), body)
+    }
+
     private fun onWelcome(frame: JSONObject) {
         val current = config ?: return
         attempt = 0
@@ -774,6 +775,8 @@ class GatewayChatRepository(
         if (foreground) app.dotshermes.push.ReminderHints.check(context)
         val history = frame.optJSONArray("history")
         val replayed = if (history == null) emptyList() else List(history.length()) { history.getJSONObject(it) }
+        val checkpoint = receipts.checkpoint(frame.optLong("seq"))
+        replayed.filter { it.optLong("seq") > checkpoint }.forEach(::incomingMessage)
         onDots(GatewayProtocol.toDots(frame.optJSONArray("dots")))
         if (frame.optBoolean("reset")) {
             // Nouvelle fenêtre (première connexion ou trop de retard) : le dot principal repart de sa page
@@ -889,6 +892,7 @@ class GatewayChatRepository(
     }
 
     private fun bumpSeq(frame: JSONObject) {
+        receipts.checkpoint(frame.optLong("seq"))
         lastSeq = maxOf(lastSeq, frame.optLong("seq"))
     }
 

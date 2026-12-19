@@ -44,7 +44,11 @@ class MainActivity : ComponentActivity() {
         val chat = intent?.getStringExtra(Notifications.EXTRA_CHAT)
         if (agent != null && AppContainer.agents.store.get(agent) != null) {
             AppContainer.agents.select(agent)
-            chat?.let { AppContainer.agents.repo(agent).selectChat(it) }
+            chat?.let {
+                AppContainer.agents.repo(agent).selectChat(it)
+                Notifications.requestedChat.value = Notifications.OpenChat(agent, it)
+                intent?.removeExtra(Notifications.EXTRA_CHAT)
+            }
         } else {
             chat?.let { AppContainer.chatRepository.selectChat(it) }
         }
