@@ -1,0 +1,56 @@
+from types import SimpleNamespace as NS
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, Mock
+from steering import install
+
+
+class Steering(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.session = NS(_active_turn_id='turn', request_steer=Mock(return_value=True))
+        self.turn = NS(agent=NS(_codex_session=self.session))
+        self.original = AsyncMock(return_value=(False, None))
+        self.runner = NS(_busy_skill_turn=self.original,
+                         _effective_busy_input_mode=lambda source: 'steer',
+                         _peek_session_state=lambda key: NS(turn=self.turn),
+                         _prepare_busy_steer_text=AsyncMock(return_value='Thursday'),
+                         _steer_text_with_origin=lambda text, event: text,
+                         _fold_into_running_turn=Mock())
+        install(self.runner)
+        self.event = NS(message_type=NS(value='text'), internal=False, get_command=lambda: None, media_urls=[])
+        self.source = NS(platform=NS(value='dots'))
+
+    async def send(self):
+        return await self.runner._busy_skill_turn(self.event, self.source, 'key')
+
+    async def test_text(self):
+        self.assertEqual(await self.send(), (True, None))
+        self.session.request_steer.assert_called_once_with('Thursday')
+        self.runner._fold_into_running_turn.assert_called_once()
+
+    async def test_voice(self):
+        self.event.message_type.value = 'voice'
+        self.assertEqual(await self.send(), (True, None))
+        self.runner._prepare_busy_steer_text.assert_awaited_once()
+
+    async def test_rejection_is_handled_once(self):
+        self.session.request_steer.return_value = False
+        handled, warning = await self.send()
+        self.assertTrue(handled and warning)
+        self.session.request_steer.assert_called_once()
+        self.original.assert_not_awaited()
+
+    async def test_no_active_turn(self):
+        self.runner._peek_session_state = lambda key: None
+        handled, warning = await self.send()
+        self.assertTrue(handled and warning)
+        self.original.assert_not_awaited()
+
+    async def test_stop_preserved(self):
+        self.event.get_command = lambda: 'stop'
+        self.assertEqual(await self.send(), (False, None))
+        self.original.assert_awaited_once()
+
+    async def test_other_platform(self):
+        self.source.platform.value = 'other'
+        self.assertEqual(await self.send(), (False, None))
+        self.original.assert_awaited_once()

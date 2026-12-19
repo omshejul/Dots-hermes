@@ -691,6 +691,10 @@ class DotsAdapter(BasePlatformAdapter):
         self._loop = asyncio.get_running_loop()
         self._mark_connected()
         self._wire_plugin_handlers(None)
+        if self._agent_name == "Menaka":
+            from gateway.run import _gateway_runner_ref
+            from .steering import install
+            install(_gateway_runner_ref())
         _set_live_adapter(self)
         self._usage_task = asyncio.create_task(self._usage_loop())
         logger.info("[%s] Listening on %s:%d%s as agent %r (%s, push %s)", self.name, self._host, self._port, WS_PATH,
