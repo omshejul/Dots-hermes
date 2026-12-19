@@ -167,7 +167,7 @@ fun HermesApp(
                     otherUnread = unread.filterKeys { it != activeChat }.values.sum(),
                     onOpenAgents = if (!demo && agentList.size > 1) ({ agentMenuOpen = true }) else null,
                     otherAgentsUnread = otherAgentsUnread,
-                    heroDots = if ((connection as? ConnectionState.Connected)?.demo == true) emptyList() else heroDots(appearance, dots),
+                    heroDots = emptyList(),
                     activeChat = activeChat,
                     onSwitchDot = viewModel::selectChat,
                     onTakeover = {
@@ -250,7 +250,7 @@ fun HermesApp(
                         main = appearance, dots = dots, activeChat = activeChat, creating = creatingDot,
                         preview = editPreview.takeIf { creatingDot || look.subDot != null },
                         activities = chatActivity, unread = unread,
-                        showSubDots = (connection as? ConnectionState.Connected)?.demo != true,
+                        showSubDots = false,
                         onSelect = { chat ->
                             creatingDot = false
                             editPreview = null
@@ -295,19 +295,6 @@ fun HermesApp(
                         onDisconnect = {
                             agentSheetOpen = false
                             viewModel.disconnect()
-                        },
-                        onAddAgent = {
-                            agentSheetOpen = false
-                            viewModel.addAgent()
-                        },
-                        multipleAgents = !demo && agentList.size > 1,
-                        onConnectBrowser = {
-                            agentSheetOpen = false
-                            openWebPair()
-                        },
-                        onBrowserSessions = {
-                            agentSheetOpen = false
-                            webSessionsOpen = true
                         },
                     )
                 }

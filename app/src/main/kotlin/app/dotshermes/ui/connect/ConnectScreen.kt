@@ -132,8 +132,10 @@ fun ConnectScreen(
             Spacer(Modifier.height(36.dp))
 
             GroupedCard(color = Ink.Grouped) {
-                FieldRow(stringResource(R.string.connect_gateway), url, { url = it }, enabled = !connecting, keyboardType = KeyboardType.Uri, placeholder = stringResource(R.string.connect_gateway_hint))
-                Hairline()
+                if (initialUrl.isBlank()) {
+                    FieldRow(stringResource(R.string.connect_gateway), url, { url = it }, enabled = !connecting, keyboardType = KeyboardType.Uri, placeholder = stringResource(R.string.connect_gateway_hint))
+                    Hairline()
+                }
                 FieldRow(stringResource(R.string.connect_token), token, { token = it }, enabled = !connecting, secret = true, placeholder = stringResource(R.string.connect_token_hint))
             }
             Text(
@@ -172,11 +174,7 @@ fun ConnectScreen(
                 enabled = !connecting && url.isNotBlank() && token.isNotBlank(),
                 height = 54.dp,
             )
-            when {
-                adding -> TextLink(stringResource(R.string.agents_add_cancel), enabled = true, onClick = onCancelAdd)
-                // La démo, pour découvrir l'app avant d'avoir un agent ; plus proposée ensuite.
-                otherAgents.isEmpty() -> TextLink(stringResource(R.string.connect_demo), enabled = !connecting) { onConnect(GatewayConfig.DEMO_URL, "") }
-            }
+            if (adding) TextLink(stringResource(R.string.agents_add_cancel), enabled = !connecting, onClick = onCancelAdd)
             if (!adding && otherAgents.isNotEmpty()) {
                 // L'agent affiché ne répond pas : les autres restent joignables.
                 Text(

@@ -76,7 +76,7 @@ fun AgentSettings(
     onUpdateRow: () -> Unit,
     onDisconnect: () -> Unit,
     /** Appairer un autre agent Hermes (un autre profil, un autre gateway). */
-    onAddAgent: () -> Unit = {},
+    onAddAgent: (() -> Unit)? = null,
     /** Plusieurs agents : « Se déconnecter » devient « Retirer cet agent » (les autres restent). */
     multipleAgents: Boolean = false,
     /** App web : scanner le QR code d'un navigateur, et la liste des navigateurs appairés (null : section masquée). */
@@ -104,7 +104,7 @@ fun AgentSettings(
                 InfoRow(stringResource(R.string.settings_encryption), if (connected?.demo == false) "TLS · Let's Encrypt" else "—")
                 Hairline()
                 InfoRow(stringResource(R.string.settings_source), stringResource(if (connected?.demo == false) R.string.settings_source_gateway else R.string.settings_source_demo))
-                if (connected?.demo == false) {
+                if (connected?.demo == false && onAddAgent != null) {
                     Hairline()
                     Text(
                         stringResource(R.string.agents_add_row),

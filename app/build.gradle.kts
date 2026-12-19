@@ -21,7 +21,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "app.dotshermes"
+        applicationId = "com.omshejul.dots"
         minSdk = 26
         targetSdk = 36
         // La CI fournit un numéro croissant et un nom de version suffixé par le numéro de build.

@@ -5,7 +5,7 @@
     <color name="ic_launcher_background">#FFFFEDE0</color>
 
     <!-- Profil de l'agent -->
-    <string name="profile_tagline_gateway">Personal agent · Hermes gateway</string>
+    <string name="profile_tagline_gateway">Your personal assistant</string>
     <string name="profile_tagline_demo">Personal agent · remote server</string>
 
     <!-- Connexion au gateway -->
@@ -121,14 +121,14 @@
     <string name="latency_ms">%1$d ms</string>
 
     <!-- Écran de connexion -->
-    <string name="connect_tagline">Your agent, one message away.\nConnect its gateway to get started.</string>
+    <string name="connect_tagline">A little space for your day. 🌷</string>
     <string name="connect_gateway">Gateway</string>
     <string name="connect_gateway_hint">wss://your-server/dots/ws</string>
-    <string name="connect_token">Token</string>
-    <string name="connect_token_hint">Server DOTS_TOKEN</string>
-    <string name="connect_token_help">The token is in ~/.hermes/.env on the server (DOTS_TOKEN). It is only stored on this phone.</string>
+    <string name="connect_token">Pairing key</string>
+    <string name="connect_token_hint">Paste your key</string>
+    <string name="connect_token_help">You only need this key once to connect your phone.</string>
     <string name="connect_connecting">Connecting…</string>
-    <string name="connect_button">Connect</string>
+    <string name="connect_button">Start chatting</string>
     <string name="connect_demo">Try demo mode</string>
 
     <!-- Conversation -->

@@ -1,4 +1,4 @@
-# Construit l'APK et publie une release GitHub à chaque push sur main (ou à la demande).
+# Construit l'APK et publie une release GitHub à la demande.
 #
 # Secrets facultatifs (Settings → Secrets and variables → Actions) :
 #   GOOGLE_SERVICES_JSON     contenu de app/google-services.json, encodé en base64 → active le push
@@ -10,14 +10,6 @@
 name: Android release
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - "design/**"
-      - "assets/**"
-      - "server/**"
   workflow_dispatch:
 
 permissions:

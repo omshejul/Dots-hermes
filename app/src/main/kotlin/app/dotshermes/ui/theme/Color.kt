@@ -25,7 +25,7 @@ data class DotPalette(
 
 object DotPalettes {
     val Tangerine = DotPalette("tangerine", R.string.color_tangerine, Color(0xFFFF8A3D), Color(0xFFE5611C), Color(0xFFFFEDE0), Color.White)
-    val Bubblegum = DotPalette("bubblegum", R.string.color_bubblegum, Color(0xFFFF5FA2), Color(0xFFDD3A80), Color(0xFFFFE6F0), Color.White)
+    val Bubblegum = DotPalette("bubblegum", R.string.color_bubblegum, Color(0xFFC42B70), Color(0xFFA61E5C), Color(0xFFFFE6F0), Color.White)
     val Sky = DotPalette("sky", R.string.color_sky, Color(0xFF2F8CFF), Color(0xFF1764D6), Color(0xFFE3EEFF), Color.White)
     val Lime = DotPalette("lime", R.string.color_lime, Color(0xFF9AD83A), Color(0xFF6AAE18), Color(0xFFEFF8DE), Color(0xFF1F3300))
     val Sun = DotPalette("sun", R.string.color_sun, Color(0xFFFFC531), Color(0xFFE29E00), Color(0xFFFFF5D9), Color(0xFF3B2800))

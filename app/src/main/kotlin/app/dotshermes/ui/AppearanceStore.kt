@@ -14,9 +14,9 @@ import kotlinx.coroutines.flow.update
 /** Personnalisation du dot : nom affiché, couleur, accessoire. */
 data class DotAppearance(
     val name: String = DEFAULT_AGENT_NAME,
-    val palette: DotPalette = DotPalettes.Tangerine,
-    val accessory: DotAccessory = DotAccessory.WingedCap,
-    val species: DotSpecies = DotSpecies.Galet,
+    val palette: DotPalette = DotPalettes.Bubblegum,
+    val accessory: DotAccessory = DotAccessory.None,
+    val species: DotSpecies = DotSpecies.Nuage,
     val theme: ThemeMode = ThemeMode.System,
 )
 
@@ -33,9 +33,9 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
     private val _state = MutableStateFlow(
         DotAppearance(
             name = prefs.getString(KEY_NAME, null) ?: DEFAULT_AGENT_NAME,
-            palette = DotPalettes.all.firstOrNull { it.id == prefs.getString(KEY_PALETTE, null) } ?: DotPalettes.Tangerine,
-            accessory = DotAccessory.entries.firstOrNull { it.name == prefs.getString(KEY_ACCESSORY, null) } ?: DotAccessory.WingedCap,
-            species = DotSpecies.entries.firstOrNull { it.name == prefs.getString(KEY_SPECIES, null) } ?: DotSpecies.Galet,
+            palette = DotPalettes.all.firstOrNull { it.id == prefs.getString(KEY_PALETTE, null) } ?: DotPalettes.Bubblegum,
+            accessory = DotAccessory.entries.firstOrNull { it.name == prefs.getString(KEY_ACCESSORY, null) } ?: DotAccessory.None,
+            species = DotSpecies.entries.firstOrNull { it.name == prefs.getString(KEY_SPECIES, null) } ?: DotSpecies.Nuage,
             theme = ThemeMode.entries.firstOrNull { it.name == prefs.getString(KEY_THEME, null) } ?: ThemeMode.System,
         ),
     )
