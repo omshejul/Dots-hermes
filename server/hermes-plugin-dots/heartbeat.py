@@ -52,8 +52,32 @@ def google(home, *args):
     return read("gog", "--account", account, "--json", "--no-input", "--readonly", *args)
 
 
+@lru_cache(maxsize=1)
+def outlook(home, today):
+    """Read the longer horizon once per IST day. Keep only the next instance per series."""
+    start = datetime.combine(today, datetime.min.time(), tzinfo=IST)
+    rows = google(home, "calendar", "events", "primary", "--from=" + start.isoformat(),
+                  "--to=" + (start + timedelta(days=91)).isoformat(), "--all-pages")["events"] or []
+    upcoming = {}
+    for row in rows:
+        if row.get("status") != "confirmed" or any(
+            a.get("self") and a.get("responseStatus") == "declined" for a in row.get("attendees", [])
+        ):
+            continue
+        when = row.get("start", {})
+        date = when.get("date")
+        if when.get("dateTime"):
+            date = datetime.fromisoformat(when["dateTime"]).astimezone(IST).date().isoformat()
+        if not date or date <= today.isoformat():
+            continue
+        ident = row.get("recurringEventId") or row["id"]
+        if ident not in upcoming or date < upcoming[ident][0]:
+            upcoming[ident] = (date, label(row.get("summary") or "") or "Event")
+    return sorted((date, title, key(ident,date)) for ident,(date,title) in upcoming.items())
+
+
 def calendar(home, now):
-    end = now + timedelta(minutes=45)
+    end = now + timedelta(hours=5)
     rows = google(home, "calendar", "events", "primary", "--from=" + now.isoformat(),
                   "--to=" + end.isoformat(), "--all-pages")["events"] or []
     items = []
@@ -103,31 +127,43 @@ async def plan(r, results, recent, now):
             candidates["chat:"+key(m.get("id"))] = m["text"][:500]
     known = dict(db.execute("SELECT source,task FROM planned"))
     remaining = 3 - db.execute("SELECT count(*) FROM planned WHERE sent>=?", (int(midnight(now).timestamp()),)).fetchone()[0]
-    if remaining <= 0:
-        return
     candidates = dict(list((k,v) for k,v in candidates.items() if k not in known)[:60])
-    if not candidates:
-        return
+    # Reserve space across the horizon so a busy week cannot crowd out later months.
+    today = datetime.fromtimestamp(now, IST).date()
+    future = results.get("outlook", [])
+    for low, high in ((1,7),(8,30),(31,90)):
+        window = [(date,title,ident) for date,title,ident in future
+                  if low <= (datetime.fromisoformat(date).date()-today).days <= high]
+        for date,title,ident in window[:24]:
+            if "event:"+ident not in known:
+                candidates["event:"+ident] = [title,date]
     existing = list(db.execute("SELECT title,due FROM tasks ORDER BY due"))
-    signature = key(candidates, existing, now//21600)
-    if getattr(r, "last_plan", None) == signature:
-        return
+    schedule = getattr(r.a, "heartbeat_schedule", None)
+    remaining = max(0, min(remaining, 2))
     prompt = Path(__file__).with_name("ROUTINES.md").read_text().split("## Heartbeat planner")[-1]
     payload = json.dumps(dict(now=datetime.fromtimestamp(now, IST).isoformat(), sources=candidates,
-                              existing=existing[:80], calendar=results.get("calendar", [])), ensure_ascii=False)
+                              existing=existing[:80], reminder_limit=remaining,
+                              recent_chat=[m.get("text","")[:240] for m in recent if m.get("role")=="user"
+                                           and now-7200 < m.get("ts",0)/1000],
+                              calendar=results.get("calendar", [])), ensure_ascii=False)
     seq = r.hist.seq
     model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
-    raw = await asyncio.to_thread(isolated_reply, prompt, payload, model, r.home / "codex/auth.json")
+    raw = await asyncio.to_thread(isolated_reply, prompt, payload, model, r.home / "codex/auth.json", max_chars=1024)
     items = json.loads(raw)
-    if not isinstance(items, list) or r.busy() or r.hist.seq != seq:
+    if r.busy() or r.hist.seq != seq:
         return
-    r.last_plan = signature
-    for item in items[:min(remaining, 2)]:
+    if isinstance(items, dict):
+        if schedule:
+            schedule.decide(items.get("next_minutes"))
+        items = items.get("reminders")
+    if not isinstance(items, list):
+        return
+    for item in items[:remaining]:
         try:
             source, title, due = item["source"], item["title"].strip(), stamp(item["at"])
             if source not in candidates or not 0 < len(title) <= 120 or not now+120 <= due <= now+604800:
                 continue
-            if source.startswith("task:") and candidates[source][1] and datetime.fromtimestamp(due, IST).date().isoformat() > candidates[source][1]:
+            if source.startswith(("task:", "event:")) and candidates[source][1] and datetime.fromtimestamp(due, IST).date().isoformat() > candidates[source][1]:
                 continue
         except (TypeError, KeyError, ValueError, AttributeError):
             continue
@@ -156,11 +192,17 @@ def tasks(home, now):
 def delegated(home, now):
     items = []
     for file in sorted((home / "heartbeat-threads").glob("*"), key=lambda f: -f.stat().st_mtime):
+        if not file.is_file() or not re.fullmatch(r"[0-9a-fA-F-]{36}", file.name):
+            continue
+        try:
+            thread_id = str(uuid.UUID(file.name))
+        except ValueError:
+            continue
         sent = file.stat().st_mtime
         if now.timestamp() - sent > 7 * 86400:
             file.unlink(missing_ok=True)
             continue
-        thread = read("t3", "thread", "show", str(uuid.UUID(file.name)), "--messages", "1", "--json")["thread"]
+        thread = read("t3", "thread", "show", thread_id, "--messages", "1", "--json")["thread"]
         updated = thread.get("updatedAt")
         if isinstance(updated, str) and datetime.fromisoformat(updated).timestamp() < sent - 5:
             continue
@@ -281,6 +323,7 @@ def prepare(home, db, now):
 
 
 def publish(db, token, answer, stamp):
+    urgent_added = False
     with db:
         row = db.execute("SELECT created,sources,metadata FROM batch WHERE token=?", (token,)).fetchone()
         if not row or stamp - row[0] > 1800:
@@ -288,11 +331,13 @@ def publish(db, token, answer, stamp):
         alerts = review(json.loads(row[2]), answer)
         db.execute("DELETE FROM alerts WHERE created < ?", (stamp - 86400,))
         for source, urgent, ident, body in alerts:
-            db.execute("INSERT OR IGNORE INTO alerts VALUES (?,?,?,?,?)",
+            inserted = db.execute("INSERT OR IGNORE INTO alerts VALUES (?,?,?,?,?)",
                        ("gmail" if source == "email" else source, urgent, ident, body, stamp))
+            urgent_added |= bool(urgent and inserted.rowcount)
         for source in json.loads(row[1]):
             db.execute("INSERT OR REPLACE INTO checks VALUES (?,?)", (source, row[0]))
         db.execute("DELETE FROM batch WHERE token=?", (token,))
+    return urgent_added
 
 
 INBOX_THREAD = "thread:project:mcp%3A3e51e4ab-8f8c-436a-b319-323e0908dadb:e3505780-6a6c-4085-88e5-223b79c0b476"
@@ -331,6 +376,11 @@ def collect(home, now):
         results.update(check_inbox_thread(home, now))
     except Exception as exc:
         log.warning("Inbox thread unavailable (%s)", type(exc).__name__)
+    if "calendar" in results:
+        try:
+            results["outlook"] = outlook(home, now.date())
+        except Exception as exc:
+            log.warning("Calendar outlook unavailable (%s)", type(exc).__name__)
     return results
 
 
@@ -342,7 +392,7 @@ def choose(results, now, seen, casual):
                 continue
             urgent = ((source == "calendar" and 0 < flag - now.timestamp() <= 1800)
                       or (source in ("whatsapp", "gmail") and flag))
-            if source == "calendar" and flag <= now.timestamp():
+            if source == "calendar" and not urgent:
                 continue
             if urgent:
                 return ident, body, True
@@ -355,6 +405,7 @@ async def tick(r):
     if not await asyncio.to_thread(allowed):
         return
     if r.busy():
+        r.a.heartbeat_schedule.decide(10)
         return
     seq = r.hist.seq
     now = int(time.time())
@@ -365,6 +416,8 @@ async def tick(r):
     results = await asyncio.to_thread(collect, r.home, datetime.fromtimestamp(now, IST))
     log.info("Menaka heartbeat checked %s", ",".join(results))
     if r.busy() or seq != r.hist.seq:
+        if hasattr(r.a, "heartbeat_schedule"):
+            r.a.heartbeat_schedule.decide(10)
         return
     now = int(time.time())
     if hasattr(r.a, "heartbeat_schedule"):
@@ -377,6 +430,8 @@ async def tick(r):
         except Exception as exc:
             log.warning("Reminder planning unavailable (%s)", type(exc).__name__)
         if r.busy() or seq != r.hist.seq:
+            if hasattr(r.a, "heartbeat_schedule"):
+                r.a.heartbeat_schedule.decide(10)
             return
     if any(now - m.get("ts", 0)/1000 < 180 for m in recent if m.get("type") == "message"):
         return
@@ -404,22 +459,28 @@ async def tick(r):
 
 
 class HeartbeatSchedule:
-    """Only the scheduler chooses intervals. Store opaque identifiers, never message text."""
+    """One model decision per check. Time-sensitive signals may shorten it."""
     def __init__(self, db):
         self.db = db
         self.changed = asyncio.Event()
+        self.minutes = None
+        self.last = 0
+        db.execute("CREATE TABLE IF NOT EXISTS heartbeat_clock (id INTEGER PRIMARY KEY, checked INTEGER, minutes INTEGER)")
+        row = db.execute("SELECT checked,minutes FROM heartbeat_clock WHERE id=1").fetchone()
+        if row:
+            self.last, self.minutes = row
         db.execute("CREATE TABLE IF NOT EXISTS heartbeat_signals (source TEXT, ident TEXT, expires INTEGER, PRIMARY KEY(source,ident))")
 
     def observe(self, results, now):
         self.db.execute("DELETE FROM heartbeat_signals WHERE expires < ?", (now - 86400,))
-        for source in ("calendar", "whatsapp", "delegated"):
+        for source in ("calendar", "whatsapp", "gmail", "delegated"):
             if source not in results:  # A failed read should not clear a valid signal.
                 continue
             live = set()
             for flag, ident, _ in results[source]:
-                if source == "calendar" and 0 < flag - now <= 2700:
+                if source == "calendar" and 0 < flag - now <= 18000:
                     end = int(flag)
-                elif source == "whatsapp" and flag:
+                elif source in ("whatsapp","gmail") and flag:
                     end = now + 1200
                 elif source == "delegated" and flag == "needs your input":
                     end = now + 1800
@@ -433,7 +494,9 @@ class HeartbeatSchedule:
 
     def context(self, situation):
         now = int(time.time())
-        if situation == "resolved":
+        if situation == "urgent_inbox":
+            self.db.execute("INSERT OR REPLACE INTO heartbeat_signals VALUES ('inbox','review',?)", (now+1200,))
+        elif situation == "resolved":
             self.db.execute("DELETE FROM heartbeat_signals WHERE source='chat'")
         elif situation in ("imminent_deadline", "awaiting_reply"):
             end = now + (1200 if situation == "imminent_deadline" else 1800)
@@ -444,33 +507,60 @@ class HeartbeatSchedule:
         self.changed.set()
         return {"status": "assessed", "interval_minutes": self.interval(now)}
 
+    def decide(self, minutes):
+        if type(minutes) is int and minutes in (5, 10, 30, 60, 120, 240):
+            self.minutes = minutes
+
     def interval(self, now):
-        cadence = 30
+        hour = datetime.fromtimestamp(now, IST).hour
+        night = hour >= 23 or hour < 7
+        cadence = self.minutes or (240 if night else 60)
+        if not night:
+            cadence = min(cadence, 120)
         for source, ident, end in self.db.execute("SELECT source,ident,expires FROM heartbeat_signals WHERE expires>?", (now,)):
-            urgent = (source == "whatsapp" or (source == "chat" and ident == "imminent_deadline")
+            if source == "calendar" and end - now > 2700:
+                continue
+            urgent = (source in ("whatsapp", "gmail", "inbox") or (source == "chat" and ident == "imminent_deadline")
                       or (source == "calendar" and end - now <= 900))
             cadence = min(cadence, 5 if urgent else 10)
         return cadence
 
+    def due(self, now):
+        local = datetime.fromtimestamp(now, IST)
+        morning = local.replace(hour=7, minute=0, second=0, microsecond=0)
+        if local >= morning:
+            morning += timedelta(days=1)
+        due = min(self.last + self.interval(now)*60, morning.timestamp())
+        for (start,) in self.db.execute("SELECT expires FROM heartbeat_signals WHERE source='calendar' AND expires>?", (now,)):
+            if start - now > 2700:
+                due = min(due, start - 2700)
+            elif start - now > 1800:
+                due = min(due, start - 1800)
+        return due
+
+    def record(self, now):
+        self.last = now
+        self.db.execute("INSERT OR REPLACE INTO heartbeat_clock VALUES (1,?,?)", (now, self.minutes))
+        log.info("Next Menaka check by %s IST", datetime.fromtimestamp(self.due(now), IST).strftime("%H:%M"))
+
 
 async def heartbeat(reminders):
     schedule = reminders.a.heartbeat_schedule
-    log.info("Menaka heartbeat active, every %d minutes", schedule.interval(time.time()))
     while True:
         schedule.changed.clear()
-        now = time.time()
-        seconds = schedule.interval(now) * 60
-        due = now + seconds - now % seconds
-        try:
-            await asyncio.wait_for(schedule.changed.wait(), due - now)
-            continue
-        except asyncio.TimeoutError:
-            if schedule.changed.is_set():
+        delay = schedule.due(time.time()) - time.time()
+        if delay > 0:
+            try:
+                await asyncio.wait_for(schedule.changed.wait(), delay)
                 continue
+            except asyncio.TimeoutError:
+                pass
+        schedule.minutes = None
         try:
             await tick(reminders)
         except Exception as exc:
             log.warning("Heartbeat paused until next tick (%s)", type(exc).__name__)
+        schedule.record(int(time.time()))
 
 
 if __name__ == "__main__":
@@ -484,7 +574,17 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["prepare"]:
         print(json.dumps(prepare(home, db, datetime.now(IST)), ensure_ascii=False))
     elif len(sys.argv) == 4 and sys.argv[1] == "publish":
-        publish(db, sys.argv[2], sys.argv[3], int(time.time()))
+        if publish(db, sys.argv[2], sys.argv[3], int(time.time())):
+            # Reuse the private gateway socket. Allow the T3 reviewer time to finish.
+            import socket
+            try:
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(3)
+                    client.connect(str(home / "menaka-places.sock"))
+                    client.sendall(b'{"tool":"heartbeat","situation":"urgent_inbox"}\n')
+                    client.recv(1024)
+            except OSError:
+                log.warning("Gateway unavailable for early inbox check")
         print("Published")
     else:
         sys.exit("Expected prepare or publish TOKEN SELECTION")

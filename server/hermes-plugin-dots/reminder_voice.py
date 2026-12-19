@@ -15,7 +15,7 @@ Mention all listed tasks clearly. Don't disclose unrelated conversation, links o
 If a casual nudge would be redundant, intrusive or already resolved, return exactly SKIP. Always deliver explicit alarms.""", payload, model, auth)
 
 
-def isolated_reply(instructions, payload, model, auth):
+def isolated_reply(instructions, payload, model, auth, max_chars=360):
     from agent.transports.codex_app_server import CodexAppServerClient
 
     with tempfile.TemporaryDirectory(prefix="menaka-voice-") as root:
@@ -60,7 +60,7 @@ def isolated_reply(instructions, payload, model, auth):
                 if note.get("method") == "turn/completed":
                     if (
                         data["turn"]["status"] == "completed"
-                        and 0 < len(reply) <= 360
+                        and 0 < len(reply) <= max_chars
                         and "://" not in reply
                     ):
                         return reply

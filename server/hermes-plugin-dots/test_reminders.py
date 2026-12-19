@@ -226,3 +226,12 @@ class Tests(IsolatedAsyncioTestCase):
             rows.rows[0]["status"]="completed"
             await h.plan(self.s, {"tasks": rows}, [], self.now)
             self.assertFalse(self.s.profile()["items"])
+
+    async def test_schedule_without_reminders(self):
+        from . import heartbeat as h
+        self.s.a.heartbeat_schedule = h.HeartbeatSchedule(self.db)
+        with patch.object(reminder_voice, "isolated_reply", return_value='{"next_minutes":120,"reminders":[]}') as reply:
+            await h.plan(self.s, {"outlook":[("2030-04-01","Trip","abc")]}, [], self.now)
+            self.assertIn("event:abc",reply.call_args.args[1])
+            self.assertEqual(self.s.a.heartbeat_schedule.interval(self.now),120)
+            self.assertFalse(self.s.profile()["items"])
