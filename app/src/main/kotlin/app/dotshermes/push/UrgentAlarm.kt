@@ -19,13 +19,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 
 internal data class Ring(val id: String, val agent: String, val title: String, val description: String, val at: Long,
-                         val local: Boolean = false, val snoozed: Boolean = false) {
+                         val local: Boolean = false, val snoozed: Boolean = false, val checkin: String = "") {
     fun encode() = JSONObject().put("id",id).put("agent",agent).put("title",title).put("description",description)
-        .put("at",at).put("local",local).put("snoozed",snoozed).toString()
+        .put("at",at).put("local",local).put("snoozed",snoozed).put("checkin",checkin).toString()
     companion object {
         fun decode(raw: String) = JSONObject(raw).run {
             Ring(getString("id"), getString("agent"), getString("title"), optString("description"), getLong("at"),
-                optBoolean("local"), optBoolean("snoozed"))
+                optBoolean("local"), optBoolean("snoozed"),optString("checkin"))
         }
     }
 }
@@ -34,6 +34,7 @@ internal object Alarms {
     const val SNOOZE = 540000L
     const val CHANNEL = "menaka_alarm"
     const val ID = 6236
+    val stopped = MutableStateFlow<List<Ring>>(emptyList())
     val current = MutableStateFlow<Ring?>(null)
     val audio = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
@@ -90,6 +91,7 @@ internal object Alarms {
         val r = all(c).find { it.id == id && it.at == at } ?: return
         when (action) {
             "stop" -> {
+                stopped.value += r
                 if (!r.local) ReminderWorker.enqueue(c,r.agent,r.id,"done")
                 remove(c,r)
             }
@@ -128,12 +130,15 @@ internal object Alarms {
             setShowBadge(false)
         })
         val open = PendingIntent.getActivity(c, ID, screen(c), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val stop = PendingIntent.getActivity(c, ID, screen(c).setAction("stop")
+            .setData(Uri.parse("menaka://stop/${Uri.encode(r.id)}/${r.at}"))
+            .putExtra("id",r.id).putExtra("at",r.at), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(c,channel).setSmallIcon(R.drawable.ic_stat_hermes)
             .setContentTitle(r.title).setContentText(r.description.ifBlank { "Menaka alarm" })
             .setCategory(NotificationCompat.CATEGORY_ALARM).setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setContentIntent(open).setFullScreenIntent(open,true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE).setOngoing(true)
-            .addAction(0,"Snooze 9 min",intent(c,r,"snooze")).addAction(0,"Stop",intent(c,r,"stop")).build()
+            .addAction(0,"Snooze 9 min",intent(c,r,"snooze")).addAction(0,"Stop",stop).build()
     }
 }
 
@@ -176,18 +181,32 @@ class AlarmPlayer : Service() {
 }
 
 class AlarmActivity : ComponentActivity() {
+    private fun handle(i: Intent) {
+        if (i.action == "stop") Alarms.action(this,i.getStringExtra("id").orEmpty(),i.getLongExtra("at",0),"stop")
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handle(intent)
+    }
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
         else window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
         enableEdgeToEdge()
+        handle(intent)
         if (!AlarmPlayer.running) Alarms.refresh(this)
         setContent {
             val r = Alarms.current.collectAsStateWithLifecycle().value
-            if (r == null) androidx.compose.runtime.LaunchedEffect(Unit) { finish() }
-            else androidx.compose.runtime.key(r.id,r.at) {
-                AlarmFace(r) { Alarms.action(this,r.id,r.at,it) }
+            val pending = Alarms.stopped.collectAsStateWithLifecycle().value.firstOrNull()
+            when {
+                r != null -> androidx.compose.runtime.key(r.id,r.at) {
+                    AlarmFace(r) { Alarms.action(this,r.id,r.at,it) }
+                }
+                pending != null -> androidx.compose.runtime.key(pending.id,pending.at) {
+                    AlarmReply(pending) { Alarms.stopped.value -= pending }
+                }
+                else -> androidx.compose.runtime.LaunchedEffect(Unit) { finish() }
             }
         }
     }

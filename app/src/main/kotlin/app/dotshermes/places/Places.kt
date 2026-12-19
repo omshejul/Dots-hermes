@@ -31,10 +31,10 @@ internal fun Context.backgroundLocation() = Build.VERSION.SDK_INT < 29 ||
 internal data class Point(val lat: Double, val lng: Double)
 internal data class Rule(val id: String, val command: PlaceCommand, val point: Point, val radius: Float = RADIUS) {
     fun encode() = JSONObject().put("radius", radius.toDouble()).put("place", command.place).put("leave", command.leave)
-        .put("urgent",command.urgent).put("description",command.description).put("after", command.after).put("task", command.task).put("repeat", command.repeat).put("lat", point.lat).put("lng", point.lng).toString()
+        .put("urgent",command.urgent).put("description",command.description).put("checkin",command.checkin).put("after", command.after).put("task", command.task).put("repeat", command.repeat).put("lat", point.lat).put("lng", point.lng).toString()
     companion object {
         fun decode(id: String, data: String) = JSONObject(data).run {
-            Rule(id, PlaceCommand(getString("place"), getBoolean("leave"), getString("task"), getBoolean("repeat"), optString("after"),optBoolean("urgent"),optString("description")),
+            Rule(id, PlaceCommand(getString("place"), getBoolean("leave"), getString("task"), getBoolean("repeat"), optString("after"),optBoolean("urgent"),optString("description"),optString("checkin")),
                 Point(getDouble("lat"), getDouble("lng")), optDouble("radius", 150.0).toFloat())
         }
     }
@@ -113,7 +113,7 @@ internal class Places(private val context: Context) {
         val due = DueReminder("$id-$now", c.task.orEmpty(), agent, place = c.label(), at = now)
         if (c.urgent) {
             app.dotshermes.push.Alarms.deliver(context,app.dotshermes.push.Ring(due.id,agent,due.body,
-                c.description.ifBlank { c.label() },now,local=true))
+                c.description.ifBlank { c.label() },now,local=true,checkin=c.checkin))
         } else {
         val open = due.open(context)
         val notification = NotificationCompat.Builder(context, ChatSound.channel(context))

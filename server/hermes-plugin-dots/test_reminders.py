@@ -194,7 +194,7 @@ class Tests(IsolatedAsyncioTestCase):
     async def test_urgent_is_single_and_independent_of_busy_chat(self):
         self.add(explicit=True)
         r.manage(self.db, dict(action="add", title="Call Mum now", at="2030-02-01T09:01",
-                               urgent=True, description="Bring keys"))
+                               urgent=True, description="Bring keys", question="Called Mum?", options=["Yep", "Not yet"]))
         self.now += 61
         alarm = next(t for t in self.s.profile()["items"] if t.get("urgent"))
         self.a._activity_of.return_value = "typing"
@@ -204,6 +204,9 @@ class Tests(IsolatedAsyncioTestCase):
         batch = self.a._notify.call_args.args[1]
         self.assertEqual(batch, f"alarm-{alarm['id']}-{alarm['next_ms']//1000}")
         self.assertEqual(self.a._push.call_args.args[0]["description"], "Bring keys")
+        self.assertEqual(alarm["checkin"], r.checkin("Called Mum?", ["Yep", "Not yet"]))
+        self.assertTrue(alarm["checkin"])
+        self.assertEqual(self.a._push.call_args.args[0]["checkin"], alarm["checkin"])
         self.assertTrue(r.respond(self.db,batch,"done",self.now))
         self.assertEqual(len(self.s.profile()["items"]),1)
 

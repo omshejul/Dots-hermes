@@ -35,7 +35,7 @@ internal fun alarmChoice(progress: Float) = when {
     else -> null
 }
 
-@Composable private fun Horizon(day: Boolean, phase: State<Float>) {
+@Composable internal fun Horizon(day: Boolean, phase: State<Float>) {
     val grain = remember {
         val rng = Random(123)
         val pixels = IntArray(384*768) {

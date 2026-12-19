@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
-from reminders import command
+from reminders import command, checkin
 
 app = FastMCP("menaka_personal")
 HOME = Path.home()
@@ -12,19 +12,21 @@ HOME = Path.home()
 
 @app.tool()
 def phone_reminder(action: Literal["list", "add", "later", "done", "cancel"],
-                   title: str = "", at: str = "", id: str = "", urgent: bool = False, description: str = "") -> dict:
-    """Set useful phone reminders proactively. Use urgent=true only for explicitly urgent or ringing alarms. Keep title short and description optional. For add/later use an ISO datetime in IST. Use returned id for changes."""
+                   title: str = "", at: str = "", id: str = "", urgent: bool = False, description: str = "",
+                   question: str = "", options: list[str] | None = None) -> dict:
+    """When setting a ringing alarm, supply a task-specific question for after Stop and 2-4 short reply options. Set useful phone reminders proactively. Use urgent=true only for explicitly urgent or ringing alarms. Keep title short and description optional. For add/later use an ISO datetime in IST. Use returned id for changes."""
     if action in ("add", "later") and len(at) <= 10:
         raise ValueError("A reminder needs a time")
-    args = dict(action=action, title=title, at=at, id=id, explicit=True, urgent=urgent, description=description)
+    args = dict(action=action, title=title, at=at, id=id, explicit=True, urgent=urgent, description=description, question=question, options=options)
     return json.loads(command(args, HOME / ".hermes"))
 
 
 @app.tool()
 def location_reminder(action: Literal["list", "save", "add", "edit", "cancel"],
                       place: str = "", task: str = "", transition: Literal["arrive", "leave"] = "arrive",
-                      repeat: bool = False, after: str = "", id: str = "", urgent: bool = False, description: str = "") -> dict:
-    """Use urgent=true only for requested ringing alarms, with task as title and description as detail. For location requests in any language including Hinglish. List saved names and location reminders.
+                      repeat: bool = False, after: str = "", id: str = "", urgent: bool = False, description: str = "",
+                   question: str = "", options: list[str] | None = None) -> dict:
+    """When setting a ringing alarm, supply a task-specific question for after Stop and 2-4 short reply options. Use urgent=true only for requested ringing alarms, with task as title and description as detail. For location requests in any language including Hinglish. List saved names and location reminders.
     Save opens phone setup for a named place. Add uses a saved name or 'here' for a temporary point.
     For "text me when I leave work" use add, place work, leave, task "You’ve left work." No need to ask what to say.
     Use task as the exact friendly text sent in Menaka chat. For an unknown place name call add directly:
@@ -42,7 +44,7 @@ def location_reminder(action: Literal["list", "save", "add", "edit", "cancel"],
     if action in ("add", "edit") and not 0 < len(task.strip()) <= 500:
         return {"error": "What should I remind you about?"}
     args = dict(action=action, place=place.strip(), task=task.strip(), transition=transition,
-                repeat=repeat, after=after, id=id, urgent=urgent, description=description[:500])
+                repeat=repeat, after=after, id=id, urgent=urgent, description=description[:500], checkin=checkin(question, options) if urgent else "")
     return _request(args)
 
 

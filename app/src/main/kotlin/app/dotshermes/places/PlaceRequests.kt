@@ -30,7 +30,7 @@ internal class PlaceRequest(val command: PlaceCommand, val action: String, val i
             val id = if (action == "edit" || action == "cancel") args.optString("id") else ""
             val existing = places.rules().find { it.id == id }
             val c = PlaceCommand(placeKey(args.optString("place")), args.optString("transition") == "leave",
-                if (action == "save") null else args.optString("task"), args.optBoolean("repeat"), args.optString("after"), args.optBoolean("urgent"),args.optString("description"))
+                if (action == "save") null else args.optString("task"), args.optBoolean("repeat"), args.optString("after"), args.optBoolean("urgent"),args.optString("description"),args.optString("checkin"))
             if (action !in listOf("edit", "cancel", "add", "save") ||
                 ((action == "cancel" || action == "edit") && existing == null) ||
                 (action != "cancel" && (c.place.length !in 1..40 || c.task?.isBlank() == true ||

@@ -44,6 +44,30 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ZenRenderTest {
     @get:Rule val rule = createComposeRule()
+    @Test fun alarmDraftRequiresSend() {
+        lateinit var view: android.view.View
+        var closed = false
+        val ring = app.dotshermes.push.Ring("ring", "demo", "Site visit", "", 0L,
+            checkin="""{"question":"Did you leave for the site visit?","options":["On my way","Leaving in 10 min","Plans changed"]}""")
+        val restored = app.dotshermes.push.Ring.decode(ring.encode())
+        rule.setContent {
+            view = LocalView.current
+            app.dotshermes.push.AlarmReply(restored) { closed = true }
+        }
+        rule.onNodeWithText("Did you leave for the site visit?").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Send").assertIsNotEnabled()
+        captureView(view,"alarm-reply")
+        rule.onNodeWithText("On my way").performClick()
+        val field = rule.onNode(hasSetTextAction())
+        field.assertTextContains("On my way")
+        field.performTextInput(" now")
+        field.assertTextContains("On my way now")
+        rule.onNodeWithContentDescription("Send").assertIsEnabled()
+        Assert.assertFalse(closed)
+        rule.onNodeWithText("Skip").performClick()
+        Assert.assertTrue(closed)
+    }
+
     @Test fun moonlightAndDawn() {
         var hour by mutableStateOf(7)
         lateinit var view: android.view.View

@@ -29,6 +29,8 @@ SCHEMA = {
             "at": {"type": "string"},
             "urgent": {"type": "boolean", "default": False},
             "description": {"type": "string"},
+            "question": {"type": "string", "description": "Write a specific check-in for after Stop when creating an alarm."},
+            "options": {"type": "array", "items": {"type": "string"}, "description": "2 to 4 short replies in Shruti’s voice."},
             "priority": {"type": "integer"},
             "explicit": {"type": "boolean"},
         },
@@ -46,8 +48,20 @@ def init(db):
     columns = {r[1] for r in db.execute("PRAGMA table_info(tasks)")}
     if "urgent" not in columns:
         db.execute("ALTER TABLE tasks ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0")
+    if "checkin" not in columns:
+        db.execute("ALTER TABLE tasks ADD COLUMN checkin TEXT NOT NULL DEFAULT ''")
     if "description" not in columns:
         db.execute("ALTER TABLE tasks ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+
+
+def checkin(question, options):
+    if not isinstance(question, str) or not isinstance(options, list):
+        return ""
+    choices = list(dict.fromkeys(x.strip() for x in options if isinstance(x, str) and 0 < len(x.strip()) <= 60))
+    if not 0 < len(question.strip()) <= 180 or len(choices) < 2:
+        return ""
+    value = json.dumps(dict(question=question.strip(), options=choices[:4]), ensure_ascii=False)
+    return value if len(value.encode()) <= 1000 else ""
 
 
 def stamp(value):
@@ -93,8 +107,8 @@ def manage(db, args):
             raise ValueError("An alarm needs a future time")
         ident = uuid.uuid4().hex[:16]
         db.execute(
-            """INSERT INTO tasks(id,title,due,priority,explicit,next,urgent,description)
-                   SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE title=? COLLATE NOCASE AND due=?)""",
+            """INSERT INTO tasks(id,title,due,priority,explicit,next,urgent,description,checkin)
+                   SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE title=? COLLATE NOCASE AND due=?)""",
             (
                 ident,
                 title,
@@ -102,6 +116,7 @@ def manage(db, args):
                 min(2, max(0, int(args.get("priority", 1)))),
                 int(urgent or explicit),
                 due, int(urgent), args.get("description", "").strip()[:500],
+                checkin(args.get("question"), args.get("options")) if urgent else "",
                 title,
                 due,
             ),
@@ -206,8 +221,8 @@ class Reminders:
             {"id": ident, "title": title, "next_ms": at * 1000, "exact": bool(explicit)}
             for at, _, ident, title, explicit, _ in schedule(self.db, int(time.time()))
         ]
-        for i,t,d in self.db.execute("SELECT id,title,due FROM tasks WHERE urgent=1"):
-            items.append(dict(id=i, title=t, next_ms=d*1000, exact=True))
+        for i,t,d,q in self.db.execute("SELECT id,title,due,checkin FROM tasks WHERE urgent=1"):
+            items.append(dict(id=i, title=t, next_ms=d*1000, exact=True, checkin=q))
         for item in items:
             urgent, description = extra[item["id"]]
             if urgent or description:
@@ -274,15 +289,15 @@ class Reminders:
 
     async def tick(self, opportunity):
         now = int(time.time())
-        for ident, title, desc, due in self.db.execute(
-            "SELECT id,title,description,due FROM tasks WHERE urgent=1 AND batch IS NULL AND due<=?", (now,)
+        for ident, title, desc, due, q in self.db.execute(
+            "SELECT id,title,description,due,checkin FROM tasks WHERE urgent=1 AND batch IS NULL AND due<=?", (now,)
         ).fetchall():
             batch = f"alarm-{ident}-{due}"
             if not self.db.execute("UPDATE tasks SET batch=?,last=? WHERE id=? AND due=? AND urgent=1 AND batch IS NULL",
                                    (batch, now, ident, due)).rowcount:
                 continue
             event = self.hist.add(dict(type="message", id=batch, role="agent", chat="owner", text=title,
-                                       ts=now*1000, final=True, reminder=True, urgent=True, description=desc, at=due*1000))
+                                       ts=now*1000, final=True, reminder=True, urgent=True, description=desc, checkin=q, at=due*1000))
             self.a._notify("reminder", batch, title)
             await self.a._push(dict(event, reminder_group=False))
         if self.busy():
