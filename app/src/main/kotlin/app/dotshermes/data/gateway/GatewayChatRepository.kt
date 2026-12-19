@@ -96,7 +96,7 @@ class GatewayChatRepository(
     /** Une demande de feu vert a été tranchée (ici ou ailleurs) : sa notification peut partir. */
     private val onApprovalResolved: (approvalId: String) -> Unit = {},
     private val client: OkHttpClient = OkHttpClient.Builder().pingInterval(25, TimeUnit.SECONDS).build(),
-    localAgent: String = app.dotshermes.data.AgentStore.PRIMARY_ID,
+    private val localAgent: String = app.dotshermes.data.AgentStore.PRIMARY_ID,
 ) : ChatRepository {
 
     private val _scheduled = MutableStateFlow<List<ScheduledReminder>?>(null)
@@ -625,7 +625,11 @@ class GatewayChatRepository(
                 it.copy(activity = activity, speaker = GatewayProtocol.speakerOf(frame).takeIf { activity != AgentActivity.Idle })
             }
             "message", "approval", "clarify" -> {
-                if (frame.has("reminder_group") && frame.optString("role") == "agent" &&
+                if (frame.optBoolean("urgent") && frame.has("reminder_group") &&
+                    config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
+                    app.dotshermes.push.Alarms.deliver(context, app.dotshermes.push.Ring(frame.getString("id"),
+                        localAgent,frame.getString("text"),frame.optString("description"),frame.getLong("at")))
+                } else if (frame.has("reminder_group") && frame.optString("role") == "agent" &&
                     app.dotshermes.AppContainer.inForeground && config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                     app.dotshermes.AppContainer.agents.store.forPush(_serverAgent.value?.id)?.let { link ->
                         app.dotshermes.push.DueReminders.show(app.dotshermes.push.DueReminder(
@@ -683,7 +687,13 @@ class GatewayChatRepository(
                 val items = frame.getJSONArray("items")
                 _scheduled.value = List(items.length()) { index ->
                     val item = items.getJSONObject(index)
-                    ScheduledReminder(item.getString("title"), item.getLong("next_ms"), item.getBoolean("exact"), item.optString("id"))
+                    ScheduledReminder(item.getString("title"), item.getLong("next_ms"), item.getBoolean("exact"), item.optString("id"),
+                        item.optBoolean("urgent"), item.optString("description"))
+                }
+                if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
+                    app.dotshermes.push.Alarms.sync(context,localAgent,_scheduled.value.orEmpty().filter { it.urgent }.map {
+                        app.dotshermes.push.Ring("alarm-${it.id}-${it.nextMs/1000}",localAgent,it.title,it.description,it.nextMs)
+                    })
                 }
             }
             "place_request" -> {
@@ -919,4 +929,4 @@ class GatewayChatRepository(
 internal const val PART_BYTES = 3 * 1024 * 1024
 internal fun partCount(bytes: Long) = ((bytes + PART_BYTES - 1) / PART_BYTES).toInt().coerceAtLeast(1)
 
-data class ScheduledReminder(val title: String, val nextMs: Long, val exact: Boolean, val id: String = "")
+data class ScheduledReminder(val title: String, val nextMs: Long, val exact: Boolean, val id: String = "", val urgent: Boolean = false, val description: String = "")

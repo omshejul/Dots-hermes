@@ -190,3 +190,36 @@ class Tests(IsolatedAsyncioTestCase):
         await self.s.tick(False)
         self.assertEqual(self.a._notify.call_count, 2)
         self.assertEqual(self.s.hint(), r.stamp("2030-02-02T08:00") * 1000)
+
+    async def test_urgent_is_single_and_independent_of_busy_chat(self):
+        self.add(explicit=True)
+        r.manage(self.db, dict(action="add", title="Call Mum now", at="2030-02-01T09:01",
+                               urgent=True, description="Bring keys"))
+        self.now += 61
+        alarm = next(t for t in self.s.profile()["items"] if t.get("urgent"))
+        self.a._activity_of.return_value = "typing"
+        await self.s.tick(False)
+        await self.s.tick(False)
+        self.a._notify.assert_called_once()
+        batch = self.a._notify.call_args.args[1]
+        self.assertEqual(batch, f"alarm-{alarm['id']}-{alarm['next_ms']//1000}")
+        self.assertEqual(self.a._push.call_args.args[0]["description"], "Bring keys")
+        self.assertTrue(r.respond(self.db,batch,"done",self.now))
+        self.assertEqual(len(self.s.profile()["items"]),1)
+
+    async def test_planner_links_only_normal_reminders_and_reconciles(self):
+        from . import heartbeat as h
+        import json
+        rows = h.TaskSnapshot()
+        rows.rows = [dict(id="a",title="Pick up keys",status="needsAction",due="2030-02-01")]
+        source = "task:"+h.key("a","2030-02-01","Pick up keys",None)
+        reply = json.dumps([dict(source=source,title="Keys",at="2030-02-01T10:00",urgent=True)])
+        with patch.object(reminder_voice, "isolated_reply", return_value=reply):
+            for _ in range(2):
+                await h.plan(self.s, {"tasks": rows}, [], self.now)
+            items = r.manage(self.db,{"action":"list"})["tasks"]
+            self.assertEqual(len(items),1)
+            self.assertFalse(items[0]["urgent"])
+            rows.rows[0]["status"]="completed"
+            await h.plan(self.s, {"tasks": rows}, [], self.now)
+            self.assertFalse(self.s.profile()["items"])

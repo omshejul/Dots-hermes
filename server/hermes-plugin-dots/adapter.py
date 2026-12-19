@@ -1809,7 +1809,7 @@ class DotsAdapter(BasePlatformAdapter):
 
     def _notify(self, kind: str, event_id: str, body: str, chat: str = OWNER) -> None:
         """Chat visibility is decided on-device. A foreground socket can be stale or behind a sheet."""
-        if self._foreground and kind != "message":
+        if self._foreground and kind != "message" and not event_id.startswith("alarm-"):
             return
         if not self._push_sender.enabled or not self._push_sender.tokens or not body.strip():
             return
@@ -1821,6 +1821,10 @@ class DotsAdapter(BasePlatformAdapter):
         # routes the notification, its reply and its approval buttons to this one.
         data = {"kind": kind, "id": event_id, "agent": self._agent_id, "chat": room[1] if room else chat, "title": title,
                 "body": body[:PUSH_BODY_LIMIT], "ts": str(_now_ms())}
+        if kind == "reminder" and event_id.startswith("alarm-"):
+            alarm = self._history.get(event_id)
+            if alarm:
+                data.update(urgent="true", description=alarm.get("description", ""), at=str(alarm["at"]))
         if kind == "message":
             event = self._history.get(event_id)
             if event:

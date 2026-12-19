@@ -44,9 +44,11 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
     var pin by remember(editId) { mutableStateOf(if (profileEdit) places.rules().find { it.id == editId }?.point else null) }
     val saved = pin ?: if (editId.isNotEmpty() && !named) places.rules().find { it.id == editId }?.point else places.point(chosenName)
     var leave by remember { mutableStateOf(command.leave) }
+    var urgent by remember { mutableStateOf(command.urgent) }
+    var description by remember { mutableStateOf(command.description) }
     var repeat by remember { mutableStateOf(command.repeat) }
     var after by remember { mutableStateOf(command.after) }
-    val updated = command.copy(leave = leave, repeat = repeat, after = after)
+    val updated = command.copy(urgent=urgent,description=description,leave = leave, repeat = repeat, after = after)
     var choosing by remember { mutableStateOf(false) }
     val reminder = command.task != null
     var task by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(command.task.orEmpty()) }
@@ -165,6 +167,13 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
                 if (profileEdit || command.task == "") {
                     OutlinedTextField(task, { task = it.take(500) }, label = { Text("Remind me to…") }, enabled = !busy)
                 } else command.task?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                if (reminder) {
+                    OutlinedTextField(description,{description=it.take(500)},enabled=!busy,label={Text("Description")},maxLines=3)
+                    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("Urgent alarm",Modifier.weight(1f))
+                        Switch(urgent,{urgent=it},enabled=!busy)
+                    }
+                }
                 if (profileEdit) {
                     OutlinedButton(enabled = !busy, onClick = { choosing = true }) { Text("View or move pin · 100 m") }
                     Text("Moving this pin changes only this reminder.", style = MaterialTheme.typography.bodySmall)

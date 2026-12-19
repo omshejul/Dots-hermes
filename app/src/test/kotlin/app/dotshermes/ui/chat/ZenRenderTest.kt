@@ -44,6 +44,31 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ZenRenderTest {
     @get:Rule val rule = createComposeRule()
+    @Test fun moonlightAndDawn() {
+        var hour by mutableStateOf(7)
+        lateinit var view: android.view.View
+        var action = ""
+        rule.setContent {
+            view = LocalView.current
+            val at = java.time.ZonedDateTime.now().withHour(hour).withMinute(30).toInstant().toEpochMilli()
+            app.dotshermes.push.AlarmFace(app.dotshermes.push.Ring("ring", "demo", "Leave for the site visit",
+                "Bring the floor plans and laser measure. Meet Riya at Gate 2 by 8.",at)) { action = it }
+        }
+        rule.onNodeWithText("Leave for the site visit").assertIsDisplayed()
+        captureView(view,"dawn")
+        rule.runOnIdle { hour=22 }
+        rule.waitForIdle()
+        captureView(view,"moonlight")
+        val bell=rule.onNodeWithContentDescription("Alarm controls")
+        bell.performTouchInput { swipe(center, center.copy(x=center.x-158f),300) }
+        rule.waitForIdle()
+        Assert.assertEquals("snooze",action)
+        rule.mainClock.advanceTimeBy(1000)
+        bell.performTouchInput { swipe(center, center.copy(x=center.x+158f),300) }
+        rule.waitForIdle()
+        Assert.assertEquals("stop",action)
+    }
+
     @Test fun fullScreenReminders() {
         val look = DotAppearance()
         var item by mutableStateOf(DueReminder("first", "Call Mum before you leave for work.", "demo"))

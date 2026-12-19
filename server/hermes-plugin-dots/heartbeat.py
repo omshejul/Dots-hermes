@@ -71,6 +71,75 @@ def calendar(home, now):
     return sorted(items)
 
 
+
+class TaskSnapshot(list):
+    """Keep the existing overdue list and reuse the same Google read for planning."""
+
+
+async def plan(r, results, recent, now):
+    import yaml
+    from .reminder_voice import isolated_reply
+    from .reminders import stamp
+    db = r.db
+    candidates = {}
+    snapshot = results.get("tasks")
+    if isinstance(snapshot, TaskSnapshot):
+        active = {}
+        for row in snapshot.rows:
+            if row.get("status") != "needsAction" or row.get("deleted") or not row.get("id"):
+                continue
+            source = "task:" + key(row["id"], row.get("due"), row.get("title"), row.get("notes"))
+            active[source] = [row.get("title","")[:120], (row.get("due") or "")[:10], (row.get("notes") or "")[:300]]
+        for source, task in db.execute("SELECT source,task FROM planned WHERE source LIKE 'task:%'").fetchall():
+            if source not in active and task:
+                db.execute("DELETE FROM tasks WHERE id=? AND urgent=0", (task,))
+                db.execute("DELETE FROM planned WHERE source=?", (source,))
+        candidates.update(active)
+    for name in ("whatsapp", "gmail", "delegated"):
+        for _, ident, text in results.get(name, [])[:8]:
+            candidates[name+":"+ident] = text[:300]
+    for m in recent:
+        if m.get("role") == "user" and m.get("text") and now-86400 < m.get("ts",0)/1000:
+            candidates["chat:"+key(m.get("id"))] = m["text"][:500]
+    known = dict(db.execute("SELECT source,task FROM planned"))
+    remaining = 3 - db.execute("SELECT count(*) FROM planned WHERE sent>=?", (int(midnight(now).timestamp()),)).fetchone()[0]
+    if remaining <= 0:
+        return
+    candidates = dict(list((k,v) for k,v in candidates.items() if k not in known)[:60])
+    if not candidates:
+        return
+    existing = list(db.execute("SELECT title,due FROM tasks ORDER BY due"))
+    signature = key(candidates, existing, now//21600)
+    if getattr(r, "last_plan", None) == signature:
+        return
+    prompt = Path(__file__).with_name("ROUTINES.md").read_text().split("## Heartbeat planner")[-1]
+    payload = json.dumps(dict(now=datetime.fromtimestamp(now, IST).isoformat(), sources=candidates,
+                              existing=existing[:80], calendar=results.get("calendar", [])), ensure_ascii=False)
+    seq = r.hist.seq
+    model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
+    raw = await asyncio.to_thread(isolated_reply, prompt, payload, model, r.home / "codex/auth.json")
+    items = json.loads(raw)
+    if not isinstance(items, list) or r.busy() or r.hist.seq != seq:
+        return
+    r.last_plan = signature
+    for item in items[:min(remaining, 2)]:
+        try:
+            source, title, due = item["source"], item["title"].strip(), stamp(item["at"])
+            if source not in candidates or not 0 < len(title) <= 120 or not now+120 <= due <= now+604800:
+                continue
+            if source.startswith("task:") and candidates[source][1] and datetime.fromtimestamp(due, IST).date().isoformat() > candidates[source][1]:
+                continue
+        except (TypeError, KeyError, ValueError, AttributeError):
+            continue
+        if db.execute("SELECT 1 FROM tasks WHERE title=? COLLATE NOCASE", (title,)).fetchone():
+            continue
+        ident = uuid.uuid4().hex[:16]
+        if db.execute("INSERT OR IGNORE INTO planned VALUES (?,?,?)", (source, ident, now)).rowcount:
+            db.execute("INSERT INTO tasks(id,title,due,priority,explicit,next) VALUES(?,?,?,1,1,?)", (ident,title,due,due))
+            if ":" in source and source.split(":")[0] in ("whatsapp","gmail","delegated"):
+                db.execute("INSERT OR IGNORE INTO heartbeat_seen VALUES (?,?)", (source.split(":",1)[1], now))
+            r.wake.set()
+
 def tasks(home, now):
     rows = google(home, "tasks", "list", "@default", "--all")["tasks"] or []
     result = []
@@ -79,7 +148,9 @@ def tasks(home, now):
         title = label(row.get("title", "").lstrip("🔵🟢❓ "))
         if title and row.get("status") == "needsAction" and due and due < now.date().isoformat():
             result.append((due, key("task", row["id"], due), f"Still need to do this? {title}"))
-    return sorted(result, reverse=True)
+    snapshot = TaskSnapshot(sorted(result, reverse=True))
+    snapshot.rows = rows
+    return snapshot
 
 
 def delegated(home, now):
@@ -299,6 +370,14 @@ async def tick(r):
     if hasattr(r.a, "heartbeat_schedule"):
         r.a.heartbeat_schedule.observe(results, now)
     recent = r.hist.page("owner", None, 6)[0]
+    if hasattr(r, "wake"):
+        try:
+            await plan(r, results, recent, now)
+            seen.update(row[0] for row in db.execute("SELECT id FROM heartbeat_seen"))
+        except Exception as exc:
+            log.warning("Reminder planning unavailable (%s)", type(exc).__name__)
+        if r.busy() or seq != r.hist.seq:
+            return
     if any(now - m.get("ts", 0)/1000 < 180 for m in recent if m.get("type") == "message"):
         return
     count, last = db.execute("SELECT sum(sent>=?),max(sent) FROM nudges WHERE casual=1",

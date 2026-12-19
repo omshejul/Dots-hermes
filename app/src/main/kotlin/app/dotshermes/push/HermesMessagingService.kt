@@ -30,6 +30,11 @@ class HermesMessagingService : FirebaseMessagingService() {
         // rien n'est affiché, plutôt qu'une réponse rapide qui partirait vers l'agent d'à côté.
         val agent = AppContainer.agents.store.forPush(message.data["agent"])?.id ?: return
         if (kind.startsWith("reminder") && id.isNotBlank()) {
+            if (message.data["urgent"] == "true") {
+                Alarms.deliver(this,Ring(id,agent,body,message.data["description"].orEmpty(),
+                    message.data["at"]?.toLongOrNull() ?: System.currentTimeMillis()))
+                return
+            }
             if (AppContainer.inForeground) DueReminders.show(DueReminder(id, body, agent, kind == "reminder_group"))
             else Notifications.reminder(this, agent, id, body, kind == "reminder_group")
             return

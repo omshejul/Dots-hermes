@@ -1,0 +1,194 @@
+package app.dotshermes.push
+
+import android.app.*
+import android.content.*
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.dotshermes.AppContainer
+import app.dotshermes.R
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONObject
+
+internal data class Ring(val id: String, val agent: String, val title: String, val description: String, val at: Long,
+                         val local: Boolean = false, val snoozed: Boolean = false) {
+    fun encode() = JSONObject().put("id",id).put("agent",agent).put("title",title).put("description",description)
+        .put("at",at).put("local",local).put("snoozed",snoozed).toString()
+    companion object {
+        fun decode(raw: String) = JSONObject(raw).run {
+            Ring(getString("id"), getString("agent"), getString("title"), optString("description"), getLong("at"),
+                optBoolean("local"), optBoolean("snoozed"))
+        }
+    }
+}
+
+internal object Alarms {
+    const val SNOOZE = 540000L
+    const val CHANNEL = "menaka_alarm"
+    const val ID = 6236
+    val current = MutableStateFlow<Ring?>(null)
+    val audio = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+    private fun prefs(c: Context) = c.getSharedPreferences("menaka_alarms", 0)
+    fun sound(c: Context) = ChatSound.entries.find { it.name == prefs(c).getString("sound", "") } ?: ChatSound.Veena
+    fun sound(c: Context, tone: ChatSound) = prefs(c).edit().putString("sound",tone.name).apply()
+    fun exact(c: Context) = Build.VERSION.SDK_INT < 31 || c.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+    private fun all(c: Context) = prefs(c).all.filterKeys { it.startsWith("ring:") }.values
+        .mapNotNull { runCatching { Ring.decode(it as String) }.getOrNull() }.sortedBy { it.at }
+    private fun intent(c: Context, r: Ring, action: String) = PendingIntent.getBroadcast(c, 0,
+        Intent(c, AlarmReceiver::class.java).setAction(action).setData(Uri.parse("menaka://alarm/${Uri.encode(r.id)}/${r.at}"))
+            .putExtra("id", r.id).putExtra("at", r.at), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    private fun schedule(c: Context, r: Ring) {
+        val manager = c.getSystemService(AlarmManager::class.java)
+        val fire = intent(c,r,"ring")
+        if (exact(c)) try {
+            manager.setAlarmClock(AlarmManager.AlarmClockInfo(r.at, null),fire)
+            return
+        } catch (_: SecurityException) { /* permission changed */ }
+        manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,r.at,fire)
+    }
+    private fun remove(c: Context, r: Ring) {
+        c.getSystemService(AlarmManager::class.java).cancel(intent(c,r,"ring"))
+        val store = prefs(c)
+        val edit = store.edit().remove("ring:"+r.id).putLong("done:"+r.id,System.currentTimeMillis())
+        store.all.forEach { (k,v) -> if (k.startsWith("done:") && v is Long && v < System.currentTimeMillis()-86400000) edit.remove(k) }
+        edit.commit()
+    }
+    @Synchronized fun sync(c: Context, agent: String, rings: List<Ring>) {
+        val existing = all(c).filter { !it.local && it.agent == agent }
+        existing.filter { old -> rings.none { it.id == old.id } }.forEach { remove(c,it) }
+        rings.forEach { r ->
+            val old = existing.find { it.id == r.id }
+            if (old != r && old?.snoozed != true) {
+                if (old == null && r.at > System.currentTimeMillis()) prefs(c).edit().remove("done:"+r.id).apply()
+                save(c,r)
+            }
+        }
+        refresh(c)
+    }
+    private fun save(c: Context, r: Ring) {
+        if (prefs(c).contains("done:"+r.id) || r.title.isBlank() || r.id.isBlank()) return
+        prefs(c).edit().putString("ring:"+r.id,r.encode()).commit()
+        if (r.at > System.currentTimeMillis()) schedule(c,r)
+    }
+    @Synchronized fun deliver(c: Context, r: Ring) {
+        if (!prefs(c).contains("ring:"+r.id)) save(c,r)
+        refresh(c)
+    }
+    @Synchronized fun restore(c: Context) {
+        all(c).forEach { schedule(c,it) }
+    }
+    @Synchronized fun action(c: Context, id: String, at: Long, action: String) {
+        val r = all(c).find { it.id == id && it.at == at } ?: return
+        when (action) {
+            "stop" -> {
+                if (!r.local) ReminderWorker.enqueue(c,r.agent,r.id,"done")
+                remove(c,r)
+            }
+            "snooze" -> save(c,r.copy(at=System.currentTimeMillis()+SNOOZE,snoozed=true))
+            "ring" -> if (r.at > System.currentTimeMillis()) schedule(c,r)
+        }
+        refresh(c)
+    }
+    @Synchronized fun refresh(c: Context) {
+        val next = all(c).firstOrNull { it.at <= System.currentTimeMillis() }
+        val previous = current.value
+        current.value = next
+        if (next == null) {
+            if (previous != null) {
+                c.stopService(Intent(c, AlarmPlayer::class.java))
+                c.getSystemService(NotificationManager::class.java).cancel(ID)
+            }
+            return
+        }
+        if (previous == next && AlarmPlayer.running) return
+        try {
+            ContextCompat.startForegroundService(c, Intent(c, AlarmPlayer::class.java))
+        } catch (_: RuntimeException) {
+            val fallback = notification(c,next, true)
+            fallback.flags = fallback.flags or Notification.FLAG_INSISTENT
+            c.getSystemService(NotificationManager::class.java).notify(ID, fallback)
+        }
+        if (AppContainer.inForeground && previous == null) runCatching { c.startActivity(screen(c)) }
+    }
+    fun screen(c: Context) = Intent(c, AlarmActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    fun notification(c: Context, r: Ring, fallback: Boolean = false): Notification {
+        val nm = c.getSystemService(NotificationManager::class.java)
+        val channel = if (fallback) CHANNEL + "_" + sound(c).name else CHANNEL
+        nm.createNotificationChannel(NotificationChannel(channel,"Urgent alarms",NotificationManager.IMPORTANCE_HIGH).apply {
+            if (fallback) setSound(sound(c).uri(c),audio) else setSound(null,null)
+            setShowBadge(false)
+        })
+        val open = PendingIntent.getActivity(c, ID, screen(c), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return NotificationCompat.Builder(c,channel).setSmallIcon(R.drawable.ic_stat_hermes)
+            .setContentTitle(r.title).setContentText(r.description.ifBlank { "Menaka alarm" })
+            .setCategory(NotificationCompat.CATEGORY_ALARM).setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setContentIntent(open).setFullScreenIntent(open,true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE).setOngoing(true)
+            .addAction(0,"Snooze 9 min",intent(c,r,"snooze")).addAction(0,"Stop",intent(c,r,"stop")).build()
+    }
+}
+
+class AlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        val id = i.getStringExtra("id")
+        if (id == null) Alarms.restore(c) else Alarms.action(c,id,i.getLongExtra("at",0),i.action.orEmpty())
+    }
+}
+
+class AlarmPlayer : Service() {
+    companion object { @Volatile var running = false }
+    private var player: MediaPlayer? = null
+    override fun onBind(intent: Intent?) = null
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val r = Alarms.current.value
+        if (r == null) {
+            Alarms.restore(this)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        startForeground(Alarms.ID,Alarms.notification(this,r))
+        running = true
+        if (player == null) {
+            player = runCatching { MediaPlayer.create(this,Alarms.sound(this).resource,Alarms.audio,0) }.getOrNull()
+                ?: MediaPlayer.create(this,R.raw.menaka_jhumka,Alarms.audio,0)
+            player?.apply {
+                setWakeMode(this@AlarmPlayer,PowerManager.PARTIAL_WAKE_LOCK)
+                isLooping = true
+                start()
+            }
+        }
+        return START_STICKY
+    }
+    override fun onDestroy() {
+        running = false
+        player?.release()
+        super.onDestroy()
+    }
+}
+
+class AlarmActivity : ComponentActivity() {
+    @Suppress("DEPRECATION")
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
+        else window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        enableEdgeToEdge()
+        if (!AlarmPlayer.running) Alarms.refresh(this)
+        setContent {
+            val r = Alarms.current.collectAsStateWithLifecycle().value
+            if (r == null) androidx.compose.runtime.LaunchedEffect(Unit) { finish() }
+            else androidx.compose.runtime.key(r.id,r.at) {
+                AlarmFace(r) { Alarms.action(this,r.id,r.at,it) }
+            }
+        }
+    }
+}

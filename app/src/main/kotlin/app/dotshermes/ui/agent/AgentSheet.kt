@@ -6,6 +6,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.RadioButton
 import app.dotshermes.push.ChatSound
+import app.dotshermes.push.Alarms
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -127,6 +128,9 @@ fun AgentSettings(
                 if (placesOpen) app.dotshermes.places.PlacesDialog { placesOpen = false }
                 Hairline()
                 SoundPicker()
+                Hairline()
+                SoundPicker(true)
+                AlarmAccess()
                 Hairline()
                 LinkRow(stringResource(R.string.activity_title), onOpenActivity)
             }
@@ -339,13 +343,30 @@ private fun ThemePicker(selected: ThemeMode, onSelect: (ThemeMode) -> Unit) {
 }
 
 @Composable
-private fun SoundPicker() {
+private fun AlarmAccess() {
     val context = LocalContext.current
-    var saved by remember { mutableStateOf(ChatSound.current(context)) }
+    var revision by remember { mutableStateOf(0) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { revision++; onPauseOrDispose {} }
+    androidx.compose.runtime.key(revision) {
+        fun open(action: String) {
+            runCatching { context.startActivity(android.content.Intent(action, android.net.Uri.parse("package:" + context.packageName))) }
+                .onFailure { android.widget.Toast.makeText(context,"Open Menaka in Android settings",android.widget.Toast.LENGTH_SHORT).show() }
+        }
+        if (!Alarms.exact(context)) TextButton(onClick={ open("android.settings.REQUEST_SCHEDULE_EXACT_ALARM") }) { Text("Allow exact alarms") }
+        if (android.os.Build.VERSION.SDK_INT >= 34 && !context.getSystemService(android.app.NotificationManager::class.java).canUseFullScreenIntent())
+            TextButton(onClick={ open("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT") }) { Text("Allow full-screen alarms") }
+    }
+}
+
+@Composable
+private fun SoundPicker(alarm: Boolean = false) {
+    val label = if (alarm) "Alarm sound" else "Notification sound"
+    val context = LocalContext.current
+    var saved by remember { mutableStateOf(if(alarm) Alarms.sound(context) else ChatSound.current(context)) }
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().clickable { open = true }.padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text("Notification sound", Modifier.weight(1f), color = Ink.Primary)
+        Text(label, Modifier.weight(1f), color = Ink.Primary)
         Text(saved?.name ?: "System", color = LocalDotPalette.current.deep)
     }
     if (!open) return
@@ -354,7 +375,7 @@ private fun SoundPicker() {
     DisposableEffect(Unit) { onDispose { player?.release() } }
     AlertDialog(
         onDismissRequest = { open = false },
-        title = { Text("Notification sound") },
+        title = { Text(label) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 ChatSound.entries.forEach { tone ->
@@ -363,7 +384,7 @@ private fun SoundPicker() {
                         player?.release()
                         player = null
                         try {
-                            player = MediaPlayer.create(context, tone.resource, ChatSound.attributes, 0)
+                            player = MediaPlayer.create(context, tone.resource, if(alarm) Alarms.audio else ChatSound.attributes, 0)
                             player?.start()
                         } catch (_: RuntimeException) {
                             player?.release()
@@ -379,7 +400,7 @@ private fun SoundPicker() {
         },
         confirmButton = {
             TextButton(enabled = choice != null, onClick = {
-                choice?.select(context)
+                choice?.let { if(alarm) Alarms.sound(context,it) else it.select(context) }
                 saved = choice
                 open = false
             }) { Text("Save") }

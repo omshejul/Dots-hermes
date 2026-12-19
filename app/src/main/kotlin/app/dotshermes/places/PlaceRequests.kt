@@ -13,7 +13,7 @@ import org.json.JSONObject
 internal fun Places.summary(): JSONObject = JSONObject().put("places", JSONArray(names())).put("reminders",
     JSONArray(rules().map { (id, c, _, radius) ->
         JSONObject().put("radius_m", radius.toInt()).put("id", id).put("task", c.task).put("place", c.place)
-            .put("transition", if (c.leave) "leave" else "arrive").put("repeat", c.repeat).put("after", c.after)
+            .put("transition", if (c.leave) "leave" else "arrive").put("urgent",c.urgent).put("description",c.description).put("repeat", c.repeat).put("after", c.after)
     }))
 
 internal class PlaceRequest(val command: PlaceCommand, val action: String, val id: String, val respond: (JSONObject) -> Unit) {
@@ -30,7 +30,7 @@ internal class PlaceRequest(val command: PlaceCommand, val action: String, val i
             val id = if (action == "edit" || action == "cancel") args.optString("id") else ""
             val existing = places.rules().find { it.id == id }
             val c = PlaceCommand(placeKey(args.optString("place")), args.optString("transition") == "leave",
-                if (action == "save") null else args.optString("task"), args.optBoolean("repeat"), args.optString("after"))
+                if (action == "save") null else args.optString("task"), args.optBoolean("repeat"), args.optString("after"), args.optBoolean("urgent"),args.optString("description"))
             if (action !in listOf("edit", "cancel", "add", "save") ||
                 ((action == "cancel" || action == "edit") && existing == null) ||
                 (action != "cancel" && (c.place.length !in 1..40 || c.task?.isBlank() == true ||

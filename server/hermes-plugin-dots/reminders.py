@@ -27,6 +27,8 @@ SCHEMA = {
             "id": {"type": "string"},
             "title": {"type": "string"},
             "at": {"type": "string"},
+            "urgent": {"type": "boolean", "default": False},
+            "description": {"type": "string"},
             "priority": {"type": "integer"},
             "explicit": {"type": "boolean"},
         },
@@ -39,7 +41,13 @@ def init(db):
     CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,title TEXT NOT NULL,due INTEGER,priority INTEGER,
         explicit INTEGER,next INTEGER,last INTEGER DEFAULT 0,batch TEXT,tries INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS nudges(id TEXT PRIMARY KEY, sent INTEGER, casual INTEGER);
+    CREATE TABLE IF NOT EXISTS planned(source TEXT PRIMARY KEY, task TEXT, sent INTEGER);
     """)
+    columns = {r[1] for r in db.execute("PRAGMA table_info(tasks)")}
+    if "urgent" not in columns:
+        db.execute("ALTER TABLE tasks ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0")
+    if "description" not in columns:
+        db.execute("ALTER TABLE tasks ADD COLUMN description TEXT NOT NULL DEFAULT ''")
 
 
 def stamp(value):
@@ -60,12 +68,12 @@ def manage(db, args):
                     "id": i,
                     "title": t,
                     "at": datetime.fromtimestamp(d, IST).isoformat(),
-                    "priority": p,
+                    "priority": p, "urgent": bool(u), "description": desc,
                     "explicit": bool(e),
                     "last_reminded": last,
                 }
-                for i, t, d, p, e, last in db.execute(
-                    "SELECT id,title,due,priority,explicit,last FROM tasks ORDER BY last DESC,due"
+                for i, t, d, p, e, last, u, desc in db.execute(
+                    "SELECT id,title,due,priority,explicit,last,urgent,description FROM tasks ORDER BY last DESC,due"
                 )
             ],
         }
@@ -80,17 +88,20 @@ def manage(db, args):
         title = args["title"].strip()
         if not 0 < len(title) <= 120:
             raise ValueError("Use a short title")
+        urgent = args.get("urgent") is True
+        if urgent and (len(args["at"]) <= 10 or due <= now):
+            raise ValueError("An alarm needs a future time")
         ident = uuid.uuid4().hex[:16]
         db.execute(
-            """INSERT INTO tasks(id,title,due,priority,explicit,next)
-                   SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE title=? COLLATE NOCASE AND due=?)""",
+            """INSERT INTO tasks(id,title,due,priority,explicit,next,urgent,description)
+                   SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE title=? COLLATE NOCASE AND due=?)""",
             (
                 ident,
                 title,
                 due,
                 min(2, max(0, int(args.get("priority", 1)))),
-                explicit,
-                due,
+                int(urgent or explicit),
+                due, int(urgent), args.get("description", "").strip()[:500],
                 title,
                 due,
             ),
@@ -131,7 +142,7 @@ def schedule(db, now):
     return sorted(
         (max(n, earliest) if not e else n, -p, i, t, e, tries)
         for i, t, n, p, e, tries in db.execute(
-            "SELECT id,title,next,priority,explicit,tries FROM tasks"
+            "SELECT id,title,next,priority,explicit,tries FROM tasks WHERE urgent=0"
         )
     )
 
@@ -143,6 +154,9 @@ def respond(db, batch, action, now):
         or action not in ("done", "later", "tomorrow")
     ):
         return False
+    if action == "done" and batch.startswith("alarm-"):
+        db.execute("DELETE FROM tasks WHERE urgent=1 AND 'alarm-'||id||'-'||due=?", (batch,))
+        return True
     if action == "done":
         cur = db.execute("DELETE FROM tasks WHERE batch=?", (batch,))
     else:
@@ -187,10 +201,18 @@ class Reminders:
         return rows[0][0] * 1000 if rows else 0
 
     def profile(self):
-        return {"type": "profile_reminders", "items": [
+        extra = {i: (bool(u), desc) for i,u,desc in self.db.execute("SELECT id,urgent,description FROM tasks")}
+        items = [
             {"id": ident, "title": title, "next_ms": at * 1000, "exact": bool(explicit)}
             for at, _, ident, title, explicit, _ in schedule(self.db, int(time.time()))
-        ]}
+        ]
+        for i,t,d in self.db.execute("SELECT id,title,due FROM tasks WHERE urgent=1"):
+            items.append(dict(id=i, title=t, next_ms=d*1000, exact=True))
+        for item in items:
+            urgent, description = extra[item["id"]]
+            if urgent or description:
+                item.update(urgent=urgent, description=description)
+        return {"type":"profile_reminders", "items": sorted(items, key=lambda t:t["next_ms"])}
 
     def edit(self, frame):
         title = frame["title"].strip()
@@ -200,12 +222,20 @@ class Reminders:
         due = frame.get("time_ms")
         if due is not None and (type(due) is not int or not time.time()*1000 < due < 253402300800000):
             return False
+        urgent = frame.get("urgent", old.get("urgent", False)) is True
+        desc = frame.get("description", old.get("description", "")).strip()[:500]
+        if urgent != old.get("urgent", False) and due is None:
+            due = old["next_ms"]
+        if urgent and (due or old["next_ms"]) <= time.time()*1000:
+            return False
         if due is None:
-            cur = self.db.execute("UPDATE tasks SET title=? WHERE id=? AND title=?",
-                                  (title, old["id"], old["title"]))
+            cur = self.db.execute("UPDATE tasks SET title=?,description=? WHERE id=? AND title=?",
+                                  (title, desc, old["id"], old["title"]))
         else:
-            cur = self.db.execute("UPDATE tasks SET title=?,next=?,due=?,explicit=1,batch=NULL,tries=0 WHERE id=? AND title=?",
-                                  (title, due//1000, due//1000, old["id"], old["title"]))
+            cur = self.db.execute("UPDATE tasks SET title=?,description=?,urgent=?,next=?,due=?,explicit=1,batch=NULL,tries=0 WHERE id=? AND title=?",
+                                  (title, desc, urgent, due//1000, due//1000, old["id"], old["title"]))
+        if cur.rowcount:
+            self.db.execute("UPDATE planned SET task=NULL WHERE task=?", (old["id"],))
         self.wake.set()
         return cur.rowcount == 1
 
@@ -216,7 +246,7 @@ class Reminders:
                 if client.get("profile_reminders") and client.get("web") is None:
                     await self.a._push(snapshot, ws)
             self.previous_profile = snapshot
-        hint = snapshot["items"][0]["next_ms"] if snapshot["items"] else 0
+        hint = self.hint()
         if hint != self.previous:
             await self.a._push({"type": "reminder_hint", "next_ms": hint})
             self.previous = hint
@@ -226,7 +256,8 @@ class Reminders:
             try:
                 await self.sync()
                 try:
-                    await asyncio.wait_for(self.wake.wait(), timeout=15)
+                    alarm = self.db.execute("SELECT MIN(due) FROM tasks WHERE urgent=1 AND batch IS NULL").fetchone()[0]
+                    await asyncio.wait_for(self.wake.wait(), timeout=max(.2, min(15, alarm-time.time())) if alarm else 15)
                 except TimeoutError:
                     pass
                 opportunity = self.wake.is_set()
@@ -243,6 +274,17 @@ class Reminders:
 
     async def tick(self, opportunity):
         now = int(time.time())
+        for ident, title, desc, due in self.db.execute(
+            "SELECT id,title,description,due FROM tasks WHERE urgent=1 AND batch IS NULL AND due<=?", (now,)
+        ).fetchall():
+            batch = f"alarm-{ident}-{due}"
+            if not self.db.execute("UPDATE tasks SET batch=?,last=? WHERE id=? AND due=? AND urgent=1 AND batch IS NULL",
+                                   (batch, now, ident, due)).rowcount:
+                continue
+            event = self.hist.add(dict(type="message", id=batch, role="agent", chat="owner", text=title,
+                                       ts=now*1000, final=True, reminder=True, urgent=True, description=desc, at=due*1000))
+            self.a._notify("reminder", batch, title)
+            await self.a._push(dict(event, reminder_group=False))
         if self.busy():
             return
         rows = schedule(self.db, now)
@@ -316,6 +358,8 @@ class Reminders:
                     )
                     if r[5] >= 3:
                         later = max(later, now + 86400)
+                    if self.db.execute("SELECT 1 FROM planned WHERE task=?", (r[2],)).fetchone():
+                        later = now + 86400
                     self.db.execute(
                         "UPDATE tasks SET batch=?,last=?,next=?,tries=tries+1,explicit=0 WHERE id=?",
                         (batch, now, later, r[2]),

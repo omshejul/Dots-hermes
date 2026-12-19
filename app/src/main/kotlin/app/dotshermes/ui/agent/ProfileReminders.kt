@@ -65,7 +65,7 @@ internal fun ProfileReminders(agentId: String, scheduled: List<ScheduledReminder
             if (index > 0) Hairline()
             val whenText = DateUtils.formatDateTime(context, item.nextMs,
                 DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH)
-            ReminderRow(item.title, if (item.exact) whenText else "From $whenText", false, expanded || !canExpand) { editing = item }
+            ReminderRow(item.title, if (item.urgent) "Alarm · $whenText" else if (item.exact) whenText else "From $whenText", false, expanded || !canExpand) { editing = item }
         }
         for ((index, rule) in rules.take(limit - times.size).withIndex()) {
             if (times.isNotEmpty() || index > 0) Hairline()
@@ -110,16 +110,24 @@ private fun ReminderRow(title: String, detail: String, place: Boolean, expanded:
 private fun EditTime(agent: String, item: ScheduledReminder, available: Boolean, close: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var urgent by remember { mutableStateOf(item.urgent) }
+    var description by remember { mutableStateOf(item.description) }
     var title by remember { mutableStateOf(item.title) }
     var time by remember { mutableStateOf(item.nextMs) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val changed = time != item.nextMs
-    val past = changed && time <= System.currentTimeMillis()
+    val past = (changed || urgent) && time <= System.currentTimeMillis()
     fun calendar() = Calendar.getInstance().apply { timeInMillis = time }
     ReminderEditor(onDismissRequest = { if (!busy) close() }, title = { Text("Edit reminder") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(title, { title = it.take(120) }, enabled = !busy, label = { Text("Reminder") })
+            OutlinedTextField(title, { title = it.take(120) }, enabled = !busy, label = { Text("Title") })
+            OutlinedTextField(description,{ description=it.take(500) }, enabled=!busy,label={ Text("Description") },maxLines=3)
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text("Urgent alarm",Modifier.weight(1f))
+                Switch(urgent,{urgent=it},enabled=!busy)
+            }
+            if (urgent) Text("Rings until you stop it or snooze for 9 minutes.")
             Row {
                 TextButton(enabled = !busy, onClick = {
                     val c = calendar()
@@ -150,11 +158,14 @@ private fun EditTime(agent: String, item: ScheduledReminder, available: Boolean,
         }
     }, confirmButton = {
         TextButton(enabled = available && !busy && !past && item.id.isNotEmpty() && title.isNotBlank() &&
-            (changed || title.trim() != item.title), onClick = {
+            (changed || title.trim() != item.title || description != item.description || urgent != item.urgent), onClick = {
             busy = true
             val frame = JSONObject().put("type", "reminder_edit").put("title", title.trim())
+                .put("urgent",urgent).put("description",description)
                 .put("original", JSONObject().put("title", item.title).put("id", item.id)
-                    .put("exact", item.exact).put("next_ms", item.nextMs))
+                    .put("exact", item.exact).put("next_ms", item.nextMs).apply {
+                        if (item.urgent || item.description.isNotEmpty()) put("urgent",item.urgent).put("description",item.description)
+                    })
             if (changed) frame.put("time_ms", time)
             scope.launch {
                 val saved = runCatching { QuickReply.request(agent, frame, 15000)?.optBoolean("ok") }.getOrNull()

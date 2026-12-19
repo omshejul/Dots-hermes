@@ -4,7 +4,7 @@ import java.util.Locale
 
 internal data class PlaceCommand(
     val place: String, val leave: Boolean = false, val task: String? = null, val repeat: Boolean = false,
-    val after: String = ""
+    val after: String = "", val urgent: Boolean = false, val description: String = ""
 )
 
 internal fun placeKey(name: String): String {

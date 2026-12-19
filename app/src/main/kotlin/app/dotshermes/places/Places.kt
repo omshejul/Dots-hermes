@@ -31,10 +31,10 @@ internal fun Context.backgroundLocation() = Build.VERSION.SDK_INT < 29 ||
 internal data class Point(val lat: Double, val lng: Double)
 internal data class Rule(val id: String, val command: PlaceCommand, val point: Point, val radius: Float = RADIUS) {
     fun encode() = JSONObject().put("radius", radius.toDouble()).put("place", command.place).put("leave", command.leave)
-        .put("after", command.after).put("task", command.task).put("repeat", command.repeat).put("lat", point.lat).put("lng", point.lng).toString()
+        .put("urgent",command.urgent).put("description",command.description).put("after", command.after).put("task", command.task).put("repeat", command.repeat).put("lat", point.lat).put("lng", point.lng).toString()
     companion object {
         fun decode(id: String, data: String) = JSONObject(data).run {
-            Rule(id, PlaceCommand(getString("place"), getBoolean("leave"), getString("task"), getBoolean("repeat"), optString("after")),
+            Rule(id, PlaceCommand(getString("place"), getBoolean("leave"), getString("task"), getBoolean("repeat"), optString("after"),optBoolean("urgent"),optString("description")),
                 Point(getDouble("lat"), getDouble("lng")), optDouble("radius", 150.0).toFloat())
         }
     }
@@ -111,6 +111,10 @@ internal class Places(private val context: Context) {
             it.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL
         }?.id.orEmpty() else ""
         val due = DueReminder("$id-$now", c.task.orEmpty(), agent, place = c.label(), at = now)
+        if (c.urgent) {
+            app.dotshermes.push.Alarms.deliver(context,app.dotshermes.push.Ring(due.id,agent,due.body,
+                c.description.ifBlank { c.label() },now,local=true))
+        } else {
         val open = due.open(context)
         val notification = NotificationCompat.Builder(context, ChatSound.channel(context))
             .setSmallIcon(R.drawable.ic_stat_hermes).setContentTitle("Menaka")
@@ -119,6 +123,7 @@ internal class Places(private val context: Context) {
             .setAutoCancel(true).setContentIntent(open).build()
         if (isMenaka && AppContainer.inForeground) DueReminders.show(due)
         else context.getSystemService(NotificationManager::class.java).notify(id, 412, notification)
+        }
         if (context.applicationContext is app.dotshermes.HermesApplication) {
             runCatching { PlaceMessage.send(context, c.task.orEmpty(), now) }
                 .onFailure { android.util.Log.w("Menaka", "Could not queue location message", it) }

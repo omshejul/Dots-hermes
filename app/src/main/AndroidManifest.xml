@@ -26,6 +26,11 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
 
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <application
         android:name=".HermesApplication"
         android:allowBackup="false"
@@ -44,6 +49,16 @@
         <meta-data android:name="google_analytics_default_allow_ad_personalization_signals" android:value="false" />
         <meta-data android:name="google_analytics_automatic_screen_reporting_enabled" android:value="false" />
 
+        <activity android:name=".push.AlarmActivity" android:exported="false" android:excludeFromRecents="true"
+            android:taskAffinity="com.omshejul.dots.alarms" android:launchMode="singleTask" />
+        <service android:name=".push.AlarmPlayer" android:foregroundServiceType="mediaPlayback" android:exported="false" />
+        <receiver android:name=".push.AlarmReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
         <service android:name=".voice.DictationService" android:exported="false" android:foregroundServiceType="microphone" android:stopWithTask="false" />
         <receiver android:name=".places.PlaceReceiver" android:exported="false">
             <intent-filter>
