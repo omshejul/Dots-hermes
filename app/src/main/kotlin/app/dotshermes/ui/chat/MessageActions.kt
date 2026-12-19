@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.SelectAll
@@ -49,7 +50,8 @@ data class MessageTarget(val message: ChatMessage, val text: String, val bounds:
 private val quickReactions = listOf("❤️", "👍", "👎", "😂", "😮", "😢")
 
 @Composable
-fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (String) -> Unit, onReply: () -> Unit) {
+fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (String) -> Unit, onDelete: (() -> Unit)? = null, onReply: () -> Unit) {
+    var confirming by remember(target) { mutableStateOf(false) }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val palette = LocalDotPalette.current
@@ -75,6 +77,15 @@ fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (Strin
         }
     }
     fun copy(value: String) = close { clipboard.setText(AnnotatedString(value)) }
+    if (confirming && onDelete != null) AlertDialog(
+        onDismissRequest = { confirming = false },
+        title = { Text("Delete for me?") },
+        text = { Text("This hides the message on this phone. Menaka can still remember it.") },
+        dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { confirming = false; close(onDelete) }) {
+            Text("Delete", color = MaterialTheme.colorScheme.error)
+        } },
+    )
     BackHandler { if (selecting) selecting = false else close() }
     Box(Modifier.fillMaxSize().semantics {
         paneTitle = if (selecting) "Select text" else "Message actions"
@@ -169,6 +180,9 @@ fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (Strin
                                     context.startActivity(Intent.createChooser(share, null))
                                 }
                             }
+                            if (onDelete != null) Action("Delete for me", Icons.Rounded.DeleteOutline, MaterialTheme.colorScheme.error) {
+                                confirming = true
+                            }
                         }
                     }
                 }
@@ -178,12 +192,12 @@ fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (Strin
 }
 
 @Composable
-private fun Action(label: String, icon: ImageVector, onClick: () -> Unit) {
+private fun Action(label: String, icon: ImageVector, tint: Color = Ink.Primary, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp)
         .padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, Modifier.size(21.dp), tint = Ink.Primary)
+        Icon(icon, null, Modifier.size(21.dp), tint = tint)
         Spacer(Modifier.width(16.dp))
-        Text(label, style = MaterialTheme.typography.bodyLarge, color = Ink.Primary)
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = tint)
     }
 }
 

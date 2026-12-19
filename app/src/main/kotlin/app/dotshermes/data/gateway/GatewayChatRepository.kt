@@ -120,7 +120,12 @@ class GatewayChatRepository(
         combine(chats, _activeChat) { all, active -> pick(all[active] ?: ChatData()) }
             .stateIn(scope, SharingStarted.Eagerly, pick(ChatData()))
 
-    override val messages: StateFlow<List<ChatMessage>> = ofActive { it.messages }
+    internal val receipts = app.dotshermes.push.ChatReceipts(context, localAgent, scope)
+    override val messages: StateFlow<List<ChatMessage>> =
+        combine(chats, _activeChat, receipts.hidden) { all, chat, hidden ->
+            val rows = all[chat]?.messages.orEmpty()
+            if (hidden.isEmpty()) rows else rows.filterNot { "$chat:${it.seq}" in hidden }
+        }.stateIn(scope, SharingStarted.Eagerly, emptyList())
     override val tools: StateFlow<List<ToolCall>> = ofActive { it.tools }
     override val activity: StateFlow<AgentActivity> = ofActive { it.activity }
     override val hasOlder: StateFlow<Boolean> = ofActive { it.hasOlder }
@@ -129,7 +134,7 @@ class GatewayChatRepository(
 
     override val chatActivity: StateFlow<Map<String, AgentActivity>> =
         chats.map { all -> all.mapValues { it.value.activity } }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
-    internal val receipts = app.dotshermes.push.ChatReceipts(context, localAgent, scope)
+
     override val unread: StateFlow<Map<String, Int>> = receipts.counts
 
     private val _dots = MutableStateFlow<List<SubDot>>(emptyList())

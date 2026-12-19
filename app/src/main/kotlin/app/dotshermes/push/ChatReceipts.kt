@@ -19,6 +19,17 @@ internal class ChatReceipts(
     val counts = MutableStateFlow(prefs.all.keys.filter { it.startsWith("pending:") }
         .map { it.removePrefix("pending:") }.associateWith { pending(it).size })
 
+    val hidden = MutableStateFlow(prefs.getStringSet("hidden", emptySet()).orEmpty())
+
+    @Synchronized fun deleteForMe(chat: String, seq: Long) {
+        if (removed || seq <= 0) return
+        val key = "$chat:$seq"
+        val next = hidden.value + key
+        prefs.edit().putStringSet("hidden", next).apply()
+        hidden.value = next
+        if (seq.toString() in pending(chat)) readThrough(chat, seq)
+    }
+
     // A first install must not ring for the entire transcript. Only replay gaps since a prior connection.
     @Synchronized fun checkpoint(seq: Long): Long {
         val previous = prefs.getLong("checkpoint", seq)
@@ -36,7 +47,7 @@ internal class ChatReceipts(
     }
 
     @Synchronized private fun deliver(chat: String, seq: Long, body: String, title: String) {
-        if (removed || seq <= prefs.getLong("read:$chat", 0)) return
+        if (removed || "$chat:$seq" in hidden.value || seq <= prefs.getLong("read:$chat", 0)) return
         val previous = pending(chat)
         if (seq.toString() in previous) return
         val next = previous + seq.toString()

@@ -11,6 +11,21 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35],application=Application::class)
 class AlarmTest {
+    @Test fun offlineRecoveryRespectsGraceAndDismissal() {
+        val c = RuntimeEnvironment.getApplication()
+        val now = System.currentTimeMillis()/1000*1000
+        val yesterday = now - 86400000L - 300000
+        val old = Ring("alarm-77-${yesterday/1000}", "test", "Keys", "", yesterday, period=1)
+        Alarms.deliver(c, old)
+        val today = old.following(now-7200000L)!!
+        assertEquals(today, Alarms.current.value)
+        Alarms.action(c, today.id, today.at, "stop")
+        Alarms.deliver(c, old)
+        assertNull(Alarms.current.value)
+        val late = yesterday - 10800000
+        Alarms.deliver(c, old.copy(id="alarm-78-${late/1000}", at=late))
+        assertNull(Alarms.current.value)
+    }
     @Test fun snoozeSurvivesDuplicateAndStop() {
         val c = RuntimeEnvironment.getApplication()
         val now = System.currentTimeMillis()

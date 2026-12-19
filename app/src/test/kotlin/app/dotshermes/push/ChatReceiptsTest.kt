@@ -22,6 +22,14 @@ class ChatReceiptsTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val manager get() = app.getSystemService(NotificationManager::class.java)
     private fun open() = ChatReceipts(app, AgentStore.PRIMARY_ID, CoroutineScope(Dispatchers.Main))
+    @Test fun deletionSurvivesReplayAndStaysInOneChat() {
+        open().deleteForMe(MAIN_CHAT, 41)
+        val reopened = open()
+        assertEquals(setOf("$MAIN_CHAT:41"), reopened.hidden.value)
+        reopened.incoming(MAIN_CHAT, 41, "late push")
+        assertTrue(reopened.counts.value.isEmpty())
+        assertTrue(ChatReceipts(app, "other", CoroutineScope(Dispatchers.Main)).hidden.value.isEmpty())
+    }
     @Before fun setup() {
         AppContainer.init(app)
         AppContainer.inForeground = false

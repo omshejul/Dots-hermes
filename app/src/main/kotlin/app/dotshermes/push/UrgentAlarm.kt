@@ -119,6 +119,11 @@ internal object Alarms {
     }
     @Synchronized fun refresh(c: Context) {
         val now = System.currentTimeMillis()
+        // After a long shutdown recover only the newest slot within the two-hour grace period.
+        all(c).filter { it.period > 0 && now - it.at >= 7200000L }.forEach { old ->
+            val recent = old.following(now - 7200000L) ?: return@forEach
+            if (recent.at <= now && !prefs(c).contains("ring:"+recent.id)) save(c, recent)
+        }
         val due = all(c).filter { it.at <= now }
         due.forEach { armNext(c,it,now) }
         // Don't replay a backlog after the phone has been powered off.

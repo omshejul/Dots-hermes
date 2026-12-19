@@ -493,7 +493,12 @@ fun ChatScreen(
             }
         }
         menu?.let { target ->
+            val owner = agent
+            val seq = target.message.seq
             MessageActions(target,
+                onDelete = if (owner == null || seq == null) null else ({
+                    AppContainer.agents.repo(owner).receipts.deleteForMe(activeChat, seq)
+                }),
                 onDismiss = { menu = null },
                 onReact = { onReact(target.message.id, it) },
                 onReply = { beginReply(target.text) },
