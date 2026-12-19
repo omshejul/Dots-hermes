@@ -104,6 +104,52 @@ class Check(IsolatedAsyncioTestCase):
             self.assertEqual(h.whatsapp(root,self.now),[])
 
 
+    @patch.object(h, "allowed", return_value=True)
+    @patch.object(h, "collect")
+    async def test_inbox_slots_and_independent_retry(self, collect, guard):
+        start = int(self.now.timestamp())
+        collect.side_effect = [{"whatsapp":[]}, {"gmail":[], "whatsapp":[]},
+                               {"whatsapp":[]}, {"gmail":[], "whatsapp":[]}]
+        for offset in [0, 300, 1800, 7200]:
+            with patch.object(h.time, "time", return_value=start + offset):
+                await h.tick(self.r)
+        windows = [call.args[2] for call in collect.call_args_list]
+        self.assertEqual(windows[0], {"gmail":start-7200, "whatsapp":start-7200})
+        self.assertEqual(windows[1], {"gmail":start-7200})
+        self.assertEqual(windows[2], {})
+        self.assertEqual(windows[3], {"gmail":start+180, "whatsapp":start-120})
+        self.r.a.send.assert_not_awaited()
+
+    @patch.object(h, "allowed", return_value=True)
+    @patch.object(h, "collect", return_value={"gmail":[(False,"e","Email")],
+                                             "whatsapp":[(False,"w","WhatsApp")]})
+    async def test_overnight_batch_and_dedup(self, collect, guard):
+        start = int(self.now.replace(hour=6).timestamp())
+        for offset in [0, 7200, 14400]:
+            with patch.object(h.time, "time", return_value=start + offset):
+                await h.tick(self.r)
+            if not offset:
+                self.r.a.send.assert_not_awaited()
+        self.assertEqual(collect.call_args_list[1].args[2]["gmail"], start - 7200)
+        self.r.a.send.assert_awaited_once_with("owner", "WhatsApp\nEmail")
+
+    @patch("dots.reminder_voice.isolated_reply", return_value="0:change")
+    @patch.object(h, "google")
+    def test_email_review(self, google, answer):
+        google.return_value = {"messages":[dict(id="1", subject="private", body="secret",
+                                                **{"from":"Nina <n@example.org>"})]}
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            (home/"config.yaml").write_text("model: {default: sol}")
+            result = h.gmail(home, self.now, 123, set())
+            self.assertEqual(result, [(False, h.key("gmail","1"), "Email from Nina mentions a change of plans.")])
+            self.assertIn("after:123", google.call_args.args[4])
+            self.assertEqual(h.gmail(home, self.now, 123, {result[0][1]}), [])
+            answer.assert_called_once()
+            answer.return_value = "0:reply,send a message"
+            self.assertEqual(h.gmail(home, self.now, 123, set()), [])
+
+
 class ScheduleTest(IsolatedAsyncioTestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:", isolation_level=None)
