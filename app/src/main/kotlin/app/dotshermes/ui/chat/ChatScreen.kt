@@ -68,6 +68,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -129,9 +131,7 @@ fun AgentActivity.toMood(): DotMood = when (this) {
 @Composable
 private fun AgentActivity.statusLabel(): String = when (this) {
     AgentActivity.Idle, AgentActivity.Reacting -> stringResource(R.string.status_online)
-    AgentActivity.Thinking -> stringResource(R.string.status_thinking)
-    AgentActivity.Typing -> stringResource(R.string.status_typing)
-    is AgentActivity.Working -> label
+    AgentActivity.Thinking, AgentActivity.Typing, is AgentActivity.Working -> stringResource(R.string.status_typing)
 }
 
 /** Micro et lecteur : état et actions, regroupés pour ne pas alourdir la signature de l'écran. */
@@ -185,6 +185,8 @@ fun ChatScreen(
     val prefs = Dictation.prefs(context)
     val scope = rememberCoroutineScope()
     var uploading by remember { mutableStateOf(false) }
+    var reply by rememberSaveable(agent, activeChat) { mutableStateOf<String?>(null) }
+    fun withReply(body: String) = reply?.let { "> $it\n\n$body" } ?: body
     var draft by rememberSaveable(agent, activeChat) {
         mutableStateOf(if (activeChat == MAIN_CHAT) prefs.getString("draft-$agent", "").orEmpty() else "")
     }
@@ -223,17 +225,20 @@ fun ChatScreen(
     val newestToolsKey = state.rows.firstOrNull { it is ChatRow.Tools }?.key
 
     fun attach(uri: Uri) {
-        onSendFile(uri, draft) { Toast.makeText(context, R.string.chat_file_too_big, Toast.LENGTH_SHORT).show() }
+        onSendFile(uri, withReply(draft)) { Toast.makeText(context, R.string.chat_file_too_big, Toast.LENGTH_SHORT).show() }
+        reply = null
         draft = ""
         suggestionsOpen = false
     }
 
     fun submit(text: String) {
-        if (text.length > 16000) {
+        val outgoing = withReply(text)
+        if (outgoing.length > 16000) {
             Toast.makeText(context, "Please send this in shorter parts. Your draft is still here.", Toast.LENGTH_LONG).show()
             return
         }
-        onSend(text)
+        onSend(outgoing)
+        reply = null
         draft = ""
         suggestionsOpen = false
     }
@@ -258,6 +263,12 @@ fun ChatScreen(
                             is ChatRow.Day -> DaySeparator(dayLabel(row))
                             is ChatRow.Bubble -> MessageRow(
                                 row = row,
+                                onReply = { text ->
+                                    reply = text.lineSequence().joinToString(" ") { it.trim() }.trim().let {
+                                        if (it.length > 240) it.take(240) + "…" else it
+                                    }
+                                    suggestionsOpen = false
+                                },
                                 speakerLook = if (row.showSpeaker) lookFor(row.message) else null,
                                 onReact = { emoji -> onReact(row.message.id, emoji) },
                                 onApproval = { approved -> onApproval(row.message.id, approved) },
@@ -325,6 +336,18 @@ fun ChatScreen(
                     }
                 }
             }
+            reply?.let { quote ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+                    .background(Ink.AgentBubble, RoundedCornerShape(16.dp)).padding(start = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                        Text("Replying to", style = MaterialTheme.typography.labelMedium, color = palette.deep)
+                        Text(quote, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium, color = Ink.Primary)
+                    }
+                    androidx.compose.material3.TextButton(onClick = { reply = null }) { Text("Cancel", color = palette.deep) }
+                }
+            }
             Composer(
                 zenSettings = if (appearance.zenMode) ({ suggestionsOpen = false; onOpenAgent() }) else null,
                 draft = draft,
@@ -338,12 +361,12 @@ fun ChatScreen(
                 onAlbum = { uris ->
                     val id = agent
                     if (id != null && !uploading && activeChat == MAIN_CHAT) {
-                        val caption = draft
+                        val caption = withReply(draft)
                         suggestionsOpen = false
                         uploading = true
                         scope.launch {
                             if (app.dotshermes.attach.sendAlbum(context, id, uris, caption)) {
-                                if (draft == caption) draft = ""
+                                if (withReply(draft) == caption) { draft = ""; reply = null }
                             } else Toast.makeText(context, "Couldn’t confirm delivery. Check the chat before retrying.", Toast.LENGTH_LONG).show()
                             uploading = false
                         }
@@ -395,6 +418,9 @@ private fun ChatHeader(
     otherAgentsUnread: Int = 0,
 ) {
     val palette = LocalDotPalette.current
+    val shadow = with(LocalDensity.current) {
+        Shadow(Color.Black.copy(alpha = if (Ink.dark) 0.95f else 0.24f), Offset(0f, 1.dp.toPx()), 4.dp.toPx())
+    }
     Column(
         modifier
             .fillMaxWidth()
@@ -423,7 +449,7 @@ private fun ChatHeader(
                 ClayDot(palette, Modifier.size(68.dp), mood = activity.toMood(), accessory = appearance.accessory, species = appearance.species)
             }
             if (appearance.zenMode || onOpenAgents == null) {
-                Text(name, style = MaterialTheme.typography.titleSmall, color = Ink.Primary)
+                Text(name, style = MaterialTheme.typography.titleSmall.copy(shadow = shadow), color = Ink.Primary)
             } else {
                 // Changer d'agent (un autre profil Hermes) : par le nom, à part de la mascotte et du « … »,
                 // qui restent ceux des dots de l'agent affiché.
@@ -435,7 +461,7 @@ private fun ChatHeader(
                         .clickable(onClickLabel = switchLabel, onClick = onOpenAgents)
                         .padding(start = 8.dp, end = 2.dp),
                 ) {
-                    Text(name, style = MaterialTheme.typography.titleSmall, color = Ink.Primary)
+                    Text(name, style = MaterialTheme.typography.titleSmall.copy(shadow = shadow), color = Ink.Primary)
                     Icon(Icons.Rounded.ExpandMore, switchLabel, tint = Ink.Secondary, modifier = Modifier.size(18.dp))
                     if (otherAgentsUnread > 0) {
                         Box(Modifier.size(8.dp).background(Ink.Danger, CircleShape))
@@ -448,7 +474,6 @@ private fun ChatHeader(
                     appearance.zenMode && connection == null -> stringResource(R.string.conn_offline)
                     appearance.zenMode && connection?.online != true -> stringResource(R.string.conn_reconnecting)
                     appearance.zenMode && connection?.demo == true -> stringResource(R.string.conn_demo)
-                    appearance.zenMode && activity is AgentActivity.Working -> AgentActivity.Thinking.statusLabel()
                     else -> speakingName?.let { stringResource(R.string.room_speaking, it) } ?: activity.statusLabel()
                 },
                 transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
@@ -456,7 +481,7 @@ private fun ChatHeader(
             ) { label ->
                 Text(
                     label,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(shadow = shadow),
                     color = if (activity == AgentActivity.Idle || activity == AgentActivity.Reacting) Ink.Secondary else palette.deep,
                     maxLines = 1,
                 )

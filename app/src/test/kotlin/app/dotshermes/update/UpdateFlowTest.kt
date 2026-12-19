@@ -41,9 +41,12 @@ class UpdateFlowTest {
                 .code(200).message("OK").body(bytes.toResponseBody()).build()
         }.build()
         val updater = AppUpdater(context, client, enabled = true) { "test" }
+        assertFalse(updater.updateRequired.value)
         val release = Release("99.0.1", apk.size.toLong(), hash)
         assertEquals(release, updater.check())
         assertEquals(UpdateState.Available(release), updater.state.value)
+        assertTrue(updater.updateRequired.value)
+        assertTrue(AppUpdater(context, client, enabled = true) { "test" }.updateRequired.value)
         assertEquals(release, updater.check())
         assertEquals(2, checks)
         assertEquals(1, downloads)
@@ -55,6 +58,7 @@ class UpdateFlowTest {
         broken = true
         assertNull(updater.check())
         assertTrue(updater.state.value is UpdateState.Failed)
+        assertTrue(updater.updateRequired.value)
         broken = false
         assertEquals(release, updater.check())
         assertEquals(3, downloads)

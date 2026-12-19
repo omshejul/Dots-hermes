@@ -74,6 +74,53 @@ class ZenRenderTest {
         Assert.assertEquals(bounds, title.getUnclippedBoundsInRoot())
     }
 
+    @Test fun requiredUpdateHasNoSkipAndCanRetry() {
+        val release = app.dotshermes.update.Release("99.0.1", 5L, "test")
+        val state = mutableStateOf<app.dotshermes.update.UpdateState>(app.dotshermes.update.UpdateState.Available(release))
+        var taps = 0
+        rule.setContent {
+            DotsTheme(DotAppearance().palette) {
+                app.dotshermes.ui.update.UpdateDialog(state.value, { taps++ }, {})
+            }
+        }
+        rule.onNodeWithText("Later").assertDoesNotExist()
+        rule.onNodeWithText("Update").performClick()
+        rule.runOnIdle { state.value = app.dotshermes.update.UpdateState.Failed(null, "Offline") }
+        rule.onNodeWithText("Retry").performClick()
+        rule.onNodeWithText("Close").assertDoesNotExist()
+        Assert.assertEquals(2, taps)
+    }
+
+    @Test fun tapToCopyAndReply() {
+        AppContainer.init(RuntimeEnvironment.getApplication())
+        val messages = listOf(ChatMessage("u", Sender.User, MessageContent.Text("Lunch?"), Instant.now()),
+            ChatMessage("a", Sender.Agent, MessageContent.Text("How about three?"), Instant.now()))
+        val state = ChatUiState(activity = AgentActivity.Idle, rows = buildChatRows(messages, AgentActivity.Idle, zenMode = true))
+        var sent = ""
+        lateinit var view: android.view.View
+        rule.setContent {
+            view = LocalView.current
+            DotsTheme(DotAppearance().palette, dark = true) {
+                ChatScreen(state, ConnectionState.Connected("test",31), DotAppearance(), {sent = it}, {_,_->}, {_,_->}, {_,_->}, {},
+                    VoiceControls(null, Playback(), {true}, {}, {}, {}, {_,_->}))
+            }
+        }
+        rule.onNodeWithText("Lunch?").performTouchInput { click() }
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithText("Copy").performClick()
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithText("How about three?").performTouchInput { click() }
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithText("Reply").performClick()
+        rule.onNodeWithText("Replying to").assertIsDisplayed()
+        rule.onNode(hasSetTextAction()).performTextInput("Perfect")
+        rule.mainClock.advanceTimeBy(600)
+        captureView(view, "reply")
+        rule.onNodeWithContentDescription("Send").performClick()
+        rule.onNodeWithText("Replying to").assertDoesNotExist()
+        Assert.assertEquals("> How about three?\n\nPerfect", sent)
+    }
+
     @Test fun settingsKeepMenakaAfterUpgrade() {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("legacy", 0).edit().putString("species", "Nuage")
@@ -150,6 +197,8 @@ class ZenRenderTest {
             rule.onNodeWithText("Menaka").assertIsDisplayed()
             captureView(view, "$label-$compact")
         }
+        rule.onNodeWithContentDescription("Typing…").assertIsDisplayed()
+        rule.onNodeWithText("Typing…").assertIsDisplayed()
         capture("zen")
         rule.onNodeWithContentDescription("Attachments and settings").performClick()
         for (button in listOf("Photos","Video","Files","Settings")) rule.onNodeWithText(button).assertIsDisplayed()

@@ -333,8 +333,8 @@
     <string name="update_notif_available_text">Tap to install the update.</string>
     <string name="update_notif_updated_title">Menaka updated to %1$s</string>
     <string name="update_notif_updated_text">Tap to open the app.</string>
-    <string name="update_title">Update available</string>
-    <string name="update_available_text">Version %1$s is ready (you have %2$s). It installs over this one: your conversations and settings stay.</string>
+    <string name="update_title">Update required</string>
+    <string name="update_available_text">Install Menaka %1$s to continue. Your chats and settings will stay in place.</string>
     <string name="update_permission_title">One more step</string>
     <string name="update_permission_text">Android needs your OK once: allow Menaka to install apps, then come back here. The update will continue on its own.</string>
     <string name="update_downloading">Downloading… %1$d %%</string>

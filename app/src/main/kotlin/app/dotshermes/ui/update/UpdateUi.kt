@@ -20,36 +20,26 @@ import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
 import kotlin.math.roundToInt
 
-/**
- * Dialogue de mise à jour : il suit [state] de la proposition jusqu'à l'installation. Pendant le
- * téléchargement, « Masquer » le ferme sans rien interrompre.
- */
 @Composable
 fun UpdateDialog(
     state: UpdateState,
-    currentVersion: String,
     onUpdate: () -> Unit,
-    onLater: () -> Unit,
     onOpenSettings: () -> Unit,
-    onClose: () -> Unit,
 ) {
     val palette = LocalDotPalette.current
     val title: String
     val confirm: Pair<String, () -> Unit>?
-    val dismiss: Pair<String, () -> Unit>
     val body: @Composable () -> Unit
     when (state) {
         is UpdateState.Available -> {
             title = stringResource(R.string.update_title)
-            body = { Text(stringResource(R.string.update_available_text, state.release.version, currentVersion)) }
+            body = { Text(stringResource(R.string.update_available_text, state.release.version)) }
             confirm = stringResource(R.string.update_action_install) to onUpdate
-            dismiss = stringResource(R.string.update_action_later) to onLater
         }
         is UpdateState.NeedsPermission -> {
             title = stringResource(R.string.update_permission_title)
             body = { Text(stringResource(R.string.update_permission_text)) }
             confirm = stringResource(R.string.update_action_open_settings) to onOpenSettings
-            dismiss = stringResource(R.string.update_action_later) to onLater
         }
         is UpdateState.Downloading -> {
             title = stringResource(R.string.update_title)
@@ -65,30 +55,36 @@ fun UpdateDialog(
                 }
             }
             confirm = null
-            dismiss = stringResource(R.string.update_action_hide) to onClose
         }
         is UpdateState.Installing -> {
             title = stringResource(R.string.update_title)
             body = { Text(stringResource(R.string.update_installing)) }
             confirm = null
-            dismiss = stringResource(R.string.update_action_hide) to onClose
         }
         is UpdateState.Failed -> {
             title = stringResource(R.string.update_failed_title)
             body = { Text(state.reason) }
-            confirm = if (state.release != null) stringResource(R.string.update_action_retry) to onUpdate else null
-            dismiss = stringResource(R.string.action_close) to onClose
+            confirm = stringResource(R.string.update_action_retry) to onUpdate
         }
-        else -> return
+        UpdateState.Checking -> {
+            title = stringResource(R.string.update_title)
+            body = { Text(stringResource(R.string.update_status_checking)) }
+            confirm = null
+        }
+        UpdateState.Idle, UpdateState.UpToDate -> {
+            title = stringResource(R.string.update_title)
+            body = { Text(stringResource(R.string.update_status_check)) }
+            confirm = stringResource(R.string.update_action_retry) to onUpdate
+        }
     }
     AlertDialog(
-        onDismissRequest = onClose,
+        onDismissRequest = {},
+        properties = androidx.compose.ui.window.DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
         title = { Text(title) },
         text = body,
         confirmButton = {
             confirm?.let { (label, action) -> TextButton(onClick = action) { Text(label, color = palette.deep) } }
         },
-        dismissButton = { TextButton(onClick = dismiss.second) { Text(dismiss.first, color = Ink.Primary) } },
         containerColor = Ink.Raised,
         titleContentColor = Ink.Primary,
         textContentColor = Ink.Secondary,

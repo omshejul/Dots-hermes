@@ -48,7 +48,7 @@ class MainActivity : ComponentActivity() {
             chat?.let { AppContainer.chatRepository.selectChat(it) }
         }
         // Notification « mise à jour disponible » : l'interface ouvre le dialogue.
-        if (intent?.getBooleanExtra(UpdateNotifications.EXTRA_OPEN_UPDATE, false) == true) AppContainer.updater.requestPrompt()
+        if (intent?.getBooleanExtra(UpdateNotifications.EXTRA_OPEN_UPDATE, false) == true) AppContainer.checkOnOpen()
     }
 
     // Refus sans conséquence : l'app marche, on ne reçoit simplement pas de push.

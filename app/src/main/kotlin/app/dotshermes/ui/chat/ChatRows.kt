@@ -104,7 +104,7 @@ fun buildChatRows(
     }
     trail.remaining().forEach(rows::add)
     // En salon, la mascotte de qui parle « écrit » dès qu'il réfléchit : on le regarde prendre la parole.
-    if (activity == AgentActivity.Typing || (speaker != null && activity != AgentActivity.Idle)) rows += ChatRow.Typing(speaker)
+    if (activity != AgentActivity.Idle && activity != AgentActivity.Reacting) rows += ChatRow.Typing(speaker)
     return if (zenMode) rows.asReversed().filterNot { it is ChatRow.Day } else rows.asReversed()
 }
 

@@ -48,7 +48,6 @@ import androidx.compose.ui.res.stringResource
 import app.dotshermes.R
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import app.dotshermes.update.Release
 import app.dotshermes.update.UpdateState
 import app.dotshermes.ui.update.UpdateDialog
 import app.dotshermes.ui.update.updateStatusText
@@ -100,25 +99,11 @@ fun HermesApp(
     // Apparence saisie dans l'éditeur d'un sous-dot (ou du nouveau) : le carrousel l'affiche en direct.
     var editPreview by remember { mutableStateOf<DotAppearance?>(null) }
 
-    // Mise à jour : vérifiée à l'ouverture ; le dialogue s'ouvre pour une nouvelle version (une fois
-    // par version, sauf si l'on touche la notification ou la ligne « Version » des réglages).
     val updater = AppContainer.updater
     val updateState by updater.state.collectAsStateWithLifecycle()
-    val updatePrompt by updater.promptRequested.collectAsStateWithLifecycle()
-    var updateDialog by rememberSaveable { mutableStateOf(false) }
+    val updateRequired by updater.updateRequired.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    LaunchedEffect(updatePrompt, updateState, recording != null) {
-        if (!updatePrompt || recording != null) return@LaunchedEffect
-        when (updateState) {
-            is UpdateState.Available -> {
-                updater.clearPrompt()
-                updateDialog = true
-            }
-            is UpdateState.Failed, UpdateState.UpToDate -> updater.clearPrompt()
-            else -> Unit
-        }
-    }
     // Retour des réglages « sources inconnues » : si l'accord est donné, l'installation reprend seule.
     LifecycleResumeEffect(updateState) {
         val waiting = updateState as? UpdateState.NeedsPermission
@@ -294,10 +279,7 @@ fun HermesApp(
                         onPalette = viewModel::setPalette,
                         appVersion = updater.currentVersion,
                         updateStatus = updateStatusText(updateState, updater.enabled),
-                        onUpdateRow = {
-                            if (updateState is UpdateState.Available || updateState is UpdateState.NeedsPermission) updateDialog = true
-                            else scope.launch { if (updater.check() != null) updateDialog = true }
-                        },
+                        onUpdateRow = { scope.launch { updater.check() } },
                         onDisconnect = {
                             agentSheetOpen = false
                             viewModel.disconnect()
@@ -337,17 +319,17 @@ fun HermesApp(
         if (webPairOpen) {
             WebPairScreen(webPair, appearance, onClose = { webPairOpen = false })
         }
-        if (updateDialog) {
+        // Let a recording finish before taking over the screen.
+        if (updateRequired && recording == null) {
             UpdateDialog(
                 state = updateState,
-                currentVersion = updater.currentVersion,
-                onUpdate = { scope.launch { updater.install(updateRelease(updateState) ?: return@launch) } },
-                onLater = {
-                    updateRelease(updateState)?.let(updater::dismiss)
-                    updateDialog = false
+                onUpdate = {
+                    scope.launch {
+                        val ready = updater.state.value as? UpdateState.Available
+                        if (ready != null) updater.install(ready.release) else updater.check()
+                    }
                 },
                 onOpenSettings = { context.startActivity(updater.permissionSettingsIntent()) },
-                onClose = { updateRelease(updateState)?.let(updater::dismiss); updateDialog = false },
             )
         }
     }
@@ -362,11 +344,4 @@ private fun SystemBarsFor(dark: Boolean) {
         else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         activity.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
     }
-}
-
-private fun updateRelease(state: UpdateState): Release? = when (state) {
-    is UpdateState.Available -> state.release
-    is UpdateState.NeedsPermission -> state.release
-    is UpdateState.Failed -> state.release
-    else -> null
 }

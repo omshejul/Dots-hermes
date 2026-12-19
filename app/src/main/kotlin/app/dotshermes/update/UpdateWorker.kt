@@ -17,8 +17,7 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val updater = AppContainer.updater
         val release = updater.check()
             ?: return if (updater.state.value is UpdateState.Failed && runAttemptCount < 3) Result.retry() else Result.success()
-        if (AppContainer.inForeground) updater.requestPrompt()
-        else if (updater.markNotified(release)) {
+        if (!AppContainer.inForeground && updater.markNotified(release)) {
             UpdateNotifications.showAvailable(applicationContext, release)
         }
         return Result.success()

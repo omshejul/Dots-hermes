@@ -171,7 +171,11 @@ class HermesViewModel(
         combine(activeLook, thread, repository.activity, roomInfo) { look, (messages, tools, hasOlder), activity, room ->
             val appearance = look.appearance
             // Un outil en cours prime sur « Réfléchit… » : l'en-tête dit ce que fait vraiment l'agent.
-            val visibleMessages = if (appearance.zenMode) messages.filterNot { it.isCommandProgress() } else messages
+            val visibleMessages = messages.filterNot {
+                (it.sender == app.dotshermes.data.model.Sender.Agent && (it.content as? app.dotshermes.data.model.MessageContent.Text)?.text?.trim() ==
+                    "Codex thread could not be resumed; starting a new one.") ||
+                    (appearance.zenMode && it.isCommandProgress())
+            }
             val visibleTools = if (appearance.zenMode) emptyList() else tools
             val running = visibleTools.lastOrNull { it.state == ToolState.Running }
             val shown = if (appearance.zenMode && activity is AgentActivity.Working) AgentActivity.Thinking

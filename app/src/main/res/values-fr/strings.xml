@@ -333,8 +333,8 @@
     <string name="update_notif_available_text">Touche pour installer la mise à jour.</string>
     <string name="update_notif_updated_title">Menaka mis à jour en %1$s</string>
     <string name="update_notif_updated_text">Touche pour ouvrir l\'app.</string>
-    <string name="update_title">Mise à jour disponible</string>
-    <string name="update_available_text">La version %1$s est prête (tu as la %2$s). Elle s\'installe par-dessus celle-ci : tes conversations et tes réglages sont conservés.</string>
+    <string name="update_title">Mise à jour requise</string>
+    <string name="update_available_text">Installe Menaka %1$s pour continuer. Tes conversations et réglages seront conservés.</string>
     <string name="update_permission_title">Encore une étape</string>
     <string name="update_permission_text">Android a besoin de ton accord une seule fois : autorise Menaka à installer des applis, puis reviens ici. La mise à jour reprendra toute seule.</string>
     <string name="update_downloading">Téléchargement… %1$d %%</string>

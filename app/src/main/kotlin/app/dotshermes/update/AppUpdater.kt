@@ -56,20 +56,14 @@ class AppUpdater(
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
-    /** La notification « mise à jour disponible » a été touchée : l'interface doit ouvrir le dialogue. */
-    private val _promptRequested = MutableStateFlow(false)
-    val promptRequested: StateFlow<Boolean> = _promptRequested.asStateFlow()
-
     private val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
     private val busy = Mutex()
-
-    fun requestPrompt() {
-        _promptRequested.value = true
-    }
-
-    fun clearPrompt() {
-        _promptRequested.value = false
-    }
+    private val required = MutableStateFlow(
+        enabled && parseRelease(prefs.getString(KEY_CACHED, "").orEmpty())?.let {
+            isNewer(it.version, currentVersion)
+        } == true
+    )
+    val updateRequired = required.asStateFlow()
 
     /** Hermes a-t-il le droit d'installer des applis (réglage « sources inconnues ») ? */
     fun canInstall(): Boolean = context.packageManager.canRequestPackageInstalls()
@@ -90,11 +84,14 @@ class AppUpdater(
                 }
             }
             if (!isNewer(release.version, currentVersion)) {
+                prefs.edit().remove(KEY_CACHED).apply()
+                required.value = false
                 _state.value = UpdateState.UpToDate
                 return null
             }
-            withContext(Dispatchers.IO) { download(release) }
+            required.value = true
             prefs.edit().putString(KEY_CACHED, "${release.version} ${release.apkSize} ${release.sha256}").apply()
+            withContext(Dispatchers.IO) { download(release) }
             _state.value = UpdateState.Available(release)
             return release
         } catch (e: IOException) {
@@ -108,10 +105,6 @@ class AppUpdater(
         }
     }
 
-    fun dismiss(release: Release) {
-        if ((_state.value as? UpdateState.NeedsPermission)?.release == release) _state.value = UpdateState.Available(release)
-    }
-
     /** La notification « mise à jour disponible » ne part qu'une fois par version. */
     fun markNotified(release: Release): Boolean {
         if (prefs.getString(KEY_NOTIFIED, null) == release.version) return false
@@ -123,6 +116,7 @@ class AppUpdater(
     suspend fun install(release: Release) {
         if (!busy.tryLock()) return
         try {
+            if (_state.value is UpdateState.Installing) return
             if (!canInstall()) {
                 _state.value = UpdateState.NeedsPermission(release)
                 return

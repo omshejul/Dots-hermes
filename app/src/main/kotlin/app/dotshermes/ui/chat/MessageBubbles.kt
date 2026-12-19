@@ -12,6 +12,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -88,6 +94,7 @@ fun MessageRow(
     onTakeover: () -> Unit = {},
     /** Salon de groupe : la mascotte de qui parle, posée au-dessus de la bulle ; null hors salon. */
     speakerLook: DotAppearance? = null,
+    onReply: (String) -> Unit = {},
 ) {
     val message = row.message
     val fromUser = message.sender == Sender.User
@@ -97,7 +104,7 @@ fun MessageRow(
     ) {
         speakerLook?.let { SpeakerHeader(it) }
         when (val content = message.content) {
-            is MessageContent.Text -> TextBubble(message, content.text, fromUser, row.groupedWithPrev, row.groupedWithNext, onReact)
+            is MessageContent.Text -> TextBubble(message, content.text, fromUser, row.groupedWithPrev, row.groupedWithNext, onReact, onReply)
             is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f))
             is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f))
             is MessageContent.Clarify -> ClarifyCard(content, onClarify, Modifier.fillMaxWidth(0.86f))
@@ -136,7 +143,10 @@ private fun TextBubble(
     groupedWithPrev: Boolean,
     groupedWithNext: Boolean,
     onReact: (String) -> Unit,
+    onReply: (String) -> Unit,
 ) {
+    val clipboard = LocalClipboardManager.current
+    var actions by remember(message.id) { mutableStateOf(false) }
     val palette = LocalDotPalette.current
     val haptics = LocalHapticFeedback.current
     var pickerOpen by remember { mutableStateOf(false) }
@@ -176,7 +186,7 @@ private fun TextBubble(
                 // combinedClickable SANS onLongClick : c'était lui qui volait l'appui long
                 // au SelectionContainer (le picker d'émojis s'ouvrait au lieu du sélecteur).
                 .combinedClickable(
-                    onClick = {},
+                    onClick = { actions = true },
                     onDoubleClick = { onReact("❤️") },
                 )
                 .pointerInput(Unit) {
@@ -216,6 +226,16 @@ private fun TextBubble(
                     }
                 }
             }
+        }
+        DropdownMenu(expanded = actions, onDismissRequest = { actions = false }, containerColor = Ink.Raised) {
+            DropdownMenuItem(text = { Text("Copy", color = Ink.Primary) }, onClick = {
+                actions = false
+                clipboard.setText(AnnotatedString(text))
+            })
+            DropdownMenuItem(text = { Text("Reply", color = Ink.Primary) }, onClick = {
+                actions = false
+                onReply(text)
+            })
         }
         if (reactions.isNotEmpty()) {
             // Comme dans Dots : la réaction mord sur le coin supérieur, côté opposé à l'alignement.
@@ -316,9 +336,11 @@ fun TypingBubble(speaker: DotAppearance? = null) {
 
 @Composable
 private fun TypingDots() {
+    val typing = stringResource(R.string.status_typing)
     val transition = rememberInfiniteTransition(label = "typing")
     Row(
         modifier = Modifier
+            .semantics { contentDescription = typing }
             .clip(RoundedCornerShape(20.dp))
             .background(Ink.AgentBubble)
             .padding(horizontal = 16.dp, vertical = 15.dp),

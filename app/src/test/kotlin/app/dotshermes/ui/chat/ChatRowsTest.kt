@@ -88,7 +88,7 @@ class ChatRowsTest {
         val rows = buildChatRows(listOf(msg("u", Sender.User, 9, 0)), AgentActivity.Thinking, zone, today, speaker = "pebble")
         assertEquals(ChatRow.Typing("pebble"), rows.first())
         val plain = buildChatRows(listOf(msg("u", Sender.User, 9, 0)), AgentActivity.Thinking, zone, today)
-        assertTrue(plain.none { it is ChatRow.Typing })
+        assertEquals(ChatRow.Typing(), plain.first())
     }
 
     @Test
@@ -141,7 +141,8 @@ class ChatRowsTest {
             AgentActivity.Thinking, zone, today,
             tools = listOf(tool("t1", "u", 9, 1, ToolState.Running)),
         )
-        val live = rows.first() as ChatRow.Tools
+        assertEquals(ChatRow.Typing(), rows.first())
+        val live = rows[1] as ChatRow.Tools
         assertTrue(live.running)
     }
 }

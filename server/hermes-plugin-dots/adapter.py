@@ -1814,6 +1814,10 @@ class DotsAdapter(BasePlatformAdapter):
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
         chat = self._known(chat_id)
+        if (self._agent_name == "Menaka" and chat == OWNER and
+                content.strip() == "Codex thread could not be resumed; starting a new one."):
+            # Hermes already records this in its server log. It is not a chat reply.
+            return SendResult(success=True, message_id=self._turns.get(chat))
         # A follow-up already replaces the running turn. Skip only the stock
         # acknowledgement (including its optional onboarding tip), never failures.
         if content.partition("\n")[0].strip() == "⚡ Interrupting current task. I'll respond to your message shortly.":

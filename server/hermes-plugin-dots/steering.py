@@ -10,6 +10,24 @@ def install(runner):
     # Scope the hook to this runner and Dots only. Never mutate Hermes classes.
     if getattr(runner, "_menaka_steer", False):
         return
+    # Hermes normally releases evicted clients asynchronously. On a cache
+    # rebuild the replacement can reach thread/resume before the old writer
+    # exits. Release only this idle Dots client's writer in the turn worker.
+    spawn = getattr(runner, "_spawn_release_thread", None)
+    if spawn:
+        def release(target, args, name, **kwargs):
+            if (name.startswith("agent-xproc-evict-") and args
+                    and kwargs.get("session_key") == "agent:main:dots:dm:owner"):
+                old = args[0]
+                session = getattr(old, "_codex_session", None)
+                if session is not None and not getattr(session, "_active_turn_id", None):
+                    try:
+                        old._close_codex_session()
+                    except Exception:
+                        log.exception("Menaka could not retire the previous Codex client")
+            return spawn(target, args, name, **kwargs)
+        runner._spawn_release_thread = release
+
     original = runner._busy_skill_turn
 
     async def handle(event, source, session_key, adapter=None):

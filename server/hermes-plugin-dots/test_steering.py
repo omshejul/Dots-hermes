@@ -54,3 +54,21 @@ class Steering(IsolatedAsyncioTestCase):
         self.source.platform.value = 'other'
         self.assertEqual(await self.send(), (False, None))
         self.original.assert_awaited_once()
+
+
+class ReleaseTests(IsolatedAsyncioTestCase):
+    def test_release_only_idle_owner_before_replacement(self):
+        events = []
+        runner = NS(_busy_skill_turn=AsyncMock(),
+                    _spawn_release_thread=lambda *a, **kw: events.append("spawn"))
+        install(runner)
+        session = NS(_active_turn_id=None)
+        agent = NS(_codex_session=session, _close_codex_session=lambda: events.append("close"))
+        def evict(key):
+            runner._spawn_release_thread(Mock(), (agent,), "agent-xproc-evict-owner",
+                                         session_key=key, inline_fallback=True)
+        evict("other")
+        evict("agent:main:dots:dm:owner")
+        session._active_turn_id = "live"
+        evict("agent:main:dots:dm:owner")
+        self.assertEqual(events, ["spawn", "close", "spawn", "spawn"])

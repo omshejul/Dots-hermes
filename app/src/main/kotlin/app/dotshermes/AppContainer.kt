@@ -48,8 +48,7 @@ object AppContainer {
         if (agents.store.agents.value.isEmpty()) return
         appScope.launch {
             val release = updater.check() ?: return@launch
-            if (inForeground) updater.requestPrompt()
-            else if (updater.markNotified(release)) app.dotshermes.update.UpdateNotifications.showAvailable(appContext, release)
+            if (!inForeground && updater.markNotified(release)) app.dotshermes.update.UpdateNotifications.showAvailable(appContext, release)
         }
     }
 
