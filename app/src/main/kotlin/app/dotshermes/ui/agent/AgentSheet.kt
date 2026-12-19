@@ -100,7 +100,7 @@ fun AgentSettings(
                 ) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
                         Text("Zen mode", color = Ink.Primary)
-                        Text("Keep commands and connection details out of chat. You’ll still see approval requests.",
+                        Text("Show only messages and the composer. Tap + for settings.",
                             style = MaterialTheme.typography.bodySmall, color = Ink.Secondary)
                     }
                     androidx.compose.material3.Switch(checked = appearance.zenMode, onCheckedChange = onZenMode)

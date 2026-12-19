@@ -88,6 +88,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -209,14 +210,17 @@ fun ChatScreen(
     val headerHeight = with(LocalDensity.current) { headerHeightPx.toDp() }
 
     Box(Modifier.fillMaxSize().background(Ink.Surface)) {
-        Box(Modifier.fillMaxWidth().height(320.dp).background(Brush.verticalGradient(listOf(palette.light, Ink.Surface))))
-        Column(Modifier.fillMaxSize().imePadding()) {
+        if (!appearance.zenMode) Box(Modifier.fillMaxWidth().height(320.dp).background(Brush.verticalGradient(listOf(palette.light, Ink.Surface))))
+        Column(Modifier.fillMaxSize().imePadding().then(if (appearance.zenMode) Modifier.statusBarsPadding() else Modifier)) {
+            if (appearance.zenMode && (connection?.online != true || connection.demo)) {
+                Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) { ConnectionPill(connection) }
+            }
           Box(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerHeight, bottom = 12.dp),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = if (appearance.zenMode) 12.dp else headerHeight, bottom = 12.dp),
             ) {
                 items(state.rows, key = { it.key }, contentType = { it::class }) { row ->
                     Box(Modifier.animateItem().fillMaxWidth()) {
@@ -245,7 +249,7 @@ fun ChatScreen(
                     }
                 }
             }
-            ChatHeader(
+            if (!appearance.zenMode) ChatHeader(
                 state.agentName, state.activity, connection, appearance, onOpenAgent,
                 Modifier.onSizeChanged { headerHeightPx = it.height },
                 onOpenActivity = onOpenActivity,
@@ -265,6 +269,7 @@ fun ChatScreen(
             )
           }
             Composer(
+                zenSettings = if (appearance.zenMode) ({ suggestionsOpen = false; onOpenAgent() }) else null,
                 draft = draft,
                 onDraftChange = { draft = it },
                 agentName = state.agentName,
@@ -332,7 +337,7 @@ private fun ChatHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (!appearance.zenMode || connection?.online != true || connection.demo) ConnectionPill(connection)
+            ConnectionPill(connection)
         }
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -366,7 +371,7 @@ private fun ChatHeader(
                     }
                 }
             }
-            if (!appearance.zenMode || activity != AgentActivity.Idle) AnimatedContent(
+            AnimatedContent(
                 // En plein débat, l'en-tête annonce qui a la parole ; le dot de la conversation reste au centre.
                 targetState = speakingName?.let { stringResource(R.string.room_speaking, it) } ?: activity.statusLabel(),
                 transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
@@ -381,7 +386,7 @@ private fun ChatHeader(
             }
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-            if (!appearance.zenMode) CircleIconButton(Icons.Rounded.Insights, stringResource(R.string.activity_title), onOpenActivity, container = Ink.Raised.copy(alpha = 0.85f))
+            CircleIconButton(Icons.Rounded.Insights, stringResource(R.string.activity_title), onOpenActivity, container = Ink.Raised.copy(alpha = 0.85f))
             Box {
                 CircleIconButton(Icons.Rounded.MoreHoriz, stringResource(R.string.cd_my_dots), onOpenAgent, container = Ink.Raised.copy(alpha = 0.85f))
                 if (otherUnread > 0) {
@@ -435,6 +440,7 @@ private fun DaySeparator(label: String) {
 
 @Composable
 private fun Composer(
+    zenSettings: (() -> Unit)?,
     draft: String,
     onDraftChange: (String) -> Unit,
     agentName: String,
@@ -476,6 +482,7 @@ private fun Composer(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(top = 10.dp),
             ) {
+                if (zenSettings != null) item { AttachChip(Icons.Rounded.Settings, "Settings", zenSettings) }
                 item {
                     AttachChip(Icons.Rounded.PhotoLibrary, stringResource(R.string.attach_photo)) {
                         pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
@@ -483,7 +490,7 @@ private fun Composer(
                 }
                 item { AttachChip(Icons.Rounded.AttachFile, stringResource(R.string.attach_file)) { pickDocument.launch(arrayOf("*/*")) } }
                 if (canOpenRoom) item { AttachChip(Icons.Rounded.Groups, stringResource(R.string.room_chip), onClick = onOpenRoom) }
-                items(suggestions) { suggestion ->
+                if (zenSettings == null) items(suggestions) { suggestion ->
                     Text(
                         suggestion,
                         style = MaterialTheme.typography.bodyMedium,

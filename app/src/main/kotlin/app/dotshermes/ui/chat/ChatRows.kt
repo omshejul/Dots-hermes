@@ -66,10 +66,11 @@ fun buildChatRows(
     hasOlder: Boolean? = null,
     /** Salon : le sous-dot qui parle en ce moment, montré dans la bulle « écrit… ». */
     speaker: String? = null,
+    zenMode: Boolean = false,
 ): List<ChatRow> {
     val rows = ArrayList<ChatRow>(messages.size + 8)
     // null : pas d'historique paginé (démo) ; sinon, une ligne de tête pour charger ou dire « début ».
-    if (hasOlder != null && messages.isNotEmpty()) rows += ChatRow.Older(hasOlder)
+    if (hasOlder != null && (!zenMode || hasOlder) && (messages.isNotEmpty() || hasOlder)) rows += ChatRow.Older(hasOlder)
     val lastUserId = messages.lastOrNull { it.sender == Sender.User }?.id
     val trail = ToolTrail(tools)
     var openTurn: String? = null
@@ -96,7 +97,7 @@ fun buildChatRows(
             message = message,
             groupedWithPrev = tools == null && previous != null && sameGroup(previous, message, zone),
             groupedWithNext = next != null && sameGroup(message, next, zone) && trail.isEmptyBefore(next.turn, next.sentAt),
-            showReceipt = message.id == lastUserId,
+            showReceipt = !zenMode && message.id == lastUserId,
             afterTools = tools != null,
             showSpeaker = inRoom && (!sameVoice || tools != null),
         )
@@ -104,7 +105,7 @@ fun buildChatRows(
     trail.remaining().forEach(rows::add)
     // En salon, la mascotte de qui parle « écrit » dès qu'il réfléchit : on le regarde prendre la parole.
     if (activity == AgentActivity.Typing || (speaker != null && activity != AgentActivity.Idle)) rows += ChatRow.Typing(speaker)
-    return rows.asReversed()
+    return if (zenMode) rows.asReversed().filterNot { it is ChatRow.Day } else rows.asReversed()
 }
 
 /** Outils regroupés par tour et triés : chaque réponse de l'agent « consomme » ceux lancés avant elle. */

@@ -181,8 +181,8 @@ class HermesViewModel(
             ChatUiState(
                 agentName = appearance.displayName,
                 activity = shown,
-                rows = buildChatRows(visibleMessages, activity, tools = visibleTools, hasOlder = hasOlder, speaker = room.speaker),
-                messageCount = visibleMessages.size,
+                rows = buildChatRows(visibleMessages, activity, tools = visibleTools, hasOlder = hasOlder, speaker = room.speaker, zenMode = appearance.zenMode),
+                messageCount = messages.size,
                 room = room.invited,
                 roomCandidates = room.candidates,
                 speakerLooks = room.looks,

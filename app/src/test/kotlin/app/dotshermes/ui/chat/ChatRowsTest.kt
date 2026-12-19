@@ -100,6 +100,16 @@ class ChatRowsTest {
         assertFalse(msg("Here is your command: ls", Sender.Agent, 9, 0).isCommandProgress())
     }
 
+    @Test
+    fun `zen keeps the conversation without dates receipts or start banners`() {
+        val rows = buildChatRows(listOf(msg("u", Sender.User, 9, 0), msg("a", Sender.Agent, 9, 2)),
+            AgentActivity.Idle, zone, today, hasOlder = false, zenMode = true)
+        assertEquals(listOf("a", "u"), rows.map { it.key })
+        assertTrue(rows.all { it is ChatRow.Bubble && !it.showReceipt })
+        assertTrue(buildChatRows(emptyList(), AgentActivity.Idle, hasOlder = true, zenMode = true)
+            .single() is ChatRow.Older)
+    }
+
     private fun tool(id: String, turn: String, hour: Int, minute: Int, state: ToolState = ToolState.Done) =
         ToolCall(id, turn, ToolKind.Terminal, "Exécute une commande", "ls", state, today.atTime(hour, minute).toInstant(zone))
 
