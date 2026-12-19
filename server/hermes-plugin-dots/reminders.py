@@ -236,6 +236,11 @@ class Reminders:
         self.previous_profile = None
 
     def last_prompt(self):
+        for event in reversed(self.hist.page("owner", None, 8)[0]):
+            if event.get("role") == "agent" and event.get("type") == "message":
+                if event.get("personal_check"):
+                    return " Your last private check-in (context only): " + json.dumps(event.get("text", "")[:180])
+                break
         row = self.db.execute(
             "SELECT batch FROM tasks WHERE batch IS NOT NULL ORDER BY last DESC LIMIT 1"
         ).fetchone()

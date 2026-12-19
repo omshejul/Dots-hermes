@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PresencePolicyTest {
+    @Test fun personalCheckTiming() {
+        assertNull(careDelay(0, 14_399_999))
+        assertEquals(900_000L, careDelay(0, 14_400_000))
+        assertEquals(90_000L, careDelay(14, Long.MAX_VALUE))
+        for (hour in listOf(4, 8, 21, 23)) assertNull(careDelay(hour, Long.MAX_VALUE))
+    }
     @Test fun noTaskNoWake() = assertNull(nextCheck(0, 0, 100))
     @Test fun dueWhileUsingPhone() {
         assertEquals(500L, nextCheck(1500, 0, 1000))

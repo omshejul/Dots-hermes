@@ -18,3 +18,11 @@ internal fun missingAccess(alerts: Boolean, enabled: Boolean, battery: Boolean) 
     if (!enabled) add(Access.DETECTION)
     if (!battery) add(Access.BATTERY)
 }
+
+// A notification lighting up the lock screen never starts this timer.
+internal fun careDelay(hour: Int, elapsed: Long): Long? = when {
+    elapsed < 4 * 3_600_000L -> null
+    hour in 0..3 -> 900_000L
+    hour in 9..20 -> 90_000L
+    else -> null
+}

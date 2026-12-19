@@ -940,13 +940,20 @@ class DotsAdapter(BasePlatformAdapter):
         elif kind == "place_message" and hasattr(self, "places") and self._clients[ws].get("web") is None:
             self._clients[ws]["foreground"] = False
             await self.places.message(frame, ws)
-        elif kind in ("reminder_check", "reminder_edit", "reminder_action", "dictate", "album"):
+        elif kind in ("personal_check", "personal_send", "reminder_check", "reminder_edit", "reminder_action", "dictate", "album"):
             if self._clients[ws].get("web") is not None or not hasattr(self, "reminders"):
                 return
             self._clients[ws]["foreground"] = False
             result = {"type":"mobile_result", "ref":frame.get("ref"), "ok":False}
             try:
-                if kind == "dictate":
+                if kind == "personal_check":
+                    from .care import prepare
+                    result["ticket"] = await prepare(self.reminders, frame.get("night") is True)
+                    result["ok"] = True
+                elif kind == "personal_send":
+                    from .care import deliver
+                    result["ok"] = await deliver(self.reminders, frame.get("ticket"))
+                elif kind == "dictate":
                     from .dictation import transcribe
                     result["text"] = await transcribe(frame["audio"])
                     result["ok"] = bool(result["text"])
@@ -1868,6 +1875,7 @@ class DotsAdapter(BasePlatformAdapter):
         event = self._history.add({
             "type": "message", "id": uuid.uuid4().hex, "role": "agent", "turn": self._turns.get(chat), "chat": chat,
             "text": content[:MAX_MESSAGE_LENGTH], "ts": _now_ms(), "final": True,
+            **({"personal_check": True} if metadata and metadata.get("personal_check") is True else {}),
         })
         await self._push(event)
         if not self._room_parts(chat):  # a debate would ring once per speaker: only its conclusion notifies

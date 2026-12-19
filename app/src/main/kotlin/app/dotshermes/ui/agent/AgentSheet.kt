@@ -131,6 +131,22 @@ fun AgentSettings(
                     androidx.compose.material3.Switch(checked = appearance.zenMode, onCheckedChange = onZenMode)
                 }
                 Hairline()
+                val prefs = LocalContext.current.getSharedPreferences("reminders", 0)
+                var personal by remember { mutableStateOf(prefs.getBoolean("personal", false)) }
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Personal check-ins", color = Ink.Primary)
+                        Spacer(Modifier.height(3.dp))
+                        Text("With unlock detection on, let Menaka know when your phone stays unlocked. She may check in about a routine or a late night.",
+                            style = MaterialTheme.typography.bodySmall, color = Ink.Secondary)
+                    }
+                    androidx.compose.material3.Switch(checked = personal, onCheckedChange = {
+                        personal = it
+                        prefs.edit().putBoolean("personal", it).apply()
+                        if (!it) app.dotshermes.push.PersonalCheck.cancel()
+                    })
+                }
+                Hairline()
                 var placesOpen by remember { mutableStateOf(false) }
                 LinkRow("Places") { placesOpen = true }
                 if (placesOpen) app.dotshermes.places.PlacesDialog { placesOpen = false }

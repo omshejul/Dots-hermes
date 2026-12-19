@@ -36,7 +36,11 @@ object ReminderHints {
         ContextCompat.registerReceiver(context, object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
                 when (i.action) {
-                    Intent.ACTION_SCREEN_OFF -> cancel()
+                    Intent.ACTION_SCREEN_OFF -> { cancel(); PersonalCheck.cancel() }
+                    Intent.ACTION_USER_PRESENT -> {
+                        schedule(c, 10_000)
+                        PersonalCheck.unlocked(c.applicationContext)
+                    }
                     Intent.ACTION_TIME_CHANGED -> schedule(c)
                     else -> schedule(c, 10_000)
                 }
