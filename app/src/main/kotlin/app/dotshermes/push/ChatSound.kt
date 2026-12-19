@@ -9,6 +9,9 @@ import android.provider.Settings
 import app.dotshermes.R
 
 enum class ChatSound(val resource: Int) {
+    Kathak(R.raw.menaka_kathak),
+    Chutki(R.raw.menaka_chutki),
+    Khatak(R.raw.menaka_khatak),
     Jhumka(R.raw.menaka_jhumka),
     Bindi(R.raw.menaka_bindi),
     Veena(R.raw.menaka_veena),
@@ -51,7 +54,12 @@ enum class ChatSound(val resource: Int) {
             // Keep existing muted, quiet or customized channels until the user chooses a tone.
             if (old != null && (old.importance < NotificationManager.IMPORTANCE_HIGH ||
                     old.sound != Settings.System.DEFAULT_NOTIFICATION_URI)) return null
-            return Jhumka
+            // Respect Android overrides on the previous default, including silent or blocked messages.
+            val previous = context.getSystemService(NotificationManager::class.java)
+                .getNotificationChannel("hermes_messages_jhumka")
+            if (previous != null && (previous.importance < NotificationManager.IMPORTANCE_HIGH ||
+                    previous.sound != Jhumka.uri(context))) return Jhumka
+            return Kathak
         }
 
         fun channel(context: Context) = current(context)?.register(context) ?: LEGACY
