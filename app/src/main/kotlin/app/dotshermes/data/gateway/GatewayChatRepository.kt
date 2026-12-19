@@ -99,6 +99,9 @@ class GatewayChatRepository(
     private val client: OkHttpClient = OkHttpClient.Builder().pingInterval(25, TimeUnit.SECONDS).build(),
 ) : ChatRepository {
 
+    private val _scheduled = MutableStateFlow<List<ScheduledReminder>?>(null)
+    val scheduled = _scheduled.asStateFlow()
+
     override val profile: StateFlow<AgentProfile> =
         MutableStateFlow(AgentProfile(name = "Menaka", tagline = context.getString(R.string.profile_tagline_gateway))).asStateFlow()
 
@@ -548,7 +551,7 @@ class GatewayChatRepository(
             }
             helloSentAt = SystemClock.elapsedRealtime()
             val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken))
-            if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) hello.put("places", true)
+            if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) hello.put("places", true).put("profile_reminders", true)
             webSocket.send(hello.toString())
         }
 
@@ -677,6 +680,13 @@ class GatewayChatRepository(
                 // La liste arrive juste après : on prépare la conversation (vide, donc chargée) et on l'ouvre.
                 updateChat(id) { it.copy(loaded = true) }
                 _activeChat.value = id
+            }
+            "profile_reminders" -> {
+                val items = frame.getJSONArray("items")
+                _scheduled.value = List(items.length()) { index ->
+                    val item = items.getJSONObject(index)
+                    ScheduledReminder(item.getString("title"), item.getLong("next_ms"), item.getBoolean("exact"))
+                }
             }
             "place_request" -> {
                 val origin = socket ?: return
@@ -896,3 +906,5 @@ class GatewayChatRepository(
 // Each non-final chunk is a multiple of three so the joined base64 has no interior padding.
 internal const val PART_BYTES = 3 * 1024 * 1024
 internal fun partCount(bytes: Long) = ((bytes + PART_BYTES - 1) / PART_BYTES).toInt().coerceAtLeast(1)
+
+data class ScheduledReminder(val title: String, val nextMs: Long, val exact: Boolean)

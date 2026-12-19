@@ -100,6 +100,7 @@ fun HermesApp(
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val chat by viewModel.chat.collectAsStateWithLifecycle()
     val recording by viewModel.recording.collectAsStateWithLifecycle()
+    KeepAwakeDuringDictation(recording != null)
     val playback by viewModel.playback.collectAsStateWithLifecycle()
     val screen by viewModel.screen.collectAsStateWithLifecycle()
     val snapshot by viewModel.activitySnapshot.collectAsStateWithLifecycle()
@@ -316,6 +317,7 @@ fun HermesApp(
                             onDelete = { viewModel.deleteDot(sub.id) }, onPreview = { editPreview = it })
                     }
                     else -> AgentSettings(
+                        scheduled = AppContainer.agents.activeRepo.collectAsStateWithLifecycle().value.scheduled.collectAsStateWithLifecycle().value,
                         profile = profile,
                         connection = connection,
                         appearance = appearance,
@@ -392,5 +394,16 @@ private fun SystemBarsFor(dark: Boolean) {
         val style = if (dark) SystemBarStyle.dark(AndroidColor.TRANSPARENT)
         else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         activity.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
+}
+
+@Composable
+internal fun KeepAwakeDuringDictation(recording: Boolean) {
+    if (!recording) return
+    val view = androidx.compose.ui.platform.LocalView.current
+    LifecycleResumeEffect(view) {
+        val previous = view.keepScreenOn
+        view.keepScreenOn = true
+        onPauseOrDispose { view.keepScreenOn = previous }
     }
 }

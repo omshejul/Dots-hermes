@@ -184,6 +184,7 @@ class Reminders:
         init(self.db)
         self.wake = asyncio.Event()
         self.previous = None
+        self.previous_profile = None
 
     def last_prompt(self):
         row = self.db.execute(
@@ -203,8 +204,20 @@ class Reminders:
         rows = schedule(self.db, int(time.time()))
         return rows[0][0] * 1000 if rows else 0
 
+    def profile(self):
+        return {"type": "profile_reminders", "items": [
+            {"title": title, "next_ms": at * 1000, "exact": bool(explicit)}
+            for at, _, _, title, explicit, _ in schedule(self.db, int(time.time()))
+        ]}
+
     async def sync(self):
-        hint = self.hint()
+        snapshot = self.profile()
+        if snapshot != self.previous_profile:
+            for ws, client in list(self.a._clients.items()):
+                if client.get("profile_reminders") and client.get("web") is None:
+                    await self.a._push(snapshot, ws)
+            self.previous_profile = snapshot
+        hint = snapshot["items"][0]["next_ms"] if snapshot["items"] else 0
         if hint != self.previous:
             await self.a._push({"type": "reminder_hint", "next_ms": hint})
             self.previous = hint

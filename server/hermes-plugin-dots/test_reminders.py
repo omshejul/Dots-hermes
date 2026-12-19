@@ -25,7 +25,7 @@ class Tests(IsolatedAsyncioTestCase):
             _db=self.db, page=Mock(return_value=([], False)), seq=13, add=lambda e: e
         )
         self.a = NS(
-            _history=self.hist,
+            _history=self.hist, _clients={},
             _activity_of=Mock(return_value="idle"),
             _push=AsyncMock(),
             _notify=Mock(),
@@ -45,6 +45,20 @@ class Tests(IsolatedAsyncioTestCase):
                 "explicit": explicit,
             },
         )["tasks"]
+
+    async def test_profile_changes_even_if_first_due_time_stays_the_same(self):
+        self.a._clients = {"phone": {"profile_reminders": True}, "web": {"web":"session", "profile_reminders": True}, "old": {}}
+        self.add(explicit=True)
+        await self.s.sync()
+        self.a._push.reset_mock()
+        self.add("Bring keys", explicit=True)
+        await self.s.sync()
+        await self.s.sync()
+        self.a._push.assert_awaited_once_with(self.s.profile(), "phone")
+        self.assertEqual(len(self.s.profile()["items"]), 2)
+        self.db.execute("DELETE FROM tasks")
+        await self.s.sync()
+        self.assertEqual(self.s.profile()["items"], [])
 
     async def test_opportunity(self):
         self.add()

@@ -57,6 +57,39 @@ class ZenRenderTest {
         rule.onNodeWithText("Where do you work?").assertIsDisplayed()
     }
 
+    @Test fun screenFollowsDictationState() {
+        var active by mutableStateOf(false)
+        lateinit var view: android.view.View
+        rule.setContent {
+            view = LocalView.current
+            KeepAwakeDuringDictation(active)
+        }
+        rule.runOnIdle { Assert.assertFalse(view.keepScreenOn); active = true }
+        rule.runOnIdle { Assert.assertTrue(view.keepScreenOn); active = false }
+        rule.runOnIdle { Assert.assertFalse(view.keepScreenOn) }
+    }
+
+    @Test fun profileShowsTimeAndPlaceReminders() {
+        val context = RuntimeEnvironment.getApplication()
+        val place = app.dotshermes.places.Rule("demo", app.dotshermes.places.PlaceCommand("work", true, "Pick up keys", after = "19:00"), app.dotshermes.places.Point(1.0, 2.0))
+        val prefs = context.getSharedPreferences("local_places", 0)
+        prefs.edit().putString("rule:demo", place.encode()).commit()
+        val list = listOf("Call Mum", "Check tickets").map { app.dotshermes.data.gateway.ScheduledReminder(it, 1900000000000, true) }
+        rule.setContent {
+            DotsTheme(DotAppearance().palette, dark = true) {
+                app.dotshermes.ui.agent.ProfileReminders(list, false)
+            }
+        }
+        rule.onNodeWithText("Call Mum").assertIsDisplayed()
+        rule.onNodeWithText("Pick up keys").assertIsDisplayed()
+        rule.onNodeWithText("Leaving Work · Once · After 19:00").assertIsDisplayed()
+        rule.onNodeWithText("Offline · Last synced schedule").assertIsDisplayed()
+        rule.onNodeWithText("View all (3)").performClick()
+        rule.onNodeWithText("Check tickets").assertIsDisplayed()
+        rule.runOnIdle { prefs.edit().remove("rule:demo").commit() }
+        rule.onNodeWithText("Pick up keys").assertDoesNotExist()
+    }
+
     @Test fun floatingHeaderMatchesRegularChat() {
         AppContainer.init(RuntimeEnvironment.getApplication())
         val zen = mutableStateOf(true)
@@ -253,6 +286,7 @@ class ZenRenderTest {
         }
         rule.onNodeWithText("Mascot").assertDoesNotExist()
         rule.onNodeWithText("Accessory").assertDoesNotExist()
+        rule.onNodeWithText("Reminders").assertIsDisplayed()
         rule.onNodeWithText("Zen mode").assertIsDisplayed()
         rule.onNodeWithText("Clear conversation").assertIsDisplayed()
         captureView(view, "settings")

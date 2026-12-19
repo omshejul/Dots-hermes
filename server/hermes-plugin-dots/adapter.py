@@ -891,6 +891,7 @@ class DotsAdapter(BasePlatformAdapter):
             self.places.receive(ws, frame)
             return
         if kind == "hello":
+            self._clients[ws]["profile_reminders"] = frame.get("profile_reminders") is True and self._clients[ws].get("web") is None
             self._clients[ws]["places"] = frame.get("places") is True
             self._clients[ws]["foreground"] = bool(frame.get("foreground", True))
             if frame.get("lang"):
@@ -910,6 +911,8 @@ class DotsAdapter(BasePlatformAdapter):
                 "next_ms": self.reminders.hint() if hasattr(self, "reminders") else 0,
                 "dots": self._dots_payload(),
             }, ws)
+            if self._clients[ws]["profile_reminders"] and hasattr(self, "reminders"):
+                await self._push(self.reminders.profile(), ws)
         elif kind == "message":
             await self._on_user_message(frame, ws)
         elif kind == "voice":
