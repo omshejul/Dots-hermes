@@ -124,7 +124,7 @@ tasks.withType<Test>().configureEach {
     systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
 }
 
-// Render the approved Bold launcher treatment from the original portrait.
+// Render the approved Bold avatar treatment from the original portrait.
 // CSS filter order: saturate(1.85) contrast(1.39) brightness(.93).
 abstract class RenderLauncher : DefaultTask() {
     @get:InputFile abstract val portrait: RegularFileProperty
@@ -145,13 +145,13 @@ abstract class RenderLauncher : DefaultTask() {
             image.setRGB(x, y, (pixel and -0x1000000) or (channel(red) shl 16) or
                 (channel(green) shl 8) or channel(blue))
         }
-        val file = output.file("drawable-nodpi/menaka_bold.png").get().asFile
+        val file = output.file("drawable-nodpi/menaka.png").get().asFile
         file.parentFile.mkdirs()
         ImageIO.write(image, "png", file)
     }
 }
 val renderLauncher = tasks.register<RenderLauncher>("renderLauncher") {
-    portrait.set(layout.projectDirectory.file("src/main/res/drawable-nodpi/menaka.png"))
+    portrait.set(layout.projectDirectory.file("art/menaka.png"))
     output.set(layout.buildDirectory.dir("generated/launcher/res"))
 }
 androidComponents.onVariants { variant ->
