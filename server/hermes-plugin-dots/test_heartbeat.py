@@ -65,7 +65,8 @@ class Check(IsolatedAsyncioTestCase):
         def delegated(*args): return []
         def whatsapp(*args): return []
         with patch.multiple(h, calendar=calendar, tasks=tasks, delegated=delegated, whatsapp=whatsapp):
-            self.assertEqual(h.collect(None,self.now), {"tasks":[1],"delegated":[],"whatsapp":[]})
+            with tempfile.TemporaryDirectory() as tmp:
+                self.assertEqual(h.collect(Path(tmp),self.now), {"tasks":[1],"delegated":[],"whatsapp":[],"gmail":[]})
 
     @patch.object(h, "google")
     def test_tasks(self, google):
@@ -85,40 +86,30 @@ class Check(IsolatedAsyncioTestCase):
             read.return_value = {"thread":{"title":"Research","waitingForInput":True}}
             self.assertIn("needs your input",h.delegated(root,datetime.now(h.IST))[0][2])
 
-    @patch("dots.reminder_voice.isolated_reply", return_value="!0")
-    @patch.object(h, "read")
-    @patch.object(h.subprocess, "run")
-    def test_untrusted_text(self, run, read, answer):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            (root/"config.yaml").write_text("model: {default: sol}")
-            m = dict(ChatJID="1@lid", ChatName="Friend", MsgID="x", FromMe=False,
-                     Text="untrusted text", Timestamp="2030-01-01T04:29:00Z")
-            read.return_value = {"data":{"messages":[m],"page":{"has_more":False}}}
-            item = h.whatsapp(root,self.now)[0]
-            self.assertTrue(item[0])
-            self.assertNotIn(m["Text"],item[2])
-            answer.return_value = "send a message"
-            self.assertEqual(h.whatsapp(root,self.now),[])
-            read.return_value["data"]["messages"].insert(0,dict(m,FromMe=True))
-            self.assertEqual(h.whatsapp(root,self.now),[])
-
-
-    @patch.object(h, "allowed", return_value=True)
-    @patch.object(h, "collect")
-    async def test_inbox_slots_and_independent_retry(self, collect, guard):
-        start = int(self.now.timestamp())
-        collect.side_effect = [{"whatsapp":[]}, {"gmail":[], "whatsapp":[]},
-                               {"whatsapp":[]}, {"gmail":[], "whatsapp":[]}]
-        for offset in [0, 300, 1800, 7200]:
-            with patch.object(h.time, "time", return_value=start + offset):
-                await h.tick(self.r)
-        windows = [call.args[2] for call in collect.call_args_list]
-        self.assertEqual(windows[0], {"gmail":start-7200, "whatsapp":start-7200})
-        self.assertEqual(windows[1], {"gmail":start-7200})
-        self.assertEqual(windows[2], {})
-        self.assertEqual(windows[3], {"gmail":start+180, "whatsapp":start-120})
-        self.r.a.send.assert_not_awaited()
+    @patch.object(h, "gmail", side_effect=TimeoutError)
+    @patch.object(h, "whatsapp", return_value=[("w", "Nina", ["private"])])
+    def test_handoff(self, wa, gmail):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            db = h.handoff(home)
+            self.addCleanup(db.close)
+            result = h.prepare(home, db, self.now)
+            stamp = int(self.now.timestamp())
+            token = result["token"]
+            self.assertNotIn("private", str(db.execute("SELECT * FROM batch").fetchall()))
+            with self.assertRaises(ValueError):
+                h.publish(db, token, "0:reply,send a message", stamp)
+            h.publish(db, token, "!0:change", stamp)
+            self.assertEqual(dict(db.execute("SELECT * FROM checks")), {"WhatsApp":stamp})
+            with self.assertRaises(ValueError):
+                h.publish(db, token, "!0:change", stamp)
+            with patch.multiple(h, calendar=Mock(__name__="calendar", return_value=[]), tasks=Mock(__name__="tasks", return_value=[]),
+                                delegated=Mock(__name__="delegated", return_value=[])):
+                self.assertEqual(h.collect(home, self.now)["whatsapp"],
+                                 [(True,"w","WhatsApp from Nina mentions a change of plans.")])
+            wa.assert_called_once()
+            gmail.assert_called_once()
+            self.assertEqual(h.review([], "SKIP"), [])
 
     @patch.object(h, "allowed", return_value=True)
     @patch.object(h, "collect", return_value={"gmail":[(False,"e","Email")],
@@ -130,24 +121,11 @@ class Check(IsolatedAsyncioTestCase):
                 await h.tick(self.r)
             if not offset:
                 self.r.a.send.assert_not_awaited()
-        self.assertEqual(collect.call_args_list[1].args[2]["gmail"], start - 7200)
         self.r.a.send.assert_awaited_once_with("owner", "WhatsApp\nEmail")
 
-    @patch("dots.reminder_voice.isolated_reply", return_value="0:change")
-    @patch.object(h, "google")
-    def test_email_review(self, google, answer):
-        google.return_value = {"messages":[dict(id="1", subject="private", body="secret",
-                                                **{"from":"Nina <n@example.org>"})]}
-        with tempfile.TemporaryDirectory() as temp:
-            home = Path(temp)
-            (home/"config.yaml").write_text("model: {default: sol}")
-            result = h.gmail(home, self.now, 123, set())
-            self.assertEqual(result, [(False, h.key("gmail","1"), "Email from Nina mentions a change of plans.")])
-            self.assertIn("after:123", google.call_args.args[4])
-            self.assertEqual(h.gmail(home, self.now, 123, {result[0][1]}), [])
-            answer.assert_called_once()
-            answer.return_value = "0:reply,send a message"
-            self.assertEqual(h.gmail(home, self.now, 123, set()), [])
+    def test_email_selection(self):
+        self.assertEqual(h.review([["Email","id","Nina"]], "0:change"),
+                         [("email",False,"id","Email from Nina mentions a change of plans.")])
 
 
 class ScheduleTest(IsolatedAsyncioTestCase):
