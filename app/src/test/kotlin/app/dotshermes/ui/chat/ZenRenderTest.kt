@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,6 +17,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import app.dotshermes.places.LocatorControls
 import app.dotshermes.push.ChatSound
 import app.dotshermes.push.DueReminder
 import app.dotshermes.push.ReminderScreen
@@ -96,6 +98,26 @@ class ZenRenderTest {
 
     @Test fun light() = render(false)
     @Test @Config(qualifiers="w320dp-h640dp-mdpi") fun compact() = render(true)
+
+    @Test @Config(qualifiers="w320dp-h568dp-mdpi")
+    fun locatingDoesNotMoveAPinWithoutConfirmation() {
+        var located by mutableStateOf(false)
+        var moved = false
+        rule.setContent {
+            Box(Modifier.fillMaxSize()) {
+                LocatorControls(true, false, located, false, { located = true }, { located = false }, { moved = true })
+            }
+        }
+        rule.onNodeWithText("Use my location").assertDoesNotExist()
+        rule.onNodeWithContentDescription("My location").performClick()
+        rule.onNodeWithText("Use my location").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Back to pin").performClick()
+        rule.onNodeWithText("Use my location").assertDoesNotExist()
+        Assert.assertFalse(moved)
+        rule.onNodeWithContentDescription("My location").performClick()
+        rule.onNodeWithText("Use my location").performClick()
+        Assert.assertTrue(moved)
+    }
 
     @Test fun unknownWorkOpensSearchableMap() {
         val request = app.dotshermes.places.PlaceRequest(

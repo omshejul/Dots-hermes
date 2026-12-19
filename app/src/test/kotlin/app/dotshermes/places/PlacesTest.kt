@@ -42,6 +42,36 @@ class PlacesTest {
     private val manager get() = app.getSystemService(NotificationManager::class.java)
     private val p = Point(18.1, 73.2)
 
+    @Test fun approximatePermissionAllowsViewingButNotPrecisePinning() {
+        val coarse = android.Manifest.permission.ACCESS_COARSE_LOCATION
+        val fine = android.Manifest.permission.ACCESS_FINE_LOCATION
+        shadowOf(app).denyPermissions(coarse, fine)
+        assertFalse(app.canLocate())
+        shadowOf(app).grantPermissions(coarse)
+        assertTrue(app.canLocate())
+        assertFalse(app.fineLocation())
+        shadowOf(app).grantPermissions(fine)
+        assertTrue(app.fineLocation())
+    }
+
+    @Test fun locationPinRejectsStaleOrUnreliableFixes() {
+        val now = 60_000_000_000L
+        val fix = android.location.Location("fused").apply {
+            latitude = p.lat
+            longitude = p.lng
+            elapsedRealtimeNanos = now
+        }
+        assertNull(fix.usablePin(now))
+        fix.accuracy = 101f
+        assertNull(fix.usablePin(now))
+        fix.accuracy = 8f
+        assertEquals(p, fix.usablePin(now))
+        assertNull(fix.usablePin(now + 31_000_000_000L))
+        assertNull(fix.usablePin(now - 1))
+        fix.latitude = Double.NaN
+        assertNull(fix.usablePin(now))
+    }
+
     @Test fun radiusAndPrivacy() {
         val places = seed(false)
         val rule = places.rules().single()
