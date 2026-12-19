@@ -12,6 +12,7 @@ import app.dotshermes.update.AppUpdater
 import app.dotshermes.voice.VoicePlayer
 import app.dotshermes.voice.VoiceRecorder
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 
@@ -43,5 +44,14 @@ object AppContainer {
     val voiceRecorder: VoiceRecorder by lazy { VoiceRecorder(appContext, appScope) }
     val voicePlayer: VoicePlayer by lazy { VoicePlayer(appScope) }
     val attachments: Attachments by lazy { Attachments(appContext) }
+    fun checkOnOpen() {
+        if (agents.store.agents.value.isEmpty()) return
+        appScope.launch {
+            val release = updater.check() ?: return@launch
+            if (inForeground) updater.requestPrompt()
+            else if (updater.markNotified(release)) app.dotshermes.update.UpdateNotifications.showAvailable(appContext, release)
+        }
+    }
+
     val updater: AppUpdater by lazy { AppUpdater(appContext) }
 }

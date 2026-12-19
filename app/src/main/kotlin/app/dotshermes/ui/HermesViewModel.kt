@@ -20,8 +20,6 @@ import app.dotshermes.ui.dots.orderedDots
 import app.dotshermes.ui.chat.ChatRow
 import app.dotshermes.ui.chat.isCommandProgress
 import app.dotshermes.ui.chat.buildChatRows
-import app.dotshermes.ui.dot.DotAccessory
-import app.dotshermes.ui.dot.DotSpecies
 import app.dotshermes.ui.theme.ThemeMode
 import app.dotshermes.ui.theme.DotPalette
 import java.time.Instant
@@ -306,19 +304,15 @@ class HermesViewModel(
 
     fun answerClarify(messageId: String, response: String) = repository.answerClarify(messageId, response)
 
-    /** Réglages du dot principal de l'agent affiché : chaque agent a son nom, sa mascotte, sa couleur. */
+    /** Réglages du dot principal de l'agent affiché : chaque agent a son nom et sa couleur. */
     private val activeStore get() = agents.appearance(agents.activeId.value ?: AgentStore.PRIMARY_ID)
 
     fun setPalette(palette: DotPalette) = activeStore.setPalette(palette)
 
     fun setAgentName(name: String) = activeStore.setName(name)
 
-    fun setSpecies(species: DotSpecies) = activeStore.setSpecies(species)
-
     fun setZenMode(enabled: Boolean) = agents.theme.setZenMode(enabled)
     fun setTheme(theme: ThemeMode) = agents.theme.setTheme(theme)
-
-    fun setAccessory(accessory: DotAccessory) = activeStore.setAccessory(accessory)
 
     private companion object {
         /** Fixée à la construction (variable DEFAULT_GATEWAY_URL) ; vide par défaut. */

@@ -41,6 +41,7 @@ class HermesApplication : Application() {
         AppContainer.inForeground = foreground
         AppContainer.chatRepository.setForeground(foreground)
         if (foreground) {
+            AppContainer.checkOnOpen()
             Notifications.clear(this)
             app.dotshermes.push.ReminderHints.check(this)
         }

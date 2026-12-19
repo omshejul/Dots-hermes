@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -45,8 +44,13 @@ sealed interface UpdateState {
 class AppUpdater(
     private val context: Context,
     private val client: OkHttpClient = OkHttpClient.Builder().followRedirects(false).callTimeout(6, TimeUnit.MINUTES).build(),
+    val enabled: Boolean = !BuildConfig.DEBUG,
+    private val token: () -> String? = {
+        AppContainer.agents.store.agents.value.firstOrNull {
+                it.url.trimEnd('/') == "wss://menaka.theom.app/dots/ws"
+            }?.token?.trim()
+    },
 ) {
-    val enabled: Boolean = !BuildConfig.DEBUG
     val currentVersion: String = BuildConfig.VERSION_NAME
 
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
@@ -70,40 +74,42 @@ class AppUpdater(
     /** Hermes a-t-il le droit d'installer des applis (réglage « sources inconnues ») ? */
     fun canInstall(): Boolean = context.packageManager.canRequestPackageInstalls()
 
-    /**
-     * Interroge le serveur (au plus une fois par heure, sauf [force]) et renvoie la release plus récente
-     * que la version installée, ou null. Ne touche pas à un téléchargement en cours.
-     */
-    suspend fun check(force: Boolean = false): Release? {
-        if (!enabled) return null
-        val now = System.currentTimeMillis()
-        if (!force && now - prefs.getLong(KEY_LAST_CHECK, 0) < CHECK_INTERVAL_MS) {
-            return (_state.value as? UpdateState.Available)?.release
-        }
-        if (_state.value.isWorking()) return null
-        if (force) _state.value = UpdateState.Checking
-        val release = try {
-            withContext(Dispatchers.IO) { fetchLatest() }
-        } catch (e: IOException) {
-            Log.w(TAG, "Vérification impossible", e)
-            if (force) _state.value = UpdateState.Failed(null, context.getString(R.string.update_error_check))
-            return null
-        }
-        prefs.edit().putLong(KEY_LAST_CHECK, now).apply()
-        return if (isNewer(release.version, currentVersion)) {
+    /** Only offer an APK after the entire download has been verified. */
+    suspend fun check(): Release? {
+        if (!enabled || !busy.tryLock()) return null
+        try {
+            if (_state.value is UpdateState.Installing || _state.value is UpdateState.NeedsPermission) return null
+            _state.value = UpdateState.Checking
+            val release = withContext(Dispatchers.IO) {
+                try {
+                    fetchLatest()
+                } catch (e: IOException) {
+                    val saved = parseRelease(prefs.getString(KEY_CACHED, "").orEmpty())
+                    if (saved != null && isNewer(saved.version, currentVersion) && validApk(cached(saved), saved)) saved
+                    else throw e
+                }
+            }
+            if (!isNewer(release.version, currentVersion)) {
+                _state.value = UpdateState.UpToDate
+                return null
+            }
+            withContext(Dispatchers.IO) { download(release) }
+            prefs.edit().putString(KEY_CACHED, "${release.version} ${release.apkSize} ${release.sha256}").apply()
             _state.value = UpdateState.Available(release)
-            release
-        } else {
-            _state.value = if (force) UpdateState.UpToDate else UpdateState.Idle
-            null
+            return release
+        } catch (e: IOException) {
+            Log.w(TAG, "Update check or download failed", e)
+            val message = if (_state.value is UpdateState.Downloading) R.string.update_error_download else R.string.update_error_check
+            _state.value = UpdateState.Failed(null, context.getString(message))
+            return null
+        } finally {
+            if (_state.value == UpdateState.Checking || _state.value is UpdateState.Downloading) _state.value = UpdateState.Idle
+            busy.unlock()
         }
     }
 
-    /** Le dialogue ne revient pas pour une version écartée (la notification et les réglages, si). */
-    fun shouldPrompt(release: Release): Boolean = prefs.getString(KEY_DISMISSED, null) != release.version
-
     fun dismiss(release: Release) {
-        prefs.edit().putString(KEY_DISMISSED, release.version).apply()
+        if ((_state.value as? UpdateState.NeedsPermission)?.release == release) _state.value = UpdateState.Available(release)
     }
 
     /** La notification « mise à jour disponible » ne part qu'une fois par version. */
@@ -114,7 +120,7 @@ class AppUpdater(
     }
 
     /** Télécharge, vérifie et installe [release]. */
-    suspend fun install(release: Release, background: Boolean = false) {
+    suspend fun install(release: Release) {
         if (!busy.tryLock()) return
         try {
             if (!canInstall()) {
@@ -123,10 +129,6 @@ class AppUpdater(
             }
             _state.value = UpdateState.Downloading(release, 0f)
             val apk = withContext(Dispatchers.IO) { download(release) }
-            if (background && AppContainer.inForeground) {
-                _state.value = UpdateState.Available(release)
-                return
-            }
             _state.value = UpdateState.Installing(release)
             withContext(Dispatchers.IO) { commit(apk) }
         } catch (e: SecurityException) {
@@ -158,9 +160,7 @@ class AppUpdater(
     // -- Réseau et installation -------------------------------------------------------------------
 
     private fun request(file: String): Request {
-        val key = AppContainer.agents.store.agents.value.firstOrNull {
-            it.url.trimEnd('/') == "wss://menaka.theom.app/dots/ws"
-        }?.token?.trim() ?: throw IOException("Pair the phone before updating")
+        val key = token() ?: throw IOException("Pair the phone before updating")
         val password = MessageDigest.getInstance("SHA-256")
             .digest("dots-ota-v1:$key".toByteArray()).joinToString("") { "%02x".format(it) }
         return Request.Builder().url("https://menaka.theom.app/ota/$file")
@@ -174,9 +174,14 @@ class AppUpdater(
         }
     }
 
+    private fun cached(release: Release) = File(context.cacheDir, "updates/Menaka-${release.version}.apk")
+
     private fun download(release: Release): File {
-        val dir = File(context.cacheDir, "updates").apply { deleteRecursively(); mkdirs() }
-        val target = File(dir, "hermes-${release.version}.apk")
+        val ready = cached(release)
+        if (validApk(ready, release)) return ready
+        _state.value = UpdateState.Downloading(release, 0f)
+        val dir = ready.parentFile!!.apply { mkdirs() }
+        val target = File(dir, "update.part")
         val digest = MessageDigest.getInstance("SHA-256")
         client.newCall(request("Menaka-${release.version}.apk")).execute().use { response ->
             if (!response.isSuccessful) throw IOException(context.getString(R.string.update_error_download))
@@ -203,7 +208,9 @@ class AppUpdater(
             target.delete()
             throw IOException(context.getString(R.string.update_error_checksum))
         }
-        return target
+        if (!target.renameTo(ready)) throw IOException("Could not save update")
+        dir.listFiles()?.filter { it != ready && it.extension == "apk" }?.forEach { it.delete() }
+        return ready
     }
 
     private fun commit(apk: File) {
@@ -228,13 +235,22 @@ class AppUpdater(
         }
     }
 
-    private fun UpdateState.isWorking() =
-        this is UpdateState.Downloading || this is UpdateState.Installing || this == UpdateState.Checking
-
     private companion object {
-        const val KEY_LAST_CHECK = "last_check"
-        const val KEY_DISMISSED = "dismissed_version"
+        const val KEY_CACHED = "verified_release"
         const val KEY_NOTIFIED = "notified_version"
-        const val CHECK_INTERVAL_MS = 60 * 60 * 1000L
     }
+}
+
+internal fun validApk(file: File, release: Release): Boolean {
+    if (!file.isFile || file.length() != release.apkSize) return false
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().buffered().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            digest.update(buffer, 0, n)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) } == release.sha256
 }

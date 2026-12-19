@@ -108,13 +108,16 @@ fun HermesApp(
     var updateDialog by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    LaunchedEffect(Unit) {
-        updater.check()?.let { if (updater.shouldPrompt(it)) updateDialog = true }
-    }
-    LaunchedEffect(updatePrompt) {
-        if (!updatePrompt) return@LaunchedEffect
-        updater.clearPrompt()
-        if (updateState is UpdateState.Available || updater.check(force = true) != null) updateDialog = true
+    LaunchedEffect(updatePrompt, updateState, recording != null) {
+        if (!updatePrompt || recording != null) return@LaunchedEffect
+        when (updateState) {
+            is UpdateState.Available -> {
+                updater.clearPrompt()
+                updateDialog = true
+            }
+            is UpdateState.Failed, UpdateState.UpToDate -> updater.clearPrompt()
+            else -> Unit
+        }
     }
     // Retour des réglages « sources inconnues » : si l'accord est donné, l'installation reprend seule.
     LifecycleResumeEffect(updateState) {
@@ -247,7 +250,7 @@ fun HermesApp(
                 },
                 strip = {
                     // Les sous-dots demandent le gateway : pas de bande en démo.
-                    DotsCarousel(
+                    if (creatingDot || look.subDot != null) DotsCarousel(
                         main = appearance, dots = dots, activeChat = activeChat, creating = creatingDot,
                         preview = editPreview.takeIf { creatingDot || look.subDot != null },
                         activities = chatActivity, unread = unread,
@@ -283,19 +286,17 @@ fun HermesApp(
                         connection = connection,
                         appearance = appearance,
                         onName = viewModel::setAgentName,
-                        onSpecies = viewModel::setSpecies,
                         onTheme = viewModel::setTheme,
                         onOpenActivity = { agentSheetOpen = false; activityOpen = true },
                         onZenMode = viewModel::setZenMode,
                         onClear = viewModel::clearMain,
                         onCleared = { activeAgent?.let { Dictation.discard(context, it) }; agentSheetOpen = false },
                         onPalette = viewModel::setPalette,
-                        onAccessory = viewModel::setAccessory,
                         appVersion = updater.currentVersion,
                         updateStatus = updateStatusText(updateState, updater.enabled),
                         onUpdateRow = {
-                            if (updateState is UpdateState.Available || updateState is UpdateState.Failed) updateDialog = true
-                            else scope.launch { if (updater.check(force = true) != null) updateDialog = true }
+                            if (updateState is UpdateState.Available || updateState is UpdateState.NeedsPermission) updateDialog = true
+                            else scope.launch { if (updater.check() != null) updateDialog = true }
                         },
                         onDisconnect = {
                             agentSheetOpen = false
@@ -346,7 +347,7 @@ fun HermesApp(
                     updateDialog = false
                 },
                 onOpenSettings = { context.startActivity(updater.permissionSettingsIntent()) },
-                onClose = { updateDialog = false },
+                onClose = { updateRelease(updateState)?.let(updater::dismiss); updateDialog = false },
             )
         }
     }

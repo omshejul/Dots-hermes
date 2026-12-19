@@ -35,8 +35,6 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
         DotAppearance(
             name = prefs.getString(KEY_NAME, null) ?: DEFAULT_AGENT_NAME,
             palette = DotPalettes.all.firstOrNull { it.id == prefs.getString(KEY_PALETTE, null) } ?: DotPalettes.Bubblegum,
-            accessory = DotAccessory.entries.firstOrNull { it.name == prefs.getString(KEY_ACCESSORY, null) } ?: DotAccessory.None,
-            species = DotSpecies.entries.firstOrNull { it.name == prefs.getString(KEY_SPECIES, null) } ?: DotSpecies.Menaka,
             zenMode = prefs.getBoolean(KEY_ZEN, true),
             theme = ThemeMode.entries.firstOrNull { it.name == prefs.getString(KEY_THEME, null) } ?: ThemeMode.System,
         ),
@@ -55,18 +53,6 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
         prefs.edit().putString(KEY_PALETTE, palette.id).apply()
     }
 
-    fun setAccessory(accessory: DotAccessory) {
-        _state.update { it.copy(accessory = accessory) }
-        prefs.edit().putString(KEY_ACCESSORY, accessory.name).apply()
-    }
-
-    /** Changer de mascotte reprend sa couleur d'origine (Nuage bleu, Pavé violet) ; on peut la rechanger ensuite. */
-    fun setSpecies(species: DotSpecies) {
-        val palette = DotPalettes.all.firstOrNull { it.id == species.signaturePalette } ?: _state.value.palette
-        _state.update { it.copy(species = species, palette = palette) }
-        prefs.edit().putString(KEY_SPECIES, species.name).putString(KEY_PALETTE, palette.id).apply()
-    }
-
     /**
      * Nom annoncé par le gateway (profil Hermes) : pris tant que l'utilisateur n'en a pas choisi un.
      * Pas mémorisé : si le profil change de nom, l'app suit.
@@ -75,12 +61,6 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
         val clean = name.trim().take(AGENT_NAME_MAX)
         if (clean.isEmpty() || prefs.contains(KEY_NAME)) return
         _state.update { it.copy(name = clean) }
-    }
-
-    /** Nouvel agent : une autre mascotte que les agents existants, pour les distinguer d'un coup d'œil. */
-    fun initialize(species: DotSpecies) {
-        if (prefs.contains(KEY_SPECIES)) return
-        setSpecies(species)
     }
 
     /** Agent retiré : on oublie son apparence (le thème, commun, reste). */

@@ -2,6 +2,14 @@ package app.dotshermes.ui.chat
 
 import android.app.Application
 import android.graphics.Bitmap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import app.dotshermes.ui.theme.Ink
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
@@ -9,6 +17,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import app.dotshermes.AppContainer
+import app.dotshermes.ui.agent.AgentSettings
+import app.dotshermes.ui.dot.DotSpecies
+import app.dotshermes.ui.dot.DotAccessory
 import app.dotshermes.data.model.*
 import app.dotshermes.ui.*
 import app.dotshermes.ui.theme.DotsTheme
@@ -30,6 +41,32 @@ class ZenRenderTest {
     @Test fun light() = render(false)
     @Test @Config(qualifiers="w320dp-h640dp-mdpi") fun compact() = render(true)
 
+    @Test fun settingsKeepMenakaAfterUpgrade() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("legacy", 0).edit().putString("species", "Nuage")
+            .putString("accessory", "WingedCap").putString("name", "Mena").putString("palette", "sky").commit()
+        val look = AppearanceStore(app, "legacy").state.value
+        Assert.assertEquals(DotSpecies.Menaka, look.species)
+        Assert.assertEquals(DotAccessory.None, look.accessory)
+        Assert.assertEquals("Mena", look.name)
+        Assert.assertEquals("sky", look.palette.id)
+        lateinit var view: android.view.View
+        rule.setContent {
+            view = LocalView.current
+            DotsTheme(look.palette, dark = true) {
+                Box(Modifier.background(Ink.Grouped).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                    AgentSettings(AgentProfile("Menaka", ""), ConnectionState.Connected("test", 0), look.copy(name = "Menaka"),
+                    {}, {}, {}, { "ok" }, {}, {}, {}, "0.3.10", "Check for updates", {}, {})
+                }
+            }
+        }
+        rule.onNodeWithText("Mascot").assertDoesNotExist()
+        rule.onNodeWithText("Accessory").assertDoesNotExist()
+        rule.onNodeWithText("Zen mode").assertIsDisplayed()
+        rule.onNodeWithText("Clear conversation").assertIsDisplayed()
+        captureView(view, "settings")
+    }
+
     @Test fun documentOpensInsideChat() {
         val app = RuntimeEnvironment.getApplication()
         AppContainer.init(app)
@@ -46,6 +83,17 @@ class ZenRenderTest {
         rule.onNodeWithText("Open with").assertIsDisplayed()
         rule.onNodeWithText("Close").performClick()
         rule.onNodeWithText("Lunch at three").assertDoesNotExist()
+    }
+
+    private fun captureView(view: android.view.View, label: String) {
+        val bitmap = rule.runOnIdle {
+            Bitmap.createBitmap(view.width,view.height, Bitmap.Config.ARGB_8888).also {
+                view.draw(android.graphics.Canvas(it))
+            }
+        }
+        File("build/zen-previews").apply { mkdirs() }.resolve("$label.png").outputStream().use {
+            bitmap.compress(Bitmap.CompressFormat.PNG,100,it)
+        }
     }
 
     private fun render(compact: Boolean) {
@@ -67,14 +115,7 @@ class ZenRenderTest {
         }
         fun capture(label:String) {
             rule.onNodeWithText("Menaka").assertIsDisplayed()
-            val bitmap = rule.runOnIdle {
-                Bitmap.createBitmap(view.width,view.height, Bitmap.Config.ARGB_8888).also {
-                    view.draw(android.graphics.Canvas(it))
-                }
-            }
-            File("build/zen-previews").apply { mkdirs() }.resolve("$label-$compact.png").outputStream().use {
-                bitmap.compress(Bitmap.CompressFormat.PNG,100,it)
-            }
+            captureView(view, "$label-$compact")
         }
         capture("zen")
         rule.onNodeWithContentDescription("Attachments and settings").performClick()

@@ -313,10 +313,7 @@ fun DotEditor(
     var kind by rememberSaveable { mutableStateOf(existing?.kind ?: DotKind.Temporary) }
     var name by rememberSaveable { mutableStateOf(existing?.name.orEmpty()) }
     var mission by rememberSaveable { mutableStateOf(existing?.mission.orEmpty()) }
-    // Un nouveau dot reçoit une mascotte et une couleur différentes de celles du dot principal, pour qu'on les distingue.
-    var species by rememberSaveable {
-        mutableStateOf(existing?.species ?: DotSpecies.entries.firstOrNull { it != theme.species }?.name ?: DotSpecies.Nuage.name)
-    }
+    val species = existing?.species ?: DotSpecies.Menaka.name
     var paletteId by rememberSaveable {
         mutableStateOf(existing?.palette ?: DotPalettes.all.firstOrNull { it.id != theme.palette.id }?.id ?: DotPalettes.Sky.id)
     }
@@ -353,22 +350,6 @@ fun DotEditor(
             GroupedCard {
                 Field(value = name, onChange = { name = it.take(AGENT_NAME_MAX) }, minLines = 1,
                     placeholder = if (kind == DotKind.Temporary) nameFromMission(mission, missionLabel) else stringResource(R.string.dot_name_hint))
-            }
-
-            SectionLabel(stringResource(R.string.settings_mascot))
-            GroupedCard {
-                Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    DotSpecies.entries.forEach { option ->
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(if (option == speciesValue) palette.light else Color.Transparent)
-                                .clickable { species = option.name }.padding(6.dp),
-                        ) {
-                            ClayDot(palette, Modifier.size(58.dp), accessory = DotAccessory.WingedCap, species = option, showShadow = false)
-                            Text(stringResource(option.label), style = MaterialTheme.typography.labelSmall, color = Ink.Secondary)
-                        }
-                    }
-                }
             }
 
             SectionLabel(stringResource(R.string.settings_color))

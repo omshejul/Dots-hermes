@@ -3,7 +3,6 @@ package app.dotshermes.ui.agent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,12 +52,7 @@ import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.displayName
 import app.dotshermes.ui.components.GroupedCard
 import app.dotshermes.ui.components.Hairline
-import app.dotshermes.ui.components.SectionLabel
-import app.dotshermes.ui.dot.ClayDot
-import app.dotshermes.ui.dot.DotAccessory
-import app.dotshermes.ui.dot.DotSpecies
-import app.dotshermes.ui.dot.labelFor
-import app.dotshermes.ui.dot.DotMood
+import app.dotshermes.ui.components.ProfilePortrait
 import app.dotshermes.ui.theme.DotPalette
 import app.dotshermes.ui.theme.DotPalettes
 import app.dotshermes.ui.theme.Ink
@@ -74,14 +68,12 @@ fun AgentSettings(
     connection: ConnectionState,
     appearance: DotAppearance,
     onName: (String) -> Unit,
-    onSpecies: (DotSpecies) -> Unit,
     onOpenActivity: () -> Unit,
     onZenMode: (Boolean) -> Unit,
     onClear: suspend (Boolean) -> String,
     onCleared: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onPalette: (DotPalette) -> Unit,
-    onAccessory: (DotAccessory) -> Unit,
     /** Version installée et état de la mise à jour, pour la ligne « Version » ; un appui vérifie ou ouvre le dialogue. */
     appVersion: String,
     updateStatus: String,
@@ -100,9 +92,10 @@ fun AgentSettings(
 
     run {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            ProfilePortrait(appearance.displayName, appearance, 72.dp)
             if (!appearance.zenMode) Text(profile.tagline, style = MaterialTheme.typography.bodyMedium, color = Ink.Secondary)
 
-            SectionLabel(stringResource(R.string.settings_app))
+            Spacer(Modifier.height(20.dp))
             GroupedCard {
                 Row(
                     Modifier.fillMaxWidth().padding(16.dp),
@@ -110,13 +103,13 @@ fun AgentSettings(
                 ) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
                         Text("Zen mode", color = Ink.Primary)
-                        Text("Show only messages and the composer. Tap + for settings.",
+                        Spacer(Modifier.height(3.dp))
+                        Text("Hide technical details in chat.",
                             style = MaterialTheme.typography.bodySmall, color = Ink.Secondary)
                     }
                     androidx.compose.material3.Switch(checked = appearance.zenMode, onCheckedChange = onZenMode)
                 }
-            }
-            GroupedCard {
+                Hairline()
                 LinkRow(stringResource(R.string.activity_title), onOpenActivity)
             }
 
@@ -162,11 +155,6 @@ fun AgentSettings(
                 }
             }
 
-            SectionLabel(stringResource(R.string.settings_name))
-            GroupedCard {
-                NameField(appearance.name, onName)
-            }
-
             if (!appearance.zenMode) {
                 SectionLabel(stringResource(R.string.settings_connection))
                 GroupedCard {
@@ -199,25 +187,12 @@ fun AgentSettings(
                 }
             }
 
-            SectionLabel(stringResource(R.string.settings_mascot))
+            SectionLabel("Appearance")
             GroupedCard {
-                Row(
-                    Modifier.fillMaxWidth().padding(8.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                ) {
-                    DotSpecies.entries.forEach { species ->
-                        SpeciesOption(species, appearance, selected = species == appearance.species) { onSpecies(species) }
-                    }
-                }
-            }
-
-            SectionLabel(stringResource(R.string.settings_display))
-            GroupedCard {
+                NameField(appearance.name, onName)
+                Hairline()
                 ThemePicker(appearance.theme, onTheme)
-            }
-
-            SectionLabel(stringResource(R.string.settings_color))
-            GroupedCard {
+                Hairline()
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -228,38 +203,29 @@ fun AgentSettings(
                 }
             }
 
-            if (appearance.species != DotSpecies.Menaka) {
-                SectionLabel(stringResource(R.string.settings_accessory))
-                GroupedCard {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        DotAccessory.entries.forEach { accessory ->
-                            AccessoryOption(accessory, appearance.species, selected = accessory == appearance.accessory) { onAccessory(accessory) }
-                        }
-                    }
-                }
-            }
-
+            Spacer(Modifier.height(16.dp))
             GroupedCard {
                 Box(Modifier.fillMaxWidth().clickable(onClick = onUpdateRow)) {
                     InfoRow(stringResource(R.string.settings_version, appVersion), updateStatus)
                 }
             }
 
-            Spacer(Modifier.height(24.dp))
-            GroupedCard {
-                Text(
-                    stringResource(if (multipleAgents) R.string.agents_remove else R.string.settings_disconnect),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Ink.Danger,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().clickable(onClick = onDisconnect).padding(16.dp),
-                )
-            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                stringResource(if (multipleAgents) R.string.agents_remove else R.string.settings_disconnect),
+                style = MaterialTheme.typography.labelLarge,
+                color = Ink.Danger,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().clickable(onClick = onDisconnect).padding(16.dp),
+            )
         }
     }
+}
+
+@Composable
+private fun SectionLabel(label: String) {
+    Text(label, style = MaterialTheme.typography.labelMedium, color = Ink.Secondary,
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 22.dp, bottom = 8.dp))
 }
 
 /** Nom affiché dans l'en-tête, le champ de saisie et les notifications ; vide = nom par défaut. */
@@ -267,7 +233,7 @@ fun AgentSettings(
 private fun NameField(name: String, onName: (String) -> Unit) {
     val palette = LocalDotPalette.current
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.settings_agent_name), style = MaterialTheme.typography.bodyLarge, color = Ink.Primary)
+        Text(stringResource(R.string.settings_name), style = MaterialTheme.typography.bodyLarge, color = Ink.Primary)
         Spacer(Modifier.weight(1f).padding(horizontal = 8.dp))
         Box(Modifier.weight(1.4f), contentAlignment = Alignment.CenterEnd) {
             if (name.isEmpty()) {
@@ -327,41 +293,6 @@ private fun Swatch(palette: DotPalette, selected: Boolean, onClick: () -> Unit) 
                 CircleShape,
             ),
     )
-}
-
-@Composable
-private fun AccessoryOption(accessory: DotAccessory, species: DotSpecies, selected: Boolean, onClick: () -> Unit) {
-    val palette = LocalDotPalette.current
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) palette.light else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-    ) {
-        ClayDot(palette, Modifier.size(64.dp), accessory = accessory, showShadow = false, species = species)
-        Text(stringResource(accessory.labelFor(species)), style = MaterialTheme.typography.labelSmall, color = if (selected) palette.deep else Ink.Secondary)
-    }
-}
-
-/** Chaque mascotte se présente dans sa propre couleur, pour qu'on la reconnaisse au premier coup d'œil. */
-@Composable
-private fun SpeciesOption(species: DotSpecies, appearance: DotAppearance, selected: Boolean, onClick: () -> Unit) {
-    val palette = LocalDotPalette.current
-    val own = if (selected) appearance.palette else DotPalettes.all.firstOrNull { it.id == species.signaturePalette } ?: palette
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(if (selected) palette.light else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-    ) {
-        ClayDot(own, Modifier.size(76.dp), mood = if (selected) DotMood.Happy else DotMood.Idle,
-            accessory = appearance.accessory, showShadow = false, species = species)
-        Text(stringResource(species.label), style = MaterialTheme.typography.labelMedium, color = if (selected) palette.deep else Ink.Secondary)
-    }
 }
 
 /** Clair / sombre / auto (suit le réglage du téléphone), en contrôle segmenté façon iOS. */

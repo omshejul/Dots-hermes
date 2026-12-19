@@ -253,10 +253,8 @@
     <string name="settings_source">Source</string>
     <string name="settings_source_gateway">Menaka gateway (dots plugin)</string>
     <string name="settings_source_demo">Demo data</string>
-    <string name="settings_mascot">Mascot</string>
     <string name="settings_display">Display</string>
     <string name="settings_color">Color</string>
-    <string name="settings_accessory">Accessory</string>
     <string name="settings_disconnect">Disconnect</string>
     <!-- Plusieurs agents Menaka (un gateway, donc un profil Menaka, par agent) -->
     <string name="agents_title">Agents</string>

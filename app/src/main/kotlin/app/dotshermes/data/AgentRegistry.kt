@@ -7,7 +7,6 @@ import app.dotshermes.data.model.ConnectionState
 import app.dotshermes.data.model.GatewayConfig
 import app.dotshermes.ui.AppearanceStore
 import app.dotshermes.ui.DotAppearance
-import app.dotshermes.ui.dot.DotSpecies
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -181,14 +180,8 @@ class AgentRegistry(
             select(existing.id)
             return true
         }
-        val first = store.agents.value.isEmpty()
         store.upsert(AgentLink(id, config.url, config.token, repo.serverAgent.value?.id))
         repo.serverAgent.value?.let { appearance(id).adoptServerName(it.name) }
-        // À partir du deuxième agent, une autre mascotte que celles déjà prises.
-        if (!first) {
-            val taken = store.agents.value.filter { it.id != id }.map { appearance(it.id).state.value.species }.toSet()
-            appearance(id).initialize(DotSpecies.entries.firstOrNull { it !in taken } ?: DotSpecies.entries[store.agents.value.size % DotSpecies.entries.size])
-        }
         _pending.value = null
         select(id)
         return true

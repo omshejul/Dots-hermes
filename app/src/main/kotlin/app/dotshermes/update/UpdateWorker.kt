@@ -15,15 +15,10 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
     override suspend fun doWork(): Result {
         val updater = AppContainer.updater
-        if (AppContainer.inForeground) return Result.retry()
-        val release = updater.check(force = true)
+        val release = updater.check()
             ?: return if (updater.state.value is UpdateState.Failed && runAttemptCount < 3) Result.retry() else Result.success()
-        if (updater.canInstall()) {
-            updater.install(release, background = true)
-            if (updater.state.value is UpdateState.Installing) return Result.success()
-            if (runAttemptCount < 3) return Result.retry()
-        }
-        if (!AppContainer.inForeground && updater.markNotified(release)) {
+        if (AppContainer.inForeground) updater.requestPrompt()
+        else if (updater.markNotified(release)) {
             UpdateNotifications.showAvailable(applicationContext, release)
         }
         return Result.success()
@@ -32,13 +27,13 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     companion object {
         private const val NAME = "update-check"
 
-        /** Idempotent : garde la planification existante, à appeler à chaque démarrage. */
+        /** Update the existing 12-hour schedule in place. */
         fun schedule(context: Context) {
             if (!AppContainer.updater.enabled) return
-            val request = PeriodicWorkRequestBuilder<UpdateWorker>(12, TimeUnit.HOURS)
+            val request = PeriodicWorkRequestBuilder<UpdateWorker>(6, TimeUnit.HOURS)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
         }
     }
 }

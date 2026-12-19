@@ -80,6 +80,7 @@ import app.dotshermes.data.model.ConnectionState
 import app.dotshermes.ui.ChatUiState
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.components.CircleIconButton
+import app.dotshermes.ui.components.ProfilePortrait
 import app.dotshermes.ui.dot.ClayDot
 import app.dotshermes.ui.dot.DotMood
 import app.dotshermes.ui.theme.Ink
@@ -246,21 +247,18 @@ fun ChatScreen(
         if (!appearance.zenMode) Box(Modifier.fillMaxWidth().height(320.dp).background(Brush.verticalGradient(listOf(palette.light, Ink.Surface))))
         Column(Modifier.fillMaxSize().imePadding().then(if (appearance.zenMode) Modifier.statusBarsPadding() else Modifier)) {
             if (appearance.zenMode) {
-                Row(Modifier.fillMaxWidth().clickable(onClick = onOpenAgent).padding(horizontal = 18.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    ClayDot(palette, Modifier.size(44.dp), mood = state.activity.toMood(), accessory = appearance.accessory, species = appearance.species)
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(state.agentName, style = MaterialTheme.typography.titleMedium, color = Ink.Primary,
-                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        if (state.activity != AgentActivity.Idle && state.activity != AgentActivity.Reacting) {
-                            val activity = if (state.activity == AgentActivity.Typing) AgentActivity.Typing else AgentActivity.Thinking
-                            Text(activity.statusLabel(), style = MaterialTheme.typography.labelMedium, color = palette.deep)
-                        }
-                    }
+                val status = when (state.activity) {
+                    AgentActivity.Idle, AgentActivity.Reacting -> null
+                    AgentActivity.Typing -> AgentActivity.Typing.statusLabel()
+                    else -> AgentActivity.Thinking.statusLabel()
                 }
+                ProfilePortrait(
+                    state.agentName, appearance, 56.dp,
+                    Modifier.align(Alignment.CenterHorizontally).clip(RoundedCornerShape(18.dp))
+                        .clickable(onClick = onOpenAgent).padding(horizontal = 16.dp, vertical = 6.dp),
+                    status,
+                )
             }
-            if (appearance.zenMode) androidx.compose.material3.HorizontalDivider(color = Ink.Separator, thickness = 0.5.dp)
             if (appearance.zenMode && (connection?.online != true || connection.demo)) {
                 Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) { ConnectionPill(connection) }
             }
