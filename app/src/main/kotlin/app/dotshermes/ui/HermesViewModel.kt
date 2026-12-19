@@ -18,6 +18,7 @@ import app.dotshermes.data.model.SubDotDraft
 import app.dotshermes.ui.dots.appearance
 import app.dotshermes.ui.dots.orderedDots
 import app.dotshermes.ui.chat.ChatRow
+import app.dotshermes.ui.chat.isCommandProgress
 import app.dotshermes.ui.chat.buildChatRows
 import app.dotshermes.ui.dot.DotAccessory
 import app.dotshermes.ui.dot.DotSpecies
@@ -172,13 +173,16 @@ class HermesViewModel(
         combine(activeLook, thread, repository.activity, roomInfo) { look, (messages, tools, hasOlder), activity, room ->
             val appearance = look.appearance
             // Un outil en cours prime sur « Réfléchit… » : l'en-tête dit ce que fait vraiment l'agent.
-            val running = tools.lastOrNull { it.state == ToolState.Running }
-            val shown = if (running != null && activity != AgentActivity.Typing) AgentActivity.Working("${running.label}…") else activity
+            val visibleMessages = if (appearance.zenMode) messages.filterNot { it.isCommandProgress() } else messages
+            val visibleTools = if (appearance.zenMode) emptyList() else tools
+            val running = visibleTools.lastOrNull { it.state == ToolState.Running }
+            val shown = if (appearance.zenMode && activity is AgentActivity.Working) AgentActivity.Thinking
+                else if (running != null && activity != AgentActivity.Typing) AgentActivity.Working("${running.label}…") else activity
             ChatUiState(
                 agentName = appearance.displayName,
                 activity = shown,
-                rows = buildChatRows(messages, activity, tools = tools, hasOlder = hasOlder, speaker = room.speaker),
-                messageCount = messages.size,
+                rows = buildChatRows(visibleMessages, activity, tools = visibleTools, hasOlder = hasOlder, speaker = room.speaker),
+                messageCount = visibleMessages.size,
                 room = room.invited,
                 roomCandidates = room.candidates,
                 speakerLooks = room.looks,
@@ -323,6 +327,7 @@ class HermesViewModel(
 
     fun setSpecies(species: DotSpecies) = activeStore.setSpecies(species)
 
+    fun setZenMode(enabled: Boolean) = agents.theme.setZenMode(enabled)
     fun setTheme(theme: ThemeMode) = agents.theme.setTheme(theme)
 
     fun setAccessory(accessory: DotAccessory) = activeStore.setAccessory(accessory)

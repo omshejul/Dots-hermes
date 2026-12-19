@@ -101,6 +101,7 @@ fun SubDot.appearance(theme: DotAppearance): DotAppearance = DotAppearance(
     accessory = DotAccessory.entries.firstOrNull { it.name == accessory } ?: DotAccessory.WingedCap,
     species = DotSpecies.entries.firstOrNull { it.name == species } ?: DotSpecies.Nuage,
     theme = theme.theme,
+    zenMode = theme.zenMode,
 )
 
 /** Nom d'un dot temporaire laissé vide : les premiers mots de sa mission, sinon [fallback]. */

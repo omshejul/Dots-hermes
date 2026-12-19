@@ -67,6 +67,7 @@ fun AgentSettings(
     appearance: DotAppearance,
     onName: (String) -> Unit,
     onSpecies: (DotSpecies) -> Unit,
+    onZenMode: (Boolean) -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onPalette: (DotPalette) -> Unit,
     onAccessory: (DotAccessory) -> Unit,
@@ -169,6 +170,19 @@ fun AgentSettings(
             }
 
             SectionLabel(stringResource(R.string.settings_app))
+            GroupedCard {
+                Row(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Zen mode", color = Ink.Primary)
+                        Text("Hide commands and tool activity in chat. Approval requests stay visible.",
+                            style = MaterialTheme.typography.bodySmall, color = Ink.Secondary)
+                    }
+                    androidx.compose.material3.Switch(checked = appearance.zenMode, onCheckedChange = onZenMode)
+                }
+            }
             GroupedCard {
                 Box(Modifier.fillMaxWidth().clickable(onClick = onUpdateRow)) {
                     InfoRow(stringResource(R.string.settings_version, appVersion), updateStatus)

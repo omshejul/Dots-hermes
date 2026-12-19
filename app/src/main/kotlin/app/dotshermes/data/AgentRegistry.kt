@@ -83,7 +83,7 @@ class AgentRegistry(
     /** Apparence de l'agent affiché ; le thème est commun à toute l'app (celui de l'agent historique). */
     val activeAppearance: StateFlow<DotAppearance> =
         combine(_activeId.flatMapLatest { id -> appearance(id ?: AgentStore.PRIMARY_ID).state }, theme.state) { look, global ->
-            look.copy(theme = global.theme)
+            look.copy(theme = global.theme, zenMode = global.zenMode)
         }.stateIn(scope, SharingStarted.Eagerly, appearance(_activeId.value ?: AgentStore.PRIMARY_ID).state.value)
 
     /** Le thème (clair, sombre, système) vit dans les préférences de l'agent historique. */

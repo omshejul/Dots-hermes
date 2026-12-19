@@ -91,6 +91,15 @@ class ChatRowsTest {
         assertTrue(plain.none { it is ChatRow.Typing })
     }
 
+    @Test
+    fun `zen recognizes saved commands without hiding user messages or answers`() {
+        val command = "⚙️ exec_command: ls"
+        assertTrue(msg(command, Sender.Agent, 9, 0).isCommandProgress())
+        assertFalse(msg(command, Sender.User, 9, 0).isCommandProgress())
+        assertFalse(msg(command + "\nHere is the result", Sender.Agent, 9, 0).isCommandProgress())
+        assertFalse(msg("Here is your command: ls", Sender.Agent, 9, 0).isCommandProgress())
+    }
+
     private fun tool(id: String, turn: String, hour: Int, minute: Int, state: ToolState = ToolState.Done) =
         ToolCall(id, turn, ToolKind.Terminal, "Exécute une commande", "ls", state, today.atTime(hour, minute).toInstant(zone))
 

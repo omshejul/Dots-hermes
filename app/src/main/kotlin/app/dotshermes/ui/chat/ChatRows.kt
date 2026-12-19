@@ -138,3 +138,12 @@ private fun sameGroup(a: ChatMessage, b: ChatMessage, zone: ZoneId): Boolean =
         a.sentAt.atZone(zone).toLocalDate() == b.sentAt.atZone(zone).toLocalDate() &&
         Duration.between(a.sentAt, b.sentAt) < GroupWindow
 
+
+// Older gateways saved Codex progress as ordinary assistant messages.
+private val commandProgress = Regex("""⚙️? (?:exec_command|write_stdin|apply_patch|functions[.]\w+|mcp__\w+): .*""")
+
+internal fun ChatMessage.isCommandProgress(): Boolean {
+    if (sender != Sender.Agent) return false
+    val text = (content as? MessageContent.Text)?.text ?: return false
+    return text.trim().lineSequence().all(commandProgress::matches)
+}

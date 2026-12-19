@@ -18,6 +18,7 @@ data class DotAppearance(
     val accessory: DotAccessory = DotAccessory.None,
     val species: DotSpecies = DotSpecies.Menaka,
     val theme: ThemeMode = ThemeMode.System,
+    val zenMode: Boolean = true,
 )
 
 const val DEFAULT_AGENT_NAME = "Menaka"
@@ -36,6 +37,7 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
             palette = DotPalettes.all.firstOrNull { it.id == prefs.getString(KEY_PALETTE, null) } ?: DotPalettes.Bubblegum,
             accessory = DotAccessory.entries.firstOrNull { it.name == prefs.getString(KEY_ACCESSORY, null) } ?: DotAccessory.None,
             species = DotSpecies.entries.firstOrNull { it.name == prefs.getString(KEY_SPECIES, null) } ?: DotSpecies.Menaka,
+            zenMode = prefs.getBoolean(KEY_ZEN, true),
             theme = ThemeMode.entries.firstOrNull { it.name == prefs.getString(KEY_THEME, null) } ?: ThemeMode.System,
         ),
     )
@@ -84,7 +86,7 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
     /** Agent retiré : on oublie son apparence (le thème, commun, reste). */
     fun forget() {
         prefs.edit().remove(KEY_NAME).remove(KEY_PALETTE).remove(KEY_ACCESSORY).remove(KEY_SPECIES).apply()
-        _state.update { DotAppearance(theme = it.theme) }
+        _state.update { DotAppearance(theme = it.theme, zenMode = it.zenMode) }
     }
 
     fun setTheme(theme: ThemeMode) {
@@ -92,7 +94,13 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
         prefs.edit().putString(KEY_THEME, theme.name).apply()
     }
 
+    fun setZenMode(enabled: Boolean) {
+        _state.update { it.copy(zenMode = enabled) }
+        prefs.edit().putBoolean(KEY_ZEN, enabled).apply()
+    }
+
     private companion object {
+        const val KEY_ZEN = "zen_mode"
         const val KEY_THEME = "theme"
         const val KEY_SPECIES = "species"
         const val KEY_NAME = "name"
