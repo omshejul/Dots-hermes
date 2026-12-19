@@ -1,5 +1,5 @@
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:insetLeft="14%" android:insetRight="14%"
-    android:insetTop="17%" android:insetBottom="11%">
+    android:insetLeft="18%" android:insetRight="18%"
+    android:insetTop="21%" android:insetBottom="15%">
     <bitmap android:src="@drawable/menaka" android:gravity="fill" android:filter="true" />
 </inset>
