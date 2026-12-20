@@ -7,7 +7,7 @@ import uuid
 from datetime import UTC, datetime
 
 
-async def album(adapter, frame):
+async def album(adapter, frame, origin=None):
     from gateway.platforms.base import cache_media_bytes
     from gateway.platforms.event import MessageEvent, MessageType
 
@@ -47,7 +47,31 @@ async def album(adapter, frame):
                 },
             )
         )
-    events = [adapter._history.add(event) for _, event in prepared]
+    history = adapter._history
+    if origin is None:
+        events = [history.add(event) for _, event in prepared]
+    else:
+        # Another connection may have won while we were preparing the files.
+        client = str(frame["client_id"])
+        if await adapter._is_duplicate(client, origin):
+            for _, event in prepared:
+                (adapter._files_dir / event["file"]).unlink(missing_ok=True)
+            return
+        prepared[0][1]["client_id"] = client
+        previous = history.seq
+        try:
+            # One album, one receipt. There must be no await inside this transaction.
+            with history._db:
+                history._db.execute("BEGIN IMMEDIATE")
+                events = [history.add(event) for _, event in prepared]
+        except Exception:
+            history.seq = previous
+            for _, event in prepared:
+                (adapter._files_dir / event["file"]).unlink(missing_ok=True)
+            raise
+        await adapter._ack(history.receipt(client), origin)
+        await adapter._push_others(events[0], origin)
+        events = events[1:]
     for event in events:
         await adapter._push(event)
     await adapter.handle_message(

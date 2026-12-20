@@ -1047,6 +1047,17 @@ class DotsAdapter(BasePlatformAdapter):
         elif kind in ("personal_check", "personal_send", "reminder_check", "reminder_edit", "reminder_action", "dictate", "album", "widget_tasks"):
             if self._clients[ws].get("web") is not None or not hasattr(self, "reminders"):
                 return
+            if kind == "album" and frame.get("client_id"):
+                from .album import album
+                client = str(frame["client_id"])
+                if await self._is_duplicate(client, ws):
+                    return
+                try:
+                    await album(self, frame, ws)
+                except (ValueError, TypeError, KeyError):
+                    if not await self._is_duplicate(client, ws):
+                        await self._push(dict(type="error", code="bad_file", client_id=client), ws)
+                return
             self._clients[ws]["foreground"] = False
             result = {"type":"mobile_result", "ref":frame.get("ref"), "ok":False}
             try:

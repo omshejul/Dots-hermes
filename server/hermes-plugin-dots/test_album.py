@@ -42,6 +42,29 @@ class Albums(IsolatedAsyncioTestCase):
             self.assertEqual(len(event.media_urls), 2)
             self.assertTrue(all(Path(p).exists() for p in event.media_urls))
 
+            # A queued album gets a single receipt and stays one turn on retry.
+            from .adapter import DotsAdapter, _History
+            ws = object()
+            adapter._clients = {ws: {"web": None, "foreground": True}}
+            adapter.reminders = NS()
+            adapter._history = _History(Path(root) / "history.db")
+            self.addCleanup(adapter._history._db.close)
+            adapter._ack = lambda *args: DotsAdapter._ack(adapter, *args)
+            adapter._is_duplicate = lambda *args: DotsAdapter._is_duplicate(adapter, *args)
+            adapter._push_others = AsyncMock()
+            adapter.handle_message.reset_mock()
+            adapter._push.reset_mock()
+            frame = dict(type="album", photos=files, caption="Compare", client_id="album-1")
+            await DotsAdapter._on_frame(adapter, frame, ws)
+            receipt = adapter._history.receipt("album-1")
+            self.assertEqual(receipt["seq"], 1)
+            self.assertEqual(adapter._push.await_args_list[0].args, (receipt, ws))
+            await DotsAdapter._on_frame(adapter, frame, ws)
+            adapter._push.assert_awaited_with(receipt, ws)
+            self.assertEqual(adapter._history.seq, 2)
+            self.assertTrue(adapter._clients[ws]["foreground"])
+            adapter.handle_message.assert_awaited_once()
+
     async def test_parts(self):
         from .adapter import DotsAdapter
 
