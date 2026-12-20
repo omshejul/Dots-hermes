@@ -4,6 +4,8 @@
 
     <!-- WebSocket vers le gateway Hermes. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
     <!-- Notifications push (FCM) quand l'app est en arrière-plan ; demandée au lancement sur Android 13+. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Messages vocaux : demandée au premier appui sur le micro. -->

@@ -37,7 +37,7 @@ class PersonalToolsTest(unittest.TestCase):
     def test_only_runtime_tools(self):
         import asyncio
         names = {t.name for t in asyncio.run(tools.app.list_tools())}
-        self.assertEqual(names, {"phone_reminder", "location_reminder", "assess_urgency"})
+        self.assertEqual(names, {"phone_reminder", "location_reminder", "assess_urgency", "get_device_info"})
 
     def test_alert(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tools, "HOME", Path(tmp)):

@@ -20,13 +20,20 @@ class PlaceBridge:
     def close(self):
         if hasattr(self, "server"):
             self.server.close()
-        for _, future in self.pending.values():
+        for _, future, _ in self.pending.values():
             if not future.done():
-                future.set_result({"error": "Disconnected. Check Places before retrying."})
+                future.set_result({"error": "Phone disconnected."})
+
+    def disconnected(self, ws):
+        for owner, future, _ in self.pending.values():
+            if owner is ws and not future.done():
+                future.set_result({"error": "Phone disconnected."})
 
     def receive(self, ws, frame):
-        pair = self.pending.get(frame.get("ref"))
-        if pair and pair[0] is ws and not pair[1].done() and isinstance(frame.get("result"), dict):
+        ref = frame.get("ref")
+        pair = self.pending.get(ref) if isinstance(ref, str) else None
+        if (pair and pair[0] is ws and not pair[1].done() and isinstance(frame.get("result"), dict)
+                and frame.get("type", "place_result") == pair[2]):
             pair[1].set_result(frame["result"])
 
     async def call(self, args):
@@ -56,18 +63,25 @@ class PlaceBridge:
             return {"status":"submitted"}
         if args.get("tool") == "heartbeat":
             return self.adapter.heartbeat_schedule.context(args["situation"])
+        device = args.get("tool") == "get_device_info"
         phones = [ws for ws, c in self.adapter._clients.items()
-                  if c.get("places") and c.get("foreground") and c.get("web") is None and not ws.closed]
+                  if c.get("web") is None and not ws.closed and
+                  (c.get("device_info") if device else c.get("places") and c.get("foreground"))]
         if len(phones) != 1:
             return {"error": "Open the updated Menaka chat on one phone and retry."}
         ws = phones[0]
         ref = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
-        self.pending[ref] = ws, future
+        kind = "device" if device else "place"
+        self.pending[ref] = ws, future, kind + "_result"
         try:
-            await self.adapter._push({"type": "place_request", "ref": ref, "args": args}, ws)
+            await self.adapter._push({"type": kind + "_request", "ref": ref, "args": args}, ws)
+            if device:
+                return await asyncio.wait_for(future, 80 if "screen" in args["sections"] else 22)
             return await asyncio.wait_for(future, 6 if args["action"] == "list" else 45)
         except asyncio.TimeoutError:
+            if device:
+                return {"error": "Phone request expired. No current device data."}
             return {"status": "unconfirmed", "instruction": "Check Places on the phone. Do not claim success or repeat."}
         finally:
             self.pending.pop(ref, None)

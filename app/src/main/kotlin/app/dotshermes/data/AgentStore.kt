@@ -43,7 +43,7 @@ fun routePush(agents: List<AgentLink>, remoteId: String?): AgentLink? {
  * Reprend l'appairage unique des versions précédentes (préférences « gateway ») comme premier
  * agent, sous l'identifiant [PRIMARY_ID] : son apparence et ses caches restent ceux d'avant.
  */
-class AgentStore(context: Context) {
+class AgentStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("agents", Context.MODE_PRIVATE)
 
     private val _agents = MutableStateFlow(load(context))
@@ -61,6 +61,9 @@ class AgentStore(context: Context) {
     fun newId(): String = if (_agents.value.none { it.id == PRIMARY_ID }) PRIMARY_ID else "a-" + UUID.randomUUID().toString().take(8)
 
     fun upsert(link: AgentLink) = save { all ->
+        if (all.find { it.id == link.id }?.config != link.config) {
+            app.dotshermes.device.DeviceAccess(context, link.id).clear()
+        }
         if (all.any { it.id == link.id }) all.map { if (it.id == link.id) link else it } else all + link
     }
 
@@ -68,7 +71,10 @@ class AgentStore(context: Context) {
         all.map { if (it.id == id && it.remoteId != remoteId) it.copy(remoteId = remoteId) else it }
     }
 
-    fun remove(id: String) = save { all -> all.filterNot { it.id == id } }
+    fun remove(id: String) {
+        app.dotshermes.device.DeviceAccess(context, id).clear()
+        save { all -> all.filterNot { it.id == id } }
+    }
 
     fun setActive(id: String) = prefs.edit().putString(KEY_ACTIVE, id).apply()
 

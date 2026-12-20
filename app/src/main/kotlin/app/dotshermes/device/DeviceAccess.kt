@@ -1,0 +1,124 @@
+package app.dotshermes.device
+
+import android.content.Context
+import app.dotshermes.places.Places
+import app.dotshermes.places.summary
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONObject
+import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
+
+internal fun issue(reason: String) = JSONObject().put("error", reason)
+
+internal class DeviceAccess(context: Context, private val agent: String) {
+    private val prefs = context.getSharedPreferences("device-access-$agent", Context.MODE_PRIVATE)
+    fun enabled(key: String) = prefs.getBoolean(key, false)
+    fun lastShared(key: String) = prefs.getLong("last-$key", 0L)
+    fun set(key: String, enabled: Boolean) {
+        prefs.edit().putBoolean(key, enabled).apply()
+        if (!enabled) {
+            if (key == "status") unlocks.remove(agent)
+            if (key == "screen") cancelPrompt()
+            if (!enabled("status") && !enabled("usage")) prefs.edit().remove("background").apply()
+        }
+    }
+
+    fun clear() {
+        prefs.edit().clear().apply()
+        unlocks.remove(agent)
+        cancelPrompt()
+    }
+
+    private fun cancelPrompt() {
+        ScreenRequest.pending.value?.takeIf { it.agent == agent }?.answer?.complete(null)
+    }
+
+    fun observedUnlock() {
+        if (enabled("status")) unlocks[agent] = Instant.now()
+    }
+
+    fun blocked(key: String, foreground: Boolean): String? = when {
+        key !in sections -> "unknown_section"
+        !enabled(key) -> "sharing_off"
+        foreground -> null
+        key in backgroundSections && enabled("background") -> null
+        else -> "open_menaka"
+    }
+
+    suspend fun snapshot(
+        app: Context, requested: Set<String>, foreground: () -> Boolean, connected: () -> Boolean,
+    ): JSONObject {
+        val out = JSONObject()
+        // A picker can take time. Read the other values after the user returns.
+        val image = if ("screen" in requested && connected() && blocked("screen", foreground()) == null)
+            ScreenRequest(agent).ask() else null
+        val location = if ("location" in requested && connected() && blocked("location", foreground()) == null)
+            safely { withTimeoutOrNull(14_000) { app.locationSnapshot() } ?: issue("location_timeout") } else null
+        if (!connected()) return issue("session_changed")
+        for (section in requested) {
+            val blocked = blocked(section, foreground())
+            val value = if (blocked != null) issue(blocked) else safely {
+                when (section) {
+                    "status" -> app.deviceStatus().apply {
+                        unlocks[agent]?.let { put("last_observed_unlock", it.toString()) }
+                    }
+                    "usage" -> app.usageSnapshot()
+                    "location" -> location ?: issue("retry_in_foreground")
+                    "places" -> Places(app).summary()
+                    "screen" -> if (image == null) issue("not_shared") else JSONObject().put("source", "user_selected_image")
+                    else -> issue("unknown_section")
+                }
+            }
+            out.put(section, value)
+        }
+        if (!connected()) return issue("session_changed")
+        for (section in requested) {
+            val denied = blocked(section, foreground())
+            if (denied != null) out.put(section, issue(denied))
+            else if (section == "location" && !app.hasLocation()) out.put(section, issue("android_permission_required"))
+            else if (section == "usage" && !app.hasUsageAccess()) out.put(section, issue("android_usage_access_required"))
+            if (!out.getJSONObject(section).has("error")) {
+                if (section == "screen" && image != null) out.put("screenshot_jpeg", image)
+                prefs.edit().putLong("last-$section", System.currentTimeMillis()).apply()
+            }
+        }
+        if (requested.any { out.getJSONObject(it).optString("error") == "sharing_off" })
+            out.put("settings", "Menaka > Settings > Device access")
+        return out.put("checked_at", Instant.now().toString())
+    }
+
+    private suspend fun safely(block: suspend () -> JSONObject): JSONObject = try {
+        block()
+    } catch (e: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        issue("unavailable")
+    } catch (_: SecurityException) {
+        issue("android_permission_required")
+    } catch (_: Exception) {
+        issue("unavailable")
+    }
+
+    companion object {
+        val sections = setOf("status", "usage", "location", "places", "screen")
+        val backgroundSections = setOf("status", "usage")
+        private val unlocks = ConcurrentHashMap<String, Instant>()
+    }
+}
+
+internal class ScreenRequest(val agent: String) {
+    val answer = CompletableDeferred<String?>()
+    suspend fun ask(): String? {
+        if (!pending.compareAndSet(null, this)) return null
+        return try {
+            withTimeoutOrNull(58_000) { answer.await() }
+        } finally {
+            pending.compareAndSet(this, null)
+            answer.cancel()
+        }
+    }
+
+    companion object {
+        val pending = MutableStateFlow<ScreenRequest?>(null)
+    }
+}

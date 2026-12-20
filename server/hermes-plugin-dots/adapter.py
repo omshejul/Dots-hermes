@@ -852,6 +852,8 @@ class DotsAdapter(BasePlatformAdapter):
                 await self._on_frame(frame, ws)
         finally:
             self._clients.pop(ws, None)
+            if getattr(self, "places", None):
+                self.places.disconnected(ws)
             logger.info("[%s] App disconnected (%d open)", self.name, len(self._clients))
         return ws
 
@@ -917,10 +919,11 @@ class DotsAdapter(BasePlatformAdapter):
         kind = frame.get("type")
         if kind in ("message", "voice", "file", "file_part", "clear_main") and hasattr(self, "morning"):
             await self.morning.yield_to_chat()
-        if kind == "place_result" and hasattr(self, "places"):
+        if kind in ("place_result", "device_result") and hasattr(self, "places"):
             self.places.receive(ws, frame)
             return
         if kind == "hello":
+            self._clients[ws]["device_info"] = frame.get("device_info") is True and self._clients[ws].get("web") is None
             self._clients[ws]["profile_reminders"] = frame.get("profile_reminders") is True and self._clients[ws].get("web") is None
             self._clients[ws]["places"] = frame.get("places") is True
             self._clients[ws]["foreground"] = bool(frame.get("foreground", True))

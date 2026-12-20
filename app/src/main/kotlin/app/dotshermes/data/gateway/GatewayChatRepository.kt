@@ -56,6 +56,10 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import app.dotshermes.device.DeviceAccess
+import app.dotshermes.device.issue
+import app.dotshermes.push.inUse
+import kotlinx.coroutines.sync.Mutex
 
 private const val TAG = "GatewayChat"
 private val ReconnectBackoffMs = longArrayOf(1_000, 2_000, 5_000, 10_000, 30_000)
@@ -144,6 +148,7 @@ class GatewayChatRepository(
     @Volatile private var pendingDotRef: String? = null
 
     @Volatile private var foreground = true
+    private val deviceRequest = Mutex()
 
     /** Cet agent est celui affiché (voir [setShown]). */
     @Volatile private var shown = true
@@ -548,7 +553,9 @@ class GatewayChatRepository(
             }
             helloSentAt = SystemClock.elapsedRealtime()
             val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken))
-            if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) hello.put("places", true).put("profile_reminders", true)
+            if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
+                hello.put("places", true).put("profile_reminders", true).put("device_info", true)
+            }
             if (lastSeq > 0) {
                 val pending = chats.value.values.flatMap { it.messages }
                     .filter { it.sender == Sender.User && it.delivery == Delivery.Sent }
@@ -561,7 +568,9 @@ class GatewayChatRepository(
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (webSocket !== socket) return
             try {
-                handleFrame(JSONObject(text))
+                val frame = JSONObject(text)
+                if (frame.optString("type") == "device_request") deviceInfo(webSocket, frame)
+                else handleFrame(frame)
             } catch (e: JSONException) {
                 Log.w(TAG, "Trame illisible", e)
             }
@@ -619,6 +628,34 @@ class GatewayChatRepository(
     /** Le plugin envoie ses libellés d'outils en français : on les remplace par ceux de l'app, traduits. */
     private fun tool(event: JSONObject): ToolCall? =
         GatewayProtocol.toTool(event) { name -> toolLabel(name)?.let(context::getString) }
+
+    private fun deviceInfo(origin: WebSocket, frame: JSONObject) {
+        val link = config ?: return
+        if (link.url != app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) return
+        val ref = frame.optString("ref").takeIf { it.matches(Regex("[0-9a-f]{32}")) } ?: return
+        fun reply(result: JSONObject) {
+            if (socket === origin) origin.send(JSONObject().put("type", "device_result")
+                .put("ref", ref).put("result", result).toString())
+        }
+        fun connected() = socket === origin && config == link && shown && _activeChat.value == MAIN_CHAT &&
+            app.dotshermes.AppContainer.agents.activeId.value == localAgent &&
+            app.dotshermes.AppContainer.agents.store.get(localAgent)?.config == link
+        if (!connected()) return reply(issue("open_main_chat"))
+        val sections = frame.optJSONObject("args")?.optJSONArray("sections")
+        if (sections == null || sections.length() !in 1..DeviceAccess.sections.size) return reply(issue("invalid_sections"))
+        val requested = (0 until sections.length()).map { sections.optString(it) }.toSet()
+        if (!DeviceAccess.sections.containsAll(requested)) return reply(issue("invalid_sections"))
+        scope.launch(Dispatchers.IO) {
+            if (!deviceRequest.tryLock()) return@launch reply(issue("busy"))
+            try {
+                val access = DeviceAccess(context, localAgent)
+                val result = access.snapshot(context, requested, { foreground && context.inUse() }, ::connected)
+                reply(if (connected()) result else issue("session_changed"))
+            } finally {
+                deviceRequest.unlock()
+            }
+        }
+    }
 
     private fun handleFrame(frame: JSONObject) {
         when (frame.optString("type")) {

@@ -134,6 +134,12 @@ fun AgentSettings(
                 var placesOpen by remember { mutableStateOf(false) }
                 LinkRow("Places") { placesOpen = true }
                 if (placesOpen) app.dotshermes.places.PlacesDialog { placesOpen = false }
+                if (agentId.isNotEmpty() && app.dotshermes.AppContainer.agents.store.get(agentId)?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
+                    Hairline()
+                    var deviceOpen by remember(agentId) { mutableStateOf(false) }
+                    LinkRow("Device access") { deviceOpen = true }
+                    if (deviceOpen) app.dotshermes.device.DeviceAccessDialog(agentId) { deviceOpen = false }
+                }
                 Hairline()
                 SoundPicker()
                 Hairline()
