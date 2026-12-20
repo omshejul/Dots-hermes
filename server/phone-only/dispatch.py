@@ -50,13 +50,55 @@ def mac(key, text):
     return hmac.digest(key.encode(), text.encode(), "sha256").hex()
 
 
+def inspect_pending(db, request, now):
+    # The phone supplies only monitor IDs belonging to this paired owner. A stale
+    # explicit ID is never grounds to substitute an unrelated approval.
+    ids = set(request["monitors"])
+    wanted = request.get("replace_id")
+    if wanted:
+        ids.intersection_update([wanted])
+    if not ids:
+        return dict(status="closed")
+    candidates = []
+    placeholders = ",".join("?" for _ in ids)
+    for uid, created, raw in db.execute(
+            f"SELECT id, created, payload FROM approvals WHERE id IN ({placeholders}) "
+            "AND created > ? AND payload IS NOT NULL", (*ids, now-DAY)):
+        item = json.loads(raw)
+        if not wanted and any(request.get(k) and request[k] != item[k] for k in ("recipient", "place", "delivery")):
+            continue
+        candidates.append(dict(status="pending", id=uid, version=item.get("nonce", uid),
+                               expires=created+DAY, change=item.get("change", ""),
+                               **{k:item[k] for k in ("channel", "recipient", "body", "subject", "place", "delivery")}))
+    if not candidates:
+        return dict(status="closed")
+    return candidates[0] if len(candidates) == 1 else dict(status="ambiguous")
+
+
 def process(db, data, now):
     action, uid = data["action"], data["id"]
     if not re.fullmatch("[a-f0-9-]{36}", uid) or abs(now - data["ts"]) > 90_000:
         return dict(status="rejected")
+    if action == "inspect":
+        return inspect_pending(db, data, now)
     db.execute("BEGIN IMMEDIATE")
-    db.execute("DELETE FROM approvals WHERE created < ?", (now-DAY,))
-    if action == "approve":
+    db.execute("DELETE FROM approvals WHERE created <= ?", (now-DAY,))
+    if action in ("approve", "replace"):
+        if action == "replace":
+            row = db.execute("SELECT payload FROM approvals WHERE id=?", (uid,)).fetchone()
+            if not row or not row[0]:
+                return dict(status="closed")
+            old = json.loads(row[0])
+            if not data.get("change") or not data.get("nonce"):
+                return dict(status="rejected")
+            fields = ("recipient", "body", "delivery", "place")
+            if any(old[k] != data[k] for k in fields):
+                return dict(status="changed")
+            if old.get("change") == data["change"] and old["channel"] == data["channel"]:
+                return dict(status="scheduled")
+            if (old.get("nonce", uid) != data.get("version") or old["channel"] == data["channel"] or
+                    {old["channel"], data["channel"]} != {"sms", "whatsapp"}):
+                return dict(status="changed")
         delivery = data["delivery"]
         if delivery not in ("now", "arrive", "leave") or (delivery == "now") != (data["place"] == ""):
             return dict(status="rejected")
@@ -67,6 +109,10 @@ def process(db, data, now):
                 return dict(status="rejected")
         else:
             command(data)  # Validate the exact recipient and content before recording consent.
+        if action == "replace":
+            # Same lock as event/cancel. Preserve original creation, monitor and entry time.
+            db.execute("UPDATE approvals SET payload=? WHERE id=?", (json.dumps(data), uid))
+            return dict(status="scheduled")
         if db.execute("INSERT OR IGNORE INTO approvals VALUES (?,?,?,NULL)",
                       (uid, now, json.dumps(data))).rowcount != 1:
             return dict(status="closed")

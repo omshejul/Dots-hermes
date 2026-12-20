@@ -116,3 +116,94 @@ class DispatchTest(TestCase):
             results = list(pool.map(self.event, ["leave", "leave"]))
         self.assertCountEqual(["submitted", "closed"], results)
         self.cli.assert_called_once()
+
+    def pending_sms(self):
+        sms = dict(self.phone, channel="sms", sim=2)
+        self.assertEqual("scheduled", self.call(**sms)["status"])
+        preview = self.call(action="inspect", monitors=[self.uid], replace_id=self.uid)
+        self.assertEqual("pending", preview["status"])
+        return dict(self.phone, action="replace", version=preview["version"], change=str(uuid4()))
+
+    def test_switch_preserves_the_monitor_enter_event_and_exact_message(self):
+        replacement = self.pending_sms()
+        self.assertEqual("waiting", self.event("enter"))
+        self.assertEqual("scheduled", self.call(**replacement)["status"])
+        self.assertEqual("scheduled", self.call(**replacement)["status"])
+        self.clock.return_value += 125
+        self.assertEqual("submitted", self.event("dwell"))
+        self.assertEqual("closed", self.event("dwell"))
+        self.assertEqual("closed", self.call(**replacement)["status"])
+        self.cli.assert_called_once()
+        self.assertIn("--message=" + self.phone["body"], self.cli.call_args.args[0])
+
+    def test_switch_race_never_recreates_a_spent_or_cancelled_approval(self):
+        for reason in ("spent", "cancelled", "expired"):
+            self.uid = str(uuid4())
+            replacement = self.pending_sms()
+            if reason == "spent":
+                self.event("enter")
+                self.assertEqual("sms", self.event("dwell"))
+            elif reason == "cancelled":
+                self.assertEqual("cancelled", self.call(action="cancel")["status"])
+            else:
+                self.clock.return_value += 86401
+            self.assertEqual("closed", self.call(**replacement)["status"])
+            self.assertEqual("closed", self.event("dwell"))
+        self.cli.assert_not_called()
+
+    def test_switch_failure_or_decline_keeps_old_send(self):
+        replacement = self.pending_sms()
+        for key in ("version", "recipient", "body", "place", "delivery"):
+            self.assertNotEqual("scheduled", self.call(**dict(replacement, **{key:"wrong"}))["status"])
+        self.assertEqual("waiting", self.event("enter"))
+        self.assertEqual("sms", self.event("dwell"))
+        self.cli.assert_not_called()
+
+    def test_two_switches_only_one_wins_and_lifetime_never_extends(self):
+        from concurrent.futures import ThreadPoolExecutor
+        replacement = self.pending_sms()
+        self.clock.return_value += 86399
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda change: self.call(**dict(replacement, change=change))["status"],
+                                    [str(uuid4()), str(uuid4())]))
+        self.assertCountEqual(["scheduled", "changed"], results)
+        self.clock.return_value += 2
+        self.assertEqual("closed", self.event("enter"))
+        self.cli.assert_not_called()
+
+    def test_resolve_missing_reference_without_guessing_between_recipients(self):
+        first = self.uid
+        self.pending_sms()
+        self.uid = str(uuid4())
+        self.assertEqual("pending", self.call(action="inspect", monitors=[first])["status"])
+        self.call(**dict(self.phone, recipient="+12025550102"))
+        self.assertEqual("ambiguous", self.call(action="inspect", monitors=[first, self.uid])["status"])
+        self.assertEqual("closed", self.call(action="inspect", monitors=[first], replace_id=str(uuid4()))["status"])
+        self.assertEqual("pending", self.call(action="inspect", monitors=[first, self.uid], recipient="+12025550102")["status"])
+        self.cli.assert_not_called()
+
+    def test_simultaneous_dwell_and_switch_use_exactly_one_channel(self):
+        from concurrent.futures import ThreadPoolExecutor
+        replacement = self.pending_sms()
+        self.assertEqual("waiting", self.event("enter"))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            dwell = pool.submit(self.event, "dwell")
+            change = pool.submit(self.call, **replacement)
+        self.assertIn((dwell.result(), change.result()["status"]),
+                      [("sms", "closed"), ("submitted", "scheduled")])
+        self.assertEqual(int(dwell.result() == "submitted"), self.cli.call_count)
+        self.assertEqual("closed", self.event("dwell"))
+        self.assertEqual("closed", self.call(**replacement)["status"])
+
+    def test_revert_whatsapp_to_sms_requires_new_version_and_default_sim(self):
+        forward = self.pending_sms()
+        self.assertEqual("scheduled", self.call(**forward)["status"])
+        current = self.call(action="inspect", monitors=[self.uid])
+        self.assertEqual(forward["change"], current["change"])
+        back = dict(forward, channel="sms", change=str(uuid4()), version=current["version"])
+        self.assertEqual("rejected", self.call(**back)["status"])
+        self.assertEqual("scheduled", self.call(**back, sim=2)["status"])
+        self.assertEqual("changed", self.call(**forward)["status"])
+        self.assertEqual("waiting", self.event("enter"))
+        self.assertEqual("sms", self.event("dwell"))
+        self.cli.assert_not_called()
