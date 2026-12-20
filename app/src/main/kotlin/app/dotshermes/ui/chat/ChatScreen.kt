@@ -204,6 +204,7 @@ fun ChatScreen(
     otherAgentsUnread: Int = 0,
     updateState: UpdateState = UpdateState.Idle,
     onUpdate: () -> Unit = {},
+    onReport: ((ChatMessage) -> Unit)? = null,
 ) {
     val palette = LocalDotPalette.current
     val context = LocalContext.current
@@ -525,6 +526,7 @@ fun ChatScreen(
                                 headerHeightPx = headerHeightPx,
                                 row = row,
                                 onMenu = { menu = it },
+                                mediaMenu = onReport != null && row.message.speaker == null,
                                 onReply = ::beginReply,
                                 timeReveal = timeReveal,
                                 speakerLook = if (row.showSpeaker) lookFor(row.message) else null,
@@ -681,6 +683,7 @@ fun ChatScreen(
             val owner = agent
             val seq = target.message.seq
             MessageActions(target,
+                onReport = if (onReport == null || target.message.speaker != null) null else ({ onReport(target.message) }),
                 onDelete = if (owner == null || seq == null) null else ({
                     AppContainer.agents.repo(owner).receipts.deleteForMe(activeChat, seq)
                 }),

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.telephony.SmsManager
 import app.dotshermes.AppContainer
 import app.dotshermes.BuildConfig
+import app.dotshermes.data.AgentLink
 import app.dotshermes.places.PlaceTarget
 import app.dotshermes.places.Places
 import app.dotshermes.push.QuickReply
@@ -54,16 +55,25 @@ internal object PhoneSend {
 
     // This is a device credential, independent of message approvals. Only the server
     // holds pending messages, conditions and consumption state.
-    internal suspend fun exchange(context: Context, agent: String, request: JSONObject): JSONObject? {
-        val link = AppContainer.agents.store.get(agent) ?: return null
+    private suspend fun identity(context: Context, link: AgentLink, enroll: Boolean): String? {
         if (link.url != BuildConfig.DEFAULT_GATEWAY_URL) return null
+        val agent = link.id
         val identity = context.getSharedPreferences("messaging_identity", 0)
-        val key = identity.getString(agent, null) ?: run {
-            if (request.optString("action") !in setOf("approve", "inspect")) return null
+        return identity.getString(agent, null) ?: run {
+            if (!enroll) return null
             val paired = proof(UUID.randomUUID().toString()) { QuickReply.request(agent, it, 16_000) } ?: return null
             if (link != AppContainer.agents.store.get(agent) || !identity.edit().putString(agent, paired).commit()) return null
             paired
         }
+    }
+
+    // A support proof is unusable by the phone approval or scheduled action dispatcher.
+    internal suspend fun supportProof(context: Context, link: AgentLink, payload: String): String? =
+        identity(context, link, enroll = true)?.let { sign(it, "support:$payload") }
+
+    internal suspend fun exchange(context: Context, agent: String, request: JSONObject): JSONObject? {
+        val link = AppContainer.agents.store.get(agent) ?: return null
+        val key = identity(context, link, request.optString("action") in setOf("approve", "inspect")) ?: return null
         val raw = request.put("nonce", UUID.randomUUID().toString()).put("ts", System.currentTimeMillis()).toString()
         val frame = JSONObject().put("type", "phone_proof").put("payload", raw).put("proof", sign(key, "phone:$raw"))
         val reply = QuickReply.request(agent, frame, 46_000) ?: return null

@@ -42,11 +42,16 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import app.dotshermes.AppContainer
 import app.dotshermes.BuildConfig
 import app.dotshermes.data.model.ConnectionState
+import app.dotshermes.data.model.ChatMessage
+import app.dotshermes.data.model.MAIN_CHAT
+import app.dotshermes.device.sendSupport
+import app.dotshermes.device.supportPreview
 import app.dotshermes.device.DeviceAccess
 import app.dotshermes.device.DeviceAccessDialog
 import app.dotshermes.ui.agent.AgentSettings
 import app.dotshermes.analytics.Analytics
 import app.dotshermes.ui.chat.ChatScreen
+import app.dotshermes.ui.chat.SupportDialog
 import app.dotshermes.ui.chat.VoiceControls
 import app.dotshermes.voice.Dictation
 import app.dotshermes.ui.chat.AttachmentControls
@@ -160,6 +165,9 @@ fun HermesApp(
     val showChat = connection is ConnectionState.Connected ||
         (!addingAgent && connection !is ConnectionState.Failed && paired.any { it.id == activeAgent })
     val link = paired.firstOrNull { it.id == activeAgent && it.url == BuildConfig.DEFAULT_GATEWAY_URL }
+    val supportLink = link?.takeIf { showChat && !demo && activeChat == MAIN_CHAT && chat.room.isEmpty() }
+    var supportOpen by remember(supportLink) { mutableStateOf(false) }
+    var selectedMessage by remember(supportLink) { mutableStateOf<ChatMessage?>(null) }
     var needsSetup by remember(link?.id, link?.config) {
         mutableStateOf(link != null && DeviceAccess(context, link.id).needsSetup())
     }
@@ -207,6 +215,7 @@ fun HermesApp(
         ) { inChat ->
             if (inChat) {
                 ChatScreen(
+                    onReport = if (supportLink == null) null else ({ selectedMessage = it; supportOpen = true }),
                     chatLoaded = transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
                         !transition.isRunning && showChat,
                     chatUnread = unread[activeChat] ?: 0,
@@ -403,6 +412,7 @@ fun HermesApp(
                             onDelete = { viewModel.deleteDot(sub.id) }, onPreview = { editPreview = it })
                     }
                     else -> AgentSettings(
+                        onRequestChange = if (supportLink == null) null else ({ selectedMessage = null; supportOpen = true }),
                         agentId = activeAgent.orEmpty(),
                         scheduled = AppContainer.agents.activeRepo.collectAsStateWithLifecycle().value.scheduled.collectAsStateWithLifecycle().value,
                         profile = profile,
@@ -425,6 +435,13 @@ fun HermesApp(
                     )
                 }
             }
+        }
+        if (supportOpen && supportLink != null) {
+            val target = selectedMessage
+            SupportDialog(target?.let { supportPreview(it.content) }, onDismiss = {
+                supportOpen = false
+                selectedMessage = null
+            }) { comment -> sendSupport(context, supportLink, target, comment) }
         }
         if (agentMenuOpen) {
             AgentMenu(

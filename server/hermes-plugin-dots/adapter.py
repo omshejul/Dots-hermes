@@ -903,7 +903,8 @@ class DotsAdapter(BasePlatformAdapter):
             await ws.send_str(json.dumps({"type": "error", "code": "unauthorized"}))
             await ws.close(code=WEB_UNAUTHORIZED, message=b"unauthorized")
             return ws
-        self._clients[ws] = {"foreground": True, "watch": False, "takeover": False, "web": web_session}
+        self._clients[ws] = {"foreground": True, "watch": False, "takeover": False, "web": web_session,
+                             "native": web_token is None and origin is None}
         logger.info("[%s] %s connected (%d open)", self.name, "Browser" if web_session else "App", len(self._clients))
         try:
             async for msg in ws:
@@ -1030,6 +1031,9 @@ class DotsAdapter(BasePlatformAdapter):
                         await self._push({"type": "read", "id": message_id}, ws)
             if self._clients[ws]["profile_reminders"] and hasattr(self, "reminders"):
                 await self._push(self.reminders.profile(), ws)
+        elif kind == "support":
+            from .messaging_diagnostics import support
+            await support(self, frame, ws)
         elif kind == "message":
             await self._on_user_message(frame, ws)
         elif kind == "voice":

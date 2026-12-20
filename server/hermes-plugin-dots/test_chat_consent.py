@@ -1,5 +1,6 @@
 """End-to-end bridge, owner history and socket frames. No model, contact or provider."""
 import asyncio
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -97,6 +98,23 @@ class ChatConfirmation(IsolatedAsyncioTestCase):
         self.assertFalse(self.adapter._push.await_args.args[0]["yes"])
         self.assertIsNone(self.adapter.places.take_answer(self.phone, self.reply))
         self.assertEqual("cancelled", (await self.finish(error="cancelled"))["reason"])
+
+    async def test_support_is_never_a_chat_answer(self):
+        await self.begin()
+        a = self.adapter
+        a._agent_name, a._agent_id, a._token, a._rooms = "Menaka", "test", "synthetic", {}
+        other = Phone()
+        a._clients[other] = dict(native=True, web=None, foreground=True)
+        payload = dict(action="change", comment="yes", chat="owner", agent_id="test", ts=123)
+        frame = dict(type="support", ref="1" * 36, proof="a" * 64, payload=json.dumps(payload))
+        with patch(__package__ + ".messaging_diagnostics.technical_request", return_value=dict(status="sent")):
+            await DotsAdapter._on_frame(a, frame, other)
+        a._push.assert_awaited_with(dict(type="mobile_result", ref=frame["ref"], status="sent"), other)
+        self.assertEqual(2, a._history.seq)
+        a.handle_message.assert_not_called()
+        self.assertFalse(self.task.done())
+        with patch(__package__ + ".messaging_diagnostics.report"):
+            self.assertEqual("not_confirmed", (await self.finish(status="scheduled"))["status"])
 
     async def test_expiry_edit_and_intervening_turn_fail_closed(self):
         await self.begin()

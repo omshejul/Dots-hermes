@@ -1,0 +1,181 @@
+package app.dotshermes.ui.chat
+
+import android.app.Application
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import app.dotshermes.AppContainer
+import app.dotshermes.BuildConfig
+import app.dotshermes.data.AgentLink
+import app.dotshermes.data.model.*
+import app.dotshermes.device.PhoneSend
+import app.dotshermes.device.supportPayload
+import app.dotshermes.device.supportPreview
+import app.dotshermes.ui.ChatUiState
+import app.dotshermes.ui.DotAppearance
+import app.dotshermes.ui.agent.AgentSettings
+import app.dotshermes.ui.theme.DotsTheme
+import app.dotshermes.voice.Playback
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.time.Instant
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, qualifiers = "w360dp-h740dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class SupportTest {
+    @get:Rule val rule = createComposeRule()
+    private val link = AgentLink("local", BuildConfig.DEFAULT_GATEWAY_URL, "synthetic-bearer-value", "test")
+    private val message = ChatMessage("local-id", Sender.User, MessageContent.Text("> Other chat\n\nYes"),
+        Instant.now(), remoteId = "selected")
+
+    @Test fun usesTheExistingIdentityWithTheReadersSupportPrefix() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("messaging_identity", 0)
+        assertTrue(prefs.edit().putString(link.id, "f".repeat(64)).commit())
+        try {
+            // Fixture from Python hmac.digest with the restricted reader's support domain.
+            assertEquals("1ba3a81b560ac9a0e3895763692d13dcd81378a6c7f06b33880b3b579e4d8544",
+                PhoneSend.supportProof(context, link, """{"action":"change"}"""))
+        } finally {
+            prefs.edit().remove(link.id).commit()
+        }
+    }
+
+    @Test fun allowlistOnlySelectedTextOrMediaType() {
+        val problem = JSONObject(supportPayload(link, message, "")!!)
+        assertEquals("problem", problem.getString("action"))
+        assertEquals("Yes", problem.getString("message"))
+        assertEquals("selected", problem.getString("message_id"))
+        assertEquals(setOf("chat", "agent_id", "message_id", "message", "comment", "action", "ts"),
+            problem.keys().asSequence().toSet())
+        assertEquals("😀".repeat(1200), supportPreview(MessageContent.Text("😀".repeat(1250))))
+        val file = MessageContent.File("private.jpg", "image/jpeg", 50, "private path", "private caption")
+        val voice = MessageContent.Voice(500, listOf(0.4f), "private path", "private transcript")
+        for ((content, summary) in listOf(file to "Photo", voice to "Voice message", file.copy(mime="video/mp4") to "File")) {
+            val payload = supportPayload(link, message.copy(content = content), "yes")!!
+            assertFalse(payload.contains("private"))
+            assertEquals(summary, JSONObject(payload).getString("message"))
+        }
+        assertNull(supportPayload(link, message.copy(speaker = "room"), ""))
+        assertNull(supportPayload(link, message.copy(remoteId = null), ""))
+        assertNull(supportPayload(link.copy(url = "wss://other.invalid"), message, "test"))
+        assertNull(supportPayload(link, null, "  "))
+        assertNull(supportPayload(link, null, "x ".repeat(501)))
+        for (bad in listOf(link.token, "password: private", "API_KEY=abc", "Bearer abc", "code\u202etext")) {
+            assertNull(supportPayload(link, null, bad))
+            assertNull(supportPayload(link, message.copy(content = MessageContent.Text(bad)), ""))
+        }
+        val change = JSONObject(supportPayload(link, null, "  Larger text  ")!!)
+        assertEquals("change", change.getString("action"))
+        assertEquals("Larger text", change.getString("comment"))
+        assertFalse(change.has("message") || change.has("message_id"))
+    }
+
+    @Test fun holdReportCancelAndSendOnceWithoutChat() {
+        AppContainer.init(RuntimeEnvironment.getApplication())
+        val state = ChatUiState(rows = buildChatRows(listOf(message), AgentActivity.Idle))
+        var selected by mutableStateOf<ChatMessage?>(null)
+        val sent = mutableListOf<String>()
+        val receipt = CompletableDeferred<String>()
+        rule.setContent {
+            DotsTheme(DotAppearance().palette) {
+                ChatScreen(state, ConnectionState.Connected("test", 1), DotAppearance(), { fail() },
+                    { _, _ -> fail() }, { _, _ -> fail() }, { _, _ -> fail() }, {},
+                    VoiceControls(mutableStateOf(null), Playback(), { true }, {}, {}, {}, { _, _ -> }),
+                    onReport = { selected = it })
+                selected?.let { target ->
+                    SupportDialog(supportPreview(target.content), { selected = null }) {
+                        sent += it
+                        receipt.await()
+                    }
+                }
+            }
+        }
+        fun report() {
+            rule.onNodeWithText("Other chat", substring = true).performTouchInput { longClick() }
+            rule.onNodeWithText("Copy").assertIsDisplayed()
+            rule.onNodeWithText("Select text").assertIsDisplayed()
+            rule.onNodeWithText("Report a problem").performClick()
+            rule.onNodeWithText("Comment (optional)").assertIsDisplayed()
+            assertEquals(message, selected)
+        }
+        report()
+        rule.onNodeWithText("Cancel").performClick()
+        assertTrue(sent.isEmpty())
+        report()
+        rule.onNodeWithText("Send").assertIsEnabled().performClick()
+        rule.onNodeWithText("Sending…").assertIsNotEnabled()
+        rule.onNodeWithText("Cancel").assertIsNotEnabled()
+        rule.runOnIdle { receipt.complete("sent") }
+        rule.onNodeWithText("Sent to Menaka", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Close").performClick()
+        assertEquals(listOf(""), sent)
+    }
+
+    @Test fun settingsRequiresTextAndKeepsItOnBusyOrOffline() {
+        AppContainer.init(RuntimeEnvironment.getApplication())
+        var opened by mutableStateOf(false)
+        val sent = mutableListOf<String>()
+        rule.setContent {
+            DotsTheme(DotAppearance().palette, dark = true) {
+                Box(Modifier.verticalScroll(rememberScrollState())) {
+                    AgentSettings(AgentProfile("Menaka", ""), ConnectionState.Connected("test", 1), DotAppearance(),
+                        {}, {}, {}, { "ok" }, {}, {}, {}, "1", "Check for updates", {}, {},
+                        onRequestChange = { opened = true })
+                }
+                if (opened) SupportDialog(null, { opened = false }) {
+                    sent += it
+                    listOf("busy", "offline", "unknown")[sent.lastIndex]
+                }
+            }
+        }
+        rule.onNodeWithText("Request a change").performScrollTo().performClick()
+        rule.onNodeWithText("Send").assertIsNotEnabled()
+        val field = rule.onNodeWithText("What would you change?")
+        field.performTextInput("   ")
+        rule.onNodeWithText("Send").assertIsNotEnabled()
+        field.performTextReplacement("Larger text")
+        rule.onNodeWithText("Send").performClick()
+        rule.onNodeWithText("thread is busy", substring = true).assertExists()
+        rule.onNodeWithText("Send").performClick()
+        rule.onNodeWithText("Reconnect", substring = true).assertExists()
+        rule.onNodeWithText("Send").performClick()
+        rule.onNodeWithText("Couldn’t confirm", substring = true).assertExists()
+        rule.onNodeWithText("Send").assertDoesNotExist()
+        assertEquals(List(3) { "Larger text" }, sent)
+    }
+
+    @Test fun holdingAFileReportsWithoutOpeningIt() {
+        AppContainer.init(RuntimeEnvironment.getApplication())
+        val file = message.copy(content = MessageContent.File("sample.pdf", "application/pdf", 200))
+        val state = ChatUiState(rows = buildChatRows(listOf(file), AgentActivity.Idle))
+        var selected: ChatMessage? = null
+        rule.setContent {
+            DotsTheme(DotAppearance().palette) {
+                ChatScreen(state, ConnectionState.Connected("test", 1), DotAppearance(), { fail() },
+                    { _, _ -> fail() }, { _, _ -> fail() }, { _, _ -> fail() }, {},
+                    VoiceControls(mutableStateOf(null), Playback(), { true }, {}, {}, {}, { _, _ -> }),
+                    attachments = AttachmentControls({ error("unexpected download") }, { _, _ -> fail() }),
+                    onReport = { selected = it })
+            }
+        }
+        rule.onNodeWithText("sample.pdf").performTouchInput { longClick() }
+        rule.onNodeWithText("Copy").assertDoesNotExist()
+        rule.onNodeWithText("Report a problem").performClick()
+        rule.runOnIdle { assertEquals(file, selected) }
+    }
+}
