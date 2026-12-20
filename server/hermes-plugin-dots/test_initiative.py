@@ -158,11 +158,12 @@ class Initiative(IsolatedAsyncioTestCase):
         a = NS(_history=hist, reminders=NS(db=hist._db), _agent_name="Menaka", _turns={},
                _is_duplicate=AsyncMock(return_value=False), _chat_of=lambda f:"owner",
                _room_speakers=lambda *a:[], _ack=AsyncMock(), _push_others=AsyncMock(),
-               _push=AsyncMock(), handle_message=AsyncMock(), _known=lambda c:c,
+               _push=AsyncMock(), _mark_read=AsyncMock(), handle_message=AsyncMock(), _known=lambda c:c,
                _attach_transcript=AsyncMock(return_value=False), _notify=Mock(),
                _room_parts=lambda c:None, _activity_of=lambda c:"idle")
         await DotsAdapter._on_user_message(a,dict(text="/habits on"),object())
         a.handle_message.assert_not_called()
+        a._mark_read.assert_awaited_once_with(a._ack.call_args.args[0]["id"])
         self.assertTrue(a._push.call_args.args[0]["control"])
         self.assertTrue(a._push.call_args.args[0]["reminder"])
         a._notify.assert_not_called()

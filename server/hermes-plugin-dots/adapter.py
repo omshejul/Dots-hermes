@@ -872,6 +872,11 @@ class DotsAdapter(BasePlatformAdapter):
             except (ConnectionResetError, RuntimeError) as exc:
                 logger.debug("[%s] Push failed: %s", self.name, exc)
 
+    async def _mark_read(self, message_id: str) -> None:
+        # A receipt belongs to the original message. It must not add a chat row or bump its sequence.
+        self._history.update(message_id, read=True)
+        await self._push({"type": "read", "id": message_id})
+
     async def _ack(self, frame: dict[str, Any], ws: "web.WebSocketResponse") -> None:
         self._acks[frame["client_id"]] = frame
         if len(self._acks) > 1000:
@@ -921,6 +926,15 @@ class DotsAdapter(BasePlatformAdapter):
                 "next_ms": self.reminders.hint() if hasattr(self, "reminders") else 0,
                 "dots": self._dots_payload(),
             }, ws)
+            # In-place read updates aren't part of the incremental history replay.
+            pending = frame.get("pending_reads")
+            if not reset and isinstance(pending, list):
+                for message_id in pending[:64]:
+                    if not isinstance(message_id, str) or len(message_id) > 128:
+                        continue
+                    event = self._history.get(message_id)
+                    if event and event.get("role") == "user" and event.get("read") is True:
+                        await self._push({"type": "read", "id": message_id}, ws)
             if self._clients[ws]["profile_reminders"] and hasattr(self, "reminders"):
                 await self._push(self.reminders.profile(), ws)
         elif kind == "message":
@@ -1184,6 +1198,7 @@ class DotsAdapter(BasePlatformAdapter):
         if response is not None:
             # Local command output stays in private chat, outside inference and push previews.
             if event["seq"] > self._history.reset_seq:
+                await self._mark_read(event["id"])
                 await self._push(self._history.add(dict(type="message", id=uuid.uuid4().hex, role="agent",
                     chat=OWNER, text=response, ts=_now_ms(), final=True, control=True, reminder=True)))
             return
@@ -1302,7 +1317,7 @@ class DotsAdapter(BasePlatformAdapter):
         then the host dot (the conversation's own) answers the owner with a conclusion."""
         current = host
         self._turns[host] = question["id"]
-        await self._push({"type": "read", "id": question["id"]})
+        await self._mark_read(question["id"])
         await self._push_activity(host, "thinking")
         try:
             for round_no in range(1, rounds + 1):
@@ -1788,7 +1803,7 @@ class DotsAdapter(BasePlatformAdapter):
         # Room turns are synthetic messages: their turn stays the owner's question, nothing to mark read.
         if event.message_id and event.message_id not in self._room_waiters:
             self._turns[chat] = event.message_id
-            await self._push({"type": "read", "id": event.message_id})
+            await self._mark_read(event.message_id)
         await self._set_activity(chat, "thinking")
 
     async def on_processing_complete(self, event: MessageEvent, outcome) -> None:

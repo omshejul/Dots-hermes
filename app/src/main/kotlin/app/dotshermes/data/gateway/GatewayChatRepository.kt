@@ -549,6 +549,12 @@ class GatewayChatRepository(
             helloSentAt = SystemClock.elapsedRealtime()
             val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken))
             if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) hello.put("places", true).put("profile_reminders", true)
+            if (lastSeq > 0) {
+                val pending = chats.value.values.flatMap { it.messages }
+                    .filter { it.sender == Sender.User && it.delivery == Delivery.Sent }
+                    .sortedByDescending { it.seq }.mapNotNull { it.remoteId }.take(64)
+                if (pending.isNotEmpty()) hello.put("pending_reads", org.json.JSONArray(pending))
+            }
             webSocket.send(hello.toString())
         }
 
@@ -620,7 +626,9 @@ class GatewayChatRepository(
             "ack" -> {
                 val remoteId = frame.optString("id")
                 updateWhere({ it.id == frame.optString("client_id") }) {
-                    it.copy(remoteId = remoteId, delivery = maxOf(it.delivery, Delivery.Sent), seq = frame.optLong("seq").takeIf { s -> s > 0 })
+                    it.copy(remoteId = remoteId, delivery = maxOf(it.delivery, Delivery.Sent),
+                        sentAt = frame.optLong("ts").takeIf { ts -> ts > 0 }?.let(Instant::ofEpochMilli) ?: it.sentAt,
+                        seq = frame.optLong("seq").takeIf { s -> s > 0 })
                 }
                 bumpSeq(frame)
             }
@@ -802,13 +810,13 @@ class GatewayChatRepository(
                         .let { if (chat == MAIN_CHAT) it.copy(hasOlder = frame.optBoolean("has_more"), loaded = true) else it }
                 }
             }
-            val mainMessages = replayed.mapNotNull(GatewayProtocol::toMessage)
+            val mainMessages = GatewayProtocol.toMessages(replayed)
             updateMessages(MAIN_CHAT) { unsent -> mainMessages + unsent }
             upsertTools(MAIN_CHAT, replayed.filter { it.optString("type") == "tool" }.mapNotNull(::tool))
             updateChat(MAIN_CHAT) { it.copy(oldestSeq = replayed.minOfOrNull { e -> e.optLong("seq") } ?: 0L) }
         } else {
             replayed.groupBy(GatewayProtocol::chatOf).forEach { (chat, events) ->
-                upsert(chat, events.mapNotNull(GatewayProtocol::toMessage))
+                upsert(chat, GatewayProtocol.toMessages(events))
                 upsertTools(chat, events.filter { it.optString("type") == "tool" }.mapNotNull(::tool))
             }
         }
@@ -854,6 +862,7 @@ class GatewayChatRepository(
                     val existing = result[index]
                     result[index] = message.copy(
                         id = existing.id,
+                        delivery = maxOf(existing.delivery, message.delivery),
                         reactions = existing.reactions + message.reactions,
                         content = keepLocalAudio(existing.content, message.content),
                     )
@@ -868,7 +877,7 @@ class GatewayChatRepository(
         val chat = GatewayProtocol.chatOf(frame)
         val events = frame.optJSONArray("events")
         val page = if (events == null) emptyList() else List(events.length()) { events.getJSONObject(it) }
-        val older = page.mapNotNull(GatewayProtocol::toMessage)
+        val older = GatewayProtocol.toMessages(page)
         val olderTools = page.filter { it.optString("type") == "tool" }.mapNotNull(::tool)
         updateChat(chat) { data ->
             val knownMessages = data.messages.mapNotNullTo(HashSet()) { it.remoteId }

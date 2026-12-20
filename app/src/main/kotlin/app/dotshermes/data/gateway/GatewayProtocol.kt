@@ -198,6 +198,17 @@ internal object GatewayProtocol {
         else -> AgentActivity.Idle
     }
 
+    // Older gateways did not store receipts. A reply tied to the exact user message
+    // also proves processing started, unlike an unrelated check-in or reminder.
+    fun toMessages(events: List<JSONObject>): List<ChatMessage> {
+        val messages = events.mapNotNull(::toMessage)
+        val answered = messages.filter { it.sender == Sender.Agent }.mapNotNullTo(HashSet()) { it.turn }
+        return messages.map { message ->
+            if (message.sender == Sender.User && message.id in answered) message.copy(delivery = Delivery.Read)
+            else message
+        }
+    }
+
     /** Événement d'historique ou trame live (`message`, `approval`, `clarify`) → message ; `null` sinon. */
     fun toMessage(event: JSONObject): ChatMessage? {
         val id = event.optString("id").ifEmpty { return null }
@@ -243,7 +254,8 @@ internal object GatewayProtocol {
             else -> return null
         }
         return ChatMessage(
-            id = id, remoteId = id, sender = sender, content = content, sentAt = sentAt, delivery = Delivery.Read,
+            id = id, remoteId = id, sender = sender, content = content, sentAt = sentAt,
+            delivery = if (sender == Sender.User && !event.optBoolean("read")) Delivery.Sent else Delivery.Read,
             turn = event.optString("turn").takeIf { !event.isNull("turn") && it.isNotEmpty() },
             seq = event.optLong("seq", 0).takeIf { it > 0 },
             speaker = speakerOf(event),
