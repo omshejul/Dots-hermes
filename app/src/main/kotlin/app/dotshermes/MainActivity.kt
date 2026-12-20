@@ -49,6 +49,8 @@ class MainActivity : ComponentActivity() {
                 AppContainer.agents.repo(agent).selectChat(it)
                 val ownerChat = it == app.dotshermes.data.model.MAIN_CHAT && TaskWidget.owner()?.id == agent
                 Notifications.requestedChat.value = Notifications.OpenChat(agent, it,
+                    reminderKey = if (ownerChat && intent?.action == TaskWidget.MESSAGE)
+                        intent.getStringExtra(TaskWidget.REMINDER_KEY) else null,
                     addReminder = ownerChat && intent?.action == TaskWidget.ADD,
                     completion = if (ownerChat && intent?.action == TaskWidget.DONE)
                         TaskWidget.delivery?.openOnce(intent.getStringExtra(TaskWidget.DELIVERY_ID)) else null)

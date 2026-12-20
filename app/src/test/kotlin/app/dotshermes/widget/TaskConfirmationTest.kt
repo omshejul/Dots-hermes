@@ -21,12 +21,13 @@ import java.time.LocalDate
 class TaskConfirmationTest {
     @get:Rule val rule = createComposeRule()
     private val task = Task("a".repeat(64), "Send the full set of drawings to the printer", LocalDate.of(2026,12,20))
+    private var custom = 0
     private var sent = 0
     private var closed = false
-    private fun show() {
+    private fun show(selected: Task = task) {
         rule.setContent {
             DotsTheme(DotPalettes.Sky, dark = true) {
-                ConfirmTask(task, { closed = true }) { sent++ }
+                ConfirmTask(selected, close = { closed = true }, message = { custom++ }) { sent++ }
             }
         }
         rule.onNodeWithText(task.title).assertIsDisplayed()
@@ -34,19 +35,56 @@ class TaskConfirmationTest {
         assertEquals(0, sent)
     }
 
-    @Test fun cancelSendsNothing() {
+    @Test fun customDoesNotConfirmEvenOnRapidTaps() {
         show()
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithText("Send custom message").assertIsDisplayed().performClick()
+        rule.onNodeWithText("Mark done").performClick()
+        assertEquals(1, custom)
+        assertEquals(0, sent)
+        assertTrue(closed)
+    }
+
+    @Test fun checkedTaskCanStillBeDiscussedButNotCheckedAgain() {
+        show(task.copy(checkedAt = System.currentTimeMillis()))
+        rule.onNodeWithText("Mark done").assertDoesNotExist()
+        rule.onNodeWithText("Send custom message").performClick()
+        assertEquals(1, custom)
+        assertEquals(0, sent)
+    }
+
+    private fun capture(name: String) {
         val image = rule.runOnIdle {
             val view = org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView
             Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also {
                 view.draw(android.graphics.Canvas(it))
             }
         }
-        java.io.File("build/zen-previews").apply { mkdirs() }.resolve("widget-dialog.png").outputStream().use {
+        java.io.File("build/zen-previews").apply { mkdirs() }.resolve("$name.png").outputStream().use {
             image.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
+    }
+
+    @Test @Config(qualifiers="w320dp-h620dp-mdpi")
+    fun compactWithLargeText() {
+        rule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(1f, 1.4f)) {
+                DotsTheme(DotPalettes.Bubblegum) {
+                    ConfirmTask(task, close = {}, message = { custom++ }) { sent++ }
+                }
+            }
+        }
+        rule.onNodeWithText("Mark done").assertIsDisplayed()
+        rule.onNodeWithText("Send custom message").assertIsDisplayed()
+        capture("widget-message-compact")
+    }
+
+    @Test fun cancelSendsNothing() {
+        show()
+        capture("widget-dialog")
         rule.onNodeWithText("Cancel").performClick()
-        rule.runOnIdle { assertTrue(closed); assertEquals(0, sent) }
+        rule.runOnIdle { assertTrue(closed); assertEquals(0, sent); assertEquals(0, custom) }
     }
 
     @Test fun confirmationHandsOffImmediatelyAndOnlyOnce() {
@@ -55,6 +93,7 @@ class TaskConfirmationTest {
         rule.onNodeWithText("Mark done").performClick()
         rule.onNodeWithText("Mark done").performClick()
         assertEquals(1, sent)
+        assertEquals(0, custom)
         assertTrue(closed)
     }
 }

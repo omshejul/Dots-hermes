@@ -258,6 +258,16 @@ private fun receiptLabel(message: ChatMessage) = when (message.delivery) {
     Delivery.Read -> stringResource(R.string.receipt_read)
 }
 
+// The widget uses two quoted lines so the reminder also travels with the message offline.
+internal fun reminderAttachment(text: String): String? {
+    if (!text.startsWith("> Reminder") || !text.contains("\n\n")) return null
+    val quote = text.substringBefore("\n\n")
+    val label = quote.substringBefore('\n').removePrefix("> ")
+    if (label != "Reminder" && !label.startsWith("Reminder · Due ")) return null
+    val title = quote.substringAfter('\n', "").takeIf { it.startsWith("> ") }?.drop(2) ?: return null
+    return if (title.isBlank() || '\n' in title) null else "$label\n$title"
+}
+
 /**
  * Bulle de texte. Les coins côté auteur se resserrent quand les bulles sont groupées (façon iMessage).
  * Tap or hold opens message actions. Double tap sends a heart.
@@ -316,7 +326,9 @@ private fun TextBubble(
                 .padding(horizontal = 14.dp, vertical = 9.dp),
         ) {
             val ink = if (fromUser) palette.onBase else Ink.Primary
-            val long = remember(text) { text.length > 360 || text.count { it == '\n' } >= 8 }
+            val reminder = remember(text, fromUser) { if (fromUser) reminderAttachment(text) else null }
+            val body = if (reminder == null) text else text.substringAfter("\n\n")
+            val long = remember(body) { body.length > 360 || body.count { it == '\n' } >= 8 }
             var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
             val top = remember { BringIntoViewRequester() }
             var reveal by remember { mutableStateOf(false) }
@@ -330,9 +342,17 @@ private fun TextBubble(
             Column(if (long) Modifier.bringIntoViewRequester(top).animateContentSize(
                 finishedListener = { initial, target -> if (pending && target.height > initial.height) { pending = false; reveal = true } }
             ) else Modifier) {
+                if (reminder != null) {
+                    Column(Modifier.padding(bottom = 6.dp).background(ink.copy(alpha = .15f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Text(reminder.substringBefore('\n'), style = MaterialTheme.typography.labelMedium, color = ink)
+                        Text(reminder.substringAfter('\n'), style = MaterialTheme.typography.bodyMedium, color = ink,
+                            maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
                 if (long && !expanded) {
-                    val preview = remember(text, ink, palette.deep) {
-                        val prefix = text.take(240).lineSequence().take(8).joinToString("\n")
+                    val preview = remember(body, ink, palette.deep) {
+                        val prefix = body.take(240).lineSequence().take(8).joinToString("\n")
                             .dropLastWhile { it.isHighSurrogate() || it.isWhitespace() }
                         val short = prefix.substringBeforeLast(' ', prefix)
                             .takeIf { prefix.length == 240 && it.length >= 195 } ?: prefix
@@ -341,7 +361,7 @@ private fun TextBubble(
                     }
                     Text(preview, style = MaterialTheme.typography.bodyLarge, color = ink,
                         maxLines = 8, overflow = TextOverflow.Ellipsis)
-                } else if (fromUser) Text(text, style = MaterialTheme.typography.bodyLarge, color = ink)
+                } else if (fromUser) Text(body, style = MaterialTheme.typography.bodyLarge, color = ink)
                 else MarkdownText(text, ink = ink, link = palette.deep)
                 if (long) {
                     Text(if (expanded) "Show less" else "Read more",

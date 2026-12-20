@@ -41,6 +41,8 @@ class TaskWidget : AppWidgetProvider() {
 
     companion object {
         const val ADD = "app.dotshermes.widget.ADD_REMINDER"
+        const val MESSAGE = "app.dotshermes.widget.MESSAGE"
+        const val REMINDER_KEY = "widget_reminder_key"
         const val DONE = "app.dotshermes.widget.DONE"
         const val DELIVERY_ID = "widget_delivery_id"
         @Volatile internal var delivery: WidgetDelivery? = null
@@ -98,6 +100,9 @@ class TaskWidget : AppWidgetProvider() {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 if (agent != null) putExtra(Notifications.EXTRA_AGENT, agent.id).putExtra(Notifications.EXTRA_CHAT, MAIN_CHAT)
             }
+
+        internal fun messageIntent(context: Context, agent: AgentLink, task: Task) =
+            addIntent(context, agent).setAction(MESSAGE).putExtra(REMINDER_KEY, task.key)
 
         internal fun doneIntent(context: Context, agent: AgentLink) =
             addIntent(context, agent).setAction(DONE).putExtra(DELIVERY_ID, delivery?.clientId)

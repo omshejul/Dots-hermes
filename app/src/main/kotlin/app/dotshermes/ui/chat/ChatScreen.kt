@@ -68,6 +68,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dotshermes.voice.Dictation
 import app.dotshermes.AppContainer
+import app.dotshermes.widget.TaskWidget
 import androidx.compose.material.icons.rounded.Stop
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.currentStateAsState
@@ -209,7 +210,7 @@ fun ChatScreen(
     var uploading by remember { mutableStateOf(false) }
     var menu by remember(agent, activeChat) { mutableStateOf<MessageTarget?>(null) }
     var reply by rememberSaveable(agent, activeChat) { mutableStateOf<String?>(null) }
-    fun withReply(body: String) = reply?.let { "> $it\n\n$body" } ?: body
+    fun withReply(body: String) = reply?.let { it.prependIndent("> ") + "\n\n" + body } ?: body
     var draft by rememberSaveable(agent, activeChat) {
         mutableStateOf(if (activeChat == MAIN_CHAT) prefs.getString("draft-$agent", "").orEmpty() else "")
     }
@@ -252,7 +253,7 @@ fun ChatScreen(
     }
     LaunchedEffect(requested, agent, activeChat, state.rows.isEmpty(), canRead) {
         val target = requested ?: return@LaunchedEffect
-        if (target.addReminder) return@LaunchedEffect
+        if (target.addReminder || target.reminderKey != null) return@LaunchedEffect
         if (widgetRequest != null) {
             menu = null
             attachmentsOpen = false
@@ -366,16 +367,26 @@ fun ChatScreen(
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val visible = canRead && focused && lifecycle == androidx.lifecycle.Lifecycle.State.RESUMED &&
         menu == null && !roomSheetOpen && !attachmentsOpen && photo == null
-    LaunchedEffect(requested, canRead, agent, activeChat, phase, focused, lifecycle, photo) {
+    LaunchedEffect(requested, canRead, agent, activeChat, phase, focused, lifecycle, photo, chatLoaded, committing, uploading) {
         val target = requested ?: return@LaunchedEffect
-        if (!target.addReminder || target.agent != agent || activeChat != MAIN_CHAT || !canRead ||
-            !focused || lifecycle != androidx.lifecycle.Lifecycle.State.RESUMED || photo != null ||
-            phase != DictationPhase.Idle) return@LaunchedEffect
+        if (!target.addReminder && target.reminderKey == null) return@LaunchedEffect
+        if (target.agent != agent || target.chat != MAIN_CHAT || activeChat != MAIN_CHAT || !canRead ||
+            !chatLoaded || !focused || lifecycle != androidx.lifecycle.Lifecycle.State.RESUMED || photo != null ||
+            phase != DictationPhase.Idle || committing || uploading) return@LaunchedEffect
         if (!app.dotshermes.push.Notifications.requestedChat.compareAndSet(target, null)) return@LaunchedEffect
         menu = null
         attachmentsOpen = false
         roomSheetOpen = false
-        if (draft.isBlank() && reply == null) draft = "Add reminder "
+        if (target.reminderKey != null) {
+            // Resolve the exact version from the paired owner's cache, never from incoming text.
+            val task = TaskWidget.snapshot(context).singleOrNull { it.key == target.reminderKey }
+            if (task == null || TaskWidget.owner()?.id != target.agent) {
+                Toast.makeText(context, R.string.widget_changed, Toast.LENGTH_SHORT).show()
+                return@LaunchedEffect
+            }
+            onSetRoom(emptyList())
+            reply = task.reminderQuote()
+        } else if (draft.isBlank() && reply == null) draft = "Add reminder "
         inputFocus.requestFocus()
         keyboard?.show()
     }
@@ -512,8 +523,8 @@ fun ChatScreen(
                         .background(Ink.AgentBubble, RoundedCornerShape(16.dp)).padding(start = 14.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                            Text("Replying to", style = MaterialTheme.typography.labelMedium, color = palette.deep)
-                            Text(quote, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            Text(quote.substringBefore('\n', "Replying to"), style = MaterialTheme.typography.labelMedium, color = palette.deep)
+                            Text(quote.substringAfter('\n'), maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodyMedium, color = Ink.Primary)
                         }
                         androidx.compose.material3.TextButton(onClick = { reply = null }) { Text("Cancel", color = palette.deep) }
@@ -559,7 +570,7 @@ fun ChatScreen(
             expanded = attachmentsOpen,
             onExpandedChange = { attachmentsOpen = it },
             zenSettings = if (appearance.zenMode) onOpenAgent else null,
-            onOpenRoom = if (state.roomCandidates.isNotEmpty()) ({ roomSheetOpen = true }) else null,
+            onOpenRoom = if (state.roomCandidates.isNotEmpty() && reply?.contains('\n') != true) ({ roomSheetOpen = true }) else null,
             onSend = ::submit,
             onAttach = ::attach,
             onCamera = takePhoto.takeUnless { phase == DictationPhase.Recording || phase == DictationPhase.Finishing },

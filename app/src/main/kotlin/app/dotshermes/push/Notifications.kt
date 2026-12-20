@@ -42,6 +42,7 @@ object Notifications {
     const val KEY_REPLY = "reply_text"
     internal data class OpenChat(
         val agent: String, val chat: String, val at: Long = android.os.SystemClock.elapsedRealtimeNanos(),
+        val reminderKey: String? = null,
         val addReminder: Boolean = false, val completion: app.dotshermes.widget.WidgetDelivery? = null,
     )
     internal val requestedChat = kotlinx.coroutines.flow.MutableStateFlow<OpenChat?>(null)

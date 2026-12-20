@@ -17,6 +17,10 @@ internal data class Task(
     fun visible(now: Long) = !checked || (!hidden && now - checkedAt < KEEP_MS)
     val dueLabel get() = date?.format(DateTimeFormatter.ofPattern("d MMM yyyy"))
     val messageId get() = "widget-$key-$checkedAt"
+    fun reminderQuote(): String {
+        val label = dueLabel?.let { "Reminder · Due $it" } ?: "Reminder"
+        return "$label\n${title.lineSequence().joinToString(" ")}"
+    }
     fun message() = "I’ve finished the task ${JSONObject.quote(title)}" +
         (dueLabel?.let { " (due $it)" } ?: "") + "."
 }

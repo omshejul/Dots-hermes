@@ -181,6 +181,19 @@ class TaskWidgetTest {
         assertNull(delivery.openOnce("confirmed-id"))
     }
 
+    @Test fun customMessageOpensOnlyTheOwnerAndPassesTheVersionKey() {
+        val task = Task("b".repeat(64), "Book appointment", today)
+        val intent = TaskWidget.messageIntent(context, owner, task)
+        assertEquals(TaskWidget.MESSAGE, intent.action)
+        assertEquals(app.dotshermes.MainActivity::class.java.name, intent.component!!.className)
+        assertEquals(owner.id, intent.getStringExtra(Notifications.EXTRA_AGENT))
+        assertEquals(MAIN_CHAT, intent.getStringExtra(Notifications.EXTRA_CHAT))
+        assertEquals(task.key, intent.getStringExtra(TaskWidget.REMINDER_KEY))
+        assertFalse(intent.hasExtra("text"))
+        assertFalse(intent.hasExtra("complete"))
+        assertFalse(intent.hasExtra(TaskWidget.DELIVERY_ID))
+    }
+
     @Test fun plusOpensOnlyTheOwnersMainChat() {
         val intent = TaskWidget.addIntent(context, owner)
         assertEquals(TaskWidget.ADD, intent.action)
