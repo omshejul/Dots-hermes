@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import initiative
+from . import commitments, initiative
 from .heartbeat import allowed, google, label
 from .morning import notes
 from .reminders import IST
@@ -152,9 +152,12 @@ async def prepare(r, night):
     work = initiative.drafts(r.db, now)
     samples = {} if night or mode == "followup" else initiative.habit_samples(r.db, now)
     choices = ["night"] if night else ["outcome", "feeling", "waiting", "routine", "prep"]
+    topics = commitments.snapshot(r.db, now, closed=True) if not night else {}
     if mode == "followup":
         choices = ["followup"]
     elif not night:
+        if any(c["ready"] for c in topics.values()):
+            choices.append("commitment")
         if samples:
             choices.append("pattern")
         if work:
@@ -167,7 +170,8 @@ async def prepare(r, night):
                    drafts=[] if night else [v.splitlines()[0] for v in work.values()],
                    profile=memory["PROFILE.md"][:50], commitments=memory["CONTINUITY.md"][:50],
                    feedback=memory["REFLECTION.md"][:50],
-                   reminders=[row[0] for row in r.db.execute("SELECT title FROM tasks LIMIT 40")])
+                   tracked=[commitments.public(c) for c in topics.values()],
+                   reminders=[row[0] for row in r.db.execute("SELECT title FROM tasks WHERE next IS NOT NULL LIMIT 40")])
     if mode == "followup":
         payload["unanswered"] = recent[-1]["text"]
     model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
@@ -178,8 +182,14 @@ async def prepare(r, night):
     if not result or seq != r.hist.seq or r.busy():
         return ""
     kind, text = result
+    topic = None
+    if kind == "commitment":
+        key = json.loads(raw).get("id")
+        if not isinstance(key, str) or key not in topics or not topics[key]["ready"]:
+            return ""
+        topic = topics[key]
     ticket = uuid.uuid4().hex
-    r.care_draft = (ticket, seq, time.monotonic()+8, night, kind, text)
+    r.care_draft = (ticket, seq, time.monotonic()+8, night, kind, text, topic)
     return ticket
 
 
@@ -188,7 +198,7 @@ async def deliver(r, ticket):
     if not draft or draft[0] != ticket:
         return False
     r.care_draft = None
-    _, seq, expires, night, kind, text = draft
+    _, seq, expires, night, kind, text, topic = draft
     now = int(time.time())
     if seq != r.hist.seq or time.monotonic() > expires:
         return False
@@ -196,6 +206,13 @@ async def deliver(r, ticket):
     if mode != ("followup" if kind == "followup" else "regular"):
         return False
     key = "care:" + ("night:" if night else "day:") + kind + ":" + ticket
-    r.db.execute("INSERT INTO nudges VALUES (?,?,1)", (key, now))
+    with r.db:
+        r.db.execute("BEGIN IMMEDIATE")
+        if topic:
+            current = commitments.snapshot(r.db, now).get(topic["id"])
+            if current != topic:
+                return False
+            commitments.contacted(r.db, topic["id"], now)
+        r.db.execute("INSERT INTO nudges VALUES (?,?,1)", (key, now))
     await r.a.send("owner", text, metadata={"personal_check": True})
     return True

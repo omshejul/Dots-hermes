@@ -18,6 +18,12 @@ def init(db):
         phone_until INTEGER, due INTEGER, created INTEGER, revision TEXT)""")
     # Keep just the source number until it ages out of the heartbeat's look-back.
     db.execute("CREATE TABLE IF NOT EXISTS followup_seen(source INTEGER PRIMARY KEY, created INTEGER)")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(followups)")}
+    if "commitment" not in columns:
+        db.execute("ALTER TABLE followups ADD COLUMN commitment TEXT")
+    if "since_seq" not in columns:
+        db.execute("ALTER TABLE followups ADD COLUMN since_seq INTEGER")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_check_per_topic ON followups(commitment)")
 
 
 def iso(value):
@@ -26,9 +32,9 @@ def iso(value):
 
 def plans(db, now):
     return [dict(id=key, title=message, phone_until=iso(end) if end > now else None,
-                 at=iso(due), second=second or None)
-            for key, message, second, end, due in db.execute(
-                """SELECT id,message,second,phone_until,due FROM followups
+                 at=iso(due), second=second or None, commitment=topic)
+            for key, message, second, end, due, topic in db.execute(
+                """SELECT id,message,second,phone_until,due,commitment FROM followups
                    WHERE phone_until>? OR due>? ORDER BY created""", (now, now-GAP))]
 
 
@@ -36,7 +42,7 @@ def phone_until(db):
     return (db.execute("SELECT max(phone_until) FROM followups").fetchone()[0] or 0) * 1000
 
 
-def save(db, args, now, *, source=None):
+def save(db, args, now, *, source=None, commitment=None, cursor=None):
     mode = args.get("mode")
     if mode not in ("phone_use", "time", "both") or args.get("urgent") or args.get("repeat", "once") != "once":
         raise ValueError("Choose phone_use, time or both for a non-ringing, one-off follow-up")
@@ -59,6 +65,13 @@ def save(db, args, now, *, source=None):
     until = end - GAP if mode == "both" else end if mode == "phone_use" else 0
     if mode == "both" and until <= now:
         raise ValueError("Use time alone when the two check-ins would be within 15 minutes")
+    if commitment:
+        key = "fu-" + commitment
+        db.execute("""INSERT INTO followups
+            (id,message,second,phone_until,due,created,revision,commitment,since_seq)
+            VALUES(?,?,?,?,?,?,?,?,?)""",
+            (key,message,second if mode == "both" else "",until,due,now,uuid.uuid4().hex,commitment,cursor))
+        return dict(status="saved", id=key, mode=mode, at=iso(due), phone_until=iso(until))
     # Retries for the same private reply replace one plan rather than stacking alerts.
     owner = db.execute("""SELECT seq FROM events WHERE chat='owner' AND (? IS NULL OR seq=?)
         AND json_extract(data,'$.role')='user' AND json_extract(data,'$.type')='message'
@@ -68,8 +81,8 @@ def save(db, args, now, *, source=None):
     if not owner:
         raise ValueError("A follow-up needs a recent private reply")
     key = args.get("id") or f"fu-{owner[0]}"
-    if args.get("id") and not db.execute("SELECT 1 FROM followups WHERE id=?", (key,)).fetchone():
-        raise ValueError("List current follow-ups before changing one")
+    if args.get("id") and not db.execute("SELECT 1 FROM followups WHERE id=? AND commitment IS NULL", (key,)).fetchone():
+        raise ValueError("List current follow-ups. Use track to change a commitment")
     if db.execute("SELECT 1 FROM followups WHERE source=? AND id!=?", (owner[0], key)).fetchone():
         raise ValueError("A follow-up already exists for this reply")
     db.execute("SAVEPOINT save_followup")
@@ -78,7 +91,7 @@ def save(db, args, now, *, source=None):
         if not claimed.rowcount and (source is not None or not db.execute(
                 "SELECT 1 FROM followups WHERE id=? AND source=?", (key, owner[0])).fetchone()):
             raise ValueError("This reply was already handled")
-        db.execute("""INSERT INTO followups VALUES(?,?,?,?,?,?,?,?)
+        db.execute("""INSERT INTO followups(id,source,message,second,phone_until,due,created,revision) VALUES(?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET source=excluded.source,message=excluded.message,
             second=excluded.second,phone_until=excluded.phone_until,due=excluded.due,
             created=excluded.created,revision=excluded.revision""",
@@ -106,7 +119,7 @@ def candidate(r, now, phone):
     else:
         condition = "due>? AND due<=? ORDER BY due"
         bounds = (now-GAP, now)
-    return r.db.execute("SELECT id,source,message,second,due,revision FROM followups WHERE "
+    return r.db.execute("SELECT id,coalesce(since_seq,source),message,second,due,revision,commitment FROM followups WHERE "
                         + condition + " LIMIT 1", bounds).fetchone()
 
 
@@ -151,7 +164,9 @@ async def prepare(r, phone):
     if keep is None or seq != r.hist.seq or r.busy():
         return ""
     if not keep:
-        r.db.execute("DELETE FROM followups WHERE revision=?", (row[5],))
+        from . import commitments
+        if r.db.execute("DELETE FROM followups WHERE revision=?", (row[5],)).rowcount and row[6]:
+            commitments.contacted(r.db, row[6], now, sent=False)
         return ""
     if phone:
         ticket = "fu-" + uuid.uuid4().hex
@@ -175,7 +190,7 @@ async def deliver(r, row, phone):
     now = int(time.time())
     if candidate(r, now, phone) != row:
         return False
-    _, _, message, second, due, rev = row
+    _, _, message, second, due, rev, topic = row
     previous = r.hist.seq
     r.db.execute("BEGIN IMMEDIATE")
     try:
@@ -187,6 +202,9 @@ async def deliver(r, row, phone):
         if not changed.rowcount:
             r.db.execute("ROLLBACK")
             return False
+        if topic:
+            from . import commitments
+            commitments.contacted(r.db, topic, now)
         event = r.hist.add(dict(type="message", id=uuid.uuid4().hex, role="agent", chat="owner",
                                 ts=now*1000, text=message, final=True, reminder=True, personal_check=True))
         r.db.execute("INSERT INTO nudges VALUES(?,?,1)", ("followup:"+rev, now))

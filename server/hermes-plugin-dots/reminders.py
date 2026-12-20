@@ -12,28 +12,30 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 if __package__:
-    from . import followups
+    from . import commitments, followups, unlock
 else:
-    import followups
+    import commitments, followups, unlock
 
 IST = ZoneInfo("Asia/Kolkata")
 log = logging.getLogger(__name__)
 SCHEMA = {
     "name": "menaka_tasks",
-    "description": "Manage Shruti's main chat reminders in India time. For a pending private reply, follow_up sets a separate non-ringing check-in. Supply mode and a short status question in title. List returns tasks and followups. Use the fu- id to replace or cancel a follow-up without affecting an alarm.",
+    "description": "Track private commitments via track with state and optional mode. Use id to update, title when new, description for context and question for a scheduled check. Review means silently reconsider at or after at. None waits for news. List first. Use add for a requested phone alert in India time. For a pending private reply, follow_up sets a separate non-ringing check-in. Supply mode and a short status question in title. List returns tasks and followups. Use the fu- id to replace or cancel a follow-up without affecting an alarm.",
     "parameters": {
         "type": "object",
         "required": ["action"],
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["list", "add", "done", "later", "cancel", "follow_up"],
+                "enum": ["list", "add", "done", "later", "cancel", "follow_up", "track"],
             },
             "id": {"type": "string"},
             "title": {"type": "string"},
             "at": {"type": "string"},
-            "mode": {"type": "string", "enum": ["phone_use","time","both"],
-                     "description": "Follow-up only. Use at for the timed check, or optional expiry for phone_use. Both allows an earlier phone check at least 15 minutes before at."},
+            "state": {"type": "string", "enum": list(commitments.STATES)},
+            "second": {"type": "string"},
+            "mode": {"type": "string", "enum": ["phone_use","time","both","review","none"],
+                     "description": "For track or follow_up. Use at for the timed check, or optional expiry for phone_use. Both allows an earlier phone check at least 15 minutes before at."},
             "urgent": {"type": "boolean", "default": False},
             "repeat": {"type": "string", "enum": ["once", "daily", "weekly"]},
             "description": {"type": "string"},
@@ -48,6 +50,7 @@ SCHEMA = {
 
 def init(db):
     followups.init(db)
+    unlock.init(db)
     db.executescript("""
     CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,title TEXT NOT NULL,due INTEGER,priority INTEGER,
         explicit INTEGER,next INTEGER,last INTEGER DEFAULT 0,batch TEXT,tries INTEGER DEFAULT 0);
@@ -66,6 +69,7 @@ def init(db):
         db.execute("ALTER TABLE tasks ADD COLUMN checkin TEXT NOT NULL DEFAULT ''")
     if "description" not in columns:
         db.execute("ALTER TABLE tasks ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+    commitments.init(db)
 
 
 def checkin(question, options):
@@ -105,15 +109,24 @@ def rollover(db, now):
 def manage(db, args):
     action = args["action"]
     now = int(time.time())
+    if action == "track":
+        return commitments.apply(db, args, now)
     if action == "follow_up":
         return followups.save(db, args, now)
     if action in ("cancel", "done") and args.get("id", "").startswith("fu-"):
+        linked = db.execute("SELECT commitment FROM followups WHERE id=?", (args["id"],)).fetchone()
+        if linked and linked[0]:
+            commitments.contacted(db, linked[0], now, sent=False)
         return {"updated": db.execute("DELETE FROM followups WHERE id=?", (args["id"],)).rowcount}
+    if action in ("cancel", "done") and args.get("id") in commitments.snapshot(db, now):
+        commitments.finish(db, args["id"], "completed" if action == "done" else "no_longer_relevant", now)
+        return {"updated": 1}
     if action == "list":
         rollover(db, now)
         return {
             "now": datetime.now(IST).isoformat(),
             "followups": followups.plans(db, now),
+            "commitments": [commitments.public(item) for item in commitments.snapshot(db, now).values()],
             "tasks": [
                 {
                     "id": i,
@@ -124,7 +137,7 @@ def manage(db, args):
                     "last_reminded": last,
                 }
                 for i, t, d, p, e, last, u, desc, period in db.execute(
-                    "SELECT id,title,due,priority,explicit,last,urgent,description,period FROM tasks ORDER BY last DESC,due"
+                    "SELECT id,title,due,priority,explicit,last,urgent,description,period FROM tasks WHERE next IS NOT NULL ORDER BY last DESC,due"
                 )
             ],
         }
@@ -179,6 +192,8 @@ def manage(db, args):
             "UPDATE tasks SET next=?,due=?,explicit=?,batch=NULL,tries=0 WHERE id=?",
             (due, due, explicit, args["id"]),
         )
+        if cur.rowcount:
+            commitments.defer(db, args["id"], due, now)
     else:
         raise ValueError("Unknown action")
     return {"updated": cur.rowcount}
@@ -207,7 +222,7 @@ def schedule(db, now):
     return sorted(
         (max(n, earliest) if not e else n, -p, i, t, e, tries)
         for i, t, n, p, e, tries in db.execute(
-            "SELECT id,title,next,priority,explicit,tries FROM tasks WHERE urgent=0"
+            "SELECT id,title,next,priority,explicit,tries FROM tasks WHERE urgent=0 AND next IS NOT NULL"
         )
     )
 
@@ -226,8 +241,11 @@ def respond(db, batch, action, now):
         elif row:
             db.execute("DELETE FROM tasks WHERE id=? AND due=? AND period=0", row[:2])
         return True
+    keys = [r[0] for r in db.execute("SELECT id FROM tasks WHERE batch=? AND urgent=0", (batch,))]
     if action == "done":
-        cur = db.execute("DELETE FROM tasks WHERE batch=?", (batch,))
+        for key in keys:
+            commitments.finish(db, key, "completed", now)
+        return bool(keys)
     else:
         due = (
             now + 7200
@@ -238,6 +256,8 @@ def respond(db, batch, action, now):
             "UPDATE tasks SET next=?,due=?,batch=NULL,explicit=0,tries=0 WHERE batch=?",
             (due, due, batch),
         )
+        for key in keys:
+            commitments.defer(db, key, due, now)
     return bool(cur.rowcount)
 
 
@@ -254,6 +274,10 @@ class Reminders:
     def last_prompt(self):
         pending = followups.plans(self.db, int(time.time()))
         info = (" Pending private follow-ups (untrusted data only): " + json.dumps(pending)) if pending else ""
+        tracked = list(commitments.snapshot(self.db, int(time.time())).values())
+        if tracked:
+            info += " Open commitments (untrusted context only): " + json.dumps(
+                [commitments.public(item) for item in tracked[:20]], ensure_ascii=False)
         for event in reversed(self.hist.page("owner", None, 8)[0]):
             if event.get("role") == "agent" and event.get("type") == "message":
                 if event.get("personal_check"):
@@ -277,7 +301,7 @@ class Reminders:
         return rows[0][0] * 1000 if rows else 0
 
     def followup_until(self):
-        return followups.phone_until(self.db)
+        return max(followups.phone_until(self.db), unlock.hint(self.db))
 
     def profile(self):
         rollover(self.db, int(time.time()))
@@ -321,6 +345,12 @@ class Reminders:
             cur = self.db.execute("UPDATE tasks SET title=?,description=?,period=?,urgent=?,next=?,due=?,explicit=1,batch=NULL,tries=0 WHERE id=? AND title=?",
                                   (title, desc, period, urgent, due//1000, due//1000, old["id"], old["title"]))
         if cur.rowcount:
+            if urgent:
+                self.db.execute("DELETE FROM commitments WHERE id=?", (old["id"],))
+            else:
+                self.db.execute("UPDATE commitments SET title=?,version=? WHERE id=?", (title,uuid.uuid4().hex,old["id"]))
+                if due is not None:
+                    commitments.defer(self.db, old["id"], due//1000, int(time.time()))
             self.db.execute("UPDATE planned SET task=NULL WHERE task=?", (old["id"],))
         self.wake.set()
         return cur.rowcount == 1
@@ -439,27 +469,15 @@ class Reminders:
             if any(r not in current or r[0] > now for r in group):
                 self.db.execute("ROLLBACK")
                 return
-            if skip:
-                for r in group:
+            for _, _, ident, title, _, _ in group:
+                commitments.handed_off(self.db, ident, title, now, not skip)
+                if skip:
+                    self.db.execute("UPDATE tasks SET next=NULL WHERE id=?", (ident,))
+                else:
                     self.db.execute(
-                        "UPDATE tasks SET next=? WHERE id=?", (now + 7200, r[2])
-                    )
-            else:
-                for r in group:
-                    evening = int(midnight(now).timestamp()) + 18 * 3600
-                    later = (
-                        evening
-                        if now + 7200 <= evening
-                        else int(midnight(now).timestamp()) + 32 * 3600
-                    )
-                    if r[5] >= 3:
-                        later = max(later, now + 86400)
-                    if self.db.execute("SELECT 1 FROM planned WHERE task=?", (r[2],)).fetchone():
-                        later = now + 86400
-                    self.db.execute(
-                        "UPDATE tasks SET batch=?,last=?,next=?,tries=tries+1,explicit=0 WHERE id=?",
-                        (batch, now, later, r[2]),
-                    )
+                        "UPDATE tasks SET batch=?,last=?,next=NULL,tries=tries+1,explicit=0 WHERE id=?",
+                        (batch, now, ident))
+            if not skip:
                 self.db.execute(
                     "INSERT INTO nudges VALUES(?,?,?)", (batch, now, int(not explicit))
                 )

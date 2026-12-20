@@ -82,7 +82,10 @@ class Tests(IsolatedAsyncioTestCase):
         await self.s.tick(True)
         await self.s.tick(True)
         self.a._notify.assert_called_once()
-        self.assertGreater(self.s.hint(), self.now * 1000)
+        self.assertEqual(self.s.hint(), 0)
+        topic, = r.manage(self.db, {"action":"list"})["commitments"]
+        self.assertEqual(topic["state"], "pending")
+        self.assertFalse(topic["ready"])
 
     async def test_scheduled_fallback(self):
         self.add()
@@ -182,14 +185,17 @@ class Tests(IsolatedAsyncioTestCase):
         await self.s.tick(False)
         self.assertIn("Call mum", self.a._notify.call_args.args[-1])
 
-    async def test_evening(self):
+    async def test_evening_and_morning_do_not_force_retries(self):
         self.add()
         await self.s.tick(True)
-        self.assertEqual(self.s.hint(), r.stamp("2030-02-01T18:00") * 1000)
+        self.assertEqual(self.s.hint(), 0)
         self.now = r.stamp("2030-02-01T18:35")
         await self.s.tick(False)
-        self.assertEqual(self.a._notify.call_count, 2)
-        self.assertEqual(self.s.hint(), r.stamp("2030-02-02T08:00") * 1000)
+        self.now = r.stamp("2030-02-02T08:35")
+        await self.s.tick(True)
+        self.a._notify.assert_called_once()
+        topic, = r.manage(self.db, {"action":"list"})["commitments"]
+        self.assertTrue(topic["ready"])
 
     async def test_urgent_is_single_and_independent_of_busy_chat(self):
         self.add(explicit=True)

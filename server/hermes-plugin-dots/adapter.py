@@ -979,18 +979,23 @@ class DotsAdapter(BasePlatformAdapter):
             result = {"type":"mobile_result", "ref":frame.get("ref"), "ok":False}
             try:
                 if kind == "personal_check":
-                    from . import care, followups
+                    from . import care, followups, unlock
                     night = frame.get("night") is True
                     if not night and self.reminders.followup_until() > _now_ms():
-                        result["ticket"] = await followups.prepare(self.reminders, phone=True)
+                        ticket = ""
+                        if followups.phone_until(self.reminders.db) > _now_ms():
+                            ticket = await followups.prepare(self.reminders, phone=True)
+                        result["ticket"] = unlock.offer(self.reminders, ticket)
                     elif not frame.get("followup_only"):
                         result["ticket"] = await care.prepare(self.reminders, night)
                     result["ok"] = True
                 elif kind == "personal_send":
-                    from . import care, followups
+                    from . import care, followups, unlock
                     ticket = frame.get("ticket")
-                    if isinstance(ticket, str) and ticket.startswith("fu-"):
-                        result["ok"] = await followups.confirm(self.reminders, ticket)
+                    if isinstance(ticket, str) and ticket.startswith(("fu-", "hb-")):
+                        woke = unlock.confirm(self.reminders, ticket)
+                        sent = ticket.startswith("fu-") and await followups.confirm(self.reminders, ticket)
+                        result["ok"] = sent or woke
                     elif ticket:
                         result["ok"] = await care.deliver(self.reminders, ticket)
                 elif kind == "dictate":

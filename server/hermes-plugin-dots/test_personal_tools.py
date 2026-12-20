@@ -27,6 +27,12 @@ class PersonalToolsTest(unittest.TestCase):
             self.assertEqual(tools.phone_reminder("list")["followups"][0]["id"], plan["id"])
             self.assertEqual(tools.phone_reminder("cancel", id=plan["id"]), {"updated": 1})
             self.assertFalse(tools.phone_reminder("list")["followups"])
+            topic = tools.phone_reminder("track", "Get quote", state="waiting", mode="review", at="2099-01-02T12:00")
+            items = tools.phone_reminder("list")["commitments"]
+            self.assertEqual(items[0]["id"], topic["id"])
+            self.assertFalse(items[0]["ready"])
+            tools.phone_reminder("track", id=topic["id"], state="completed")
+            self.assertFalse(tools.phone_reminder("list")["commitments"])
 
     def test_only_runtime_tools(self):
         import asyncio
