@@ -40,7 +40,10 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.dotshermes.AppContainer
+import app.dotshermes.BuildConfig
 import app.dotshermes.data.model.ConnectionState
+import app.dotshermes.device.DeviceAccess
+import app.dotshermes.device.DeviceAccessDialog
 import app.dotshermes.ui.agent.AgentSettings
 import app.dotshermes.analytics.Analytics
 import app.dotshermes.ui.chat.ChatScreen
@@ -92,6 +95,7 @@ internal fun Startup(look: DotAppearance, connection: ConnectionState, saved: Bo
 
 @Composable
 fun HermesApp(
+    allowDeviceSetup: Boolean,
     viewModel: HermesViewModel = viewModel {
         HermesViewModel(AppContainer.chatRepository, AppContainer.agents, AppContainer.voiceRecorder, AppContainer.voicePlayer, AppContainer.attachments)
     },
@@ -150,9 +154,17 @@ fun HermesApp(
     val updater = AppContainer.updater
     val updateState by updater.state.collectAsStateWithLifecycle()
     var deferredVersion by rememberSaveable { mutableStateOf<String?>(null) }
-    val showUpdate = updateState.shouldPrompt(deferredVersion, recordingActive)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val paired by AppContainer.agents.store.agents.collectAsStateWithLifecycle()
+    val link = paired.firstOrNull { it.id == activeAgent && it.url == BuildConfig.DEFAULT_GATEWAY_URL }
+    var needsSetup by remember(link?.id, link?.config) {
+        mutableStateOf(link != null && DeviceAccess(context, link.id).needsSetup())
+    }
+    val showSetup = needsSetup && allowDeviceSetup && !demo && !addingAgent && !recordingActive &&
+        !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen && !webPairOpen &&
+        !webSessionsOpen && placeInput == null
+    val showUpdate = !showSetup && updateState.shouldPrompt(deferredVersion, recordingActive)
     // Retour des réglages « sources inconnues » : si l'accord est donné, l'installation reprend seule.
     val waiting = updateState as? UpdateState.NeedsPermission
     LifecycleResumeEffect(waiting, recordingActive) {
@@ -195,7 +207,7 @@ fun HermesApp(
                 ChatScreen(
                     chatUnread = unread[activeChat] ?: 0,
                     canRead = !demo && !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen &&
-                        !webPairOpen && !webSessionsOpen && placeInput == null && !showUpdate,
+                        !webPairOpen && !webSessionsOpen && placeInput == null && !showUpdate && !showSetup,
                     updateState = if (showUpdate || recordingActive) UpdateState.Idle else updateState,
                     onUpdate = onUpdate,
                     state = chat,
@@ -255,6 +267,9 @@ fun HermesApp(
         }
 
 
+        if (showSetup && link != null) key(link.id, link.config) {
+            DeviceAccessDialog(link.id, setup = true) { needsSetup = false }
+        }
         val remotePlace by app.dotshermes.places.PlaceRequest.pending.collectAsStateWithLifecycle()
         remotePlace?.let { request -> key(request) { app.dotshermes.places.PlacePrompt(request) } }
         val screenshot by app.dotshermes.device.ScreenRequest.pending.collectAsStateWithLifecycle()

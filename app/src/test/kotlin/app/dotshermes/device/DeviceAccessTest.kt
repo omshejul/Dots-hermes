@@ -23,6 +23,21 @@ class DeviceAccessTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val access get() = DeviceAccess(app, "demo")
 
+    @Test fun setupRespectsPreviousChoicesAndStartsOverOnlyForANewPairing() {
+        assertTrue(access.needsSetup())
+        access.set("status", false)
+        assertFalse(access.needsSetup())
+        access.finishSetup(DeviceAccess.options)
+        assertFalse(DeviceAccess.options.any(access::enabled))
+        access.clear()
+        assertTrue(access.needsSetup())
+        access.finishSetup(setOf("places", "background"))
+        assertTrue(access.enabled("places"))
+        assertFalse(access.enabled("background"))
+        assertFalse(access.needsSetup())
+        assertTrue(DeviceAccess(app, "other").needsSetup())
+    }
+
     @Test fun deniedByDefaultAndSeparateFromExistingLocationGrants() = runBlocking {
         val result = access.snapshot(app, DeviceAccess.sections, { true }, { true })
         for (name in DeviceAccess.sections)
@@ -73,6 +88,7 @@ class DeviceAccessTest {
         access.set("status", true)
         store.upsert(link.copy(token = "another"))
         assertFalse(access.enabled("status"))
+        assertTrue(access.needsSetup())
         access.set("location", true)
         store.remove(link.id)
         assertFalse(access.enabled("location"))

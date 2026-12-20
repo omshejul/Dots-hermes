@@ -4,8 +4,10 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -23,72 +25,116 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-internal fun DeviceAccessDialog(agent: String, close: () -> Unit) {
+internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: () -> Unit) {
     val context = LocalContext.current
     val access = remember(agent) { DeviceAccess(context, agent) }
     var revision by remember { mutableIntStateOf(0) }
-    var requestingUsage by rememberSaveable(agent) { mutableStateOf(false) }
+    var selected by rememberSaveable(agent) { mutableStateOf(DeviceAccess.options.toList()) }
+    var requesting by rememberSaveable(agent) { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun set(key: String, value: Boolean) {
         access.set(key, value)
         revision++
     }
+
+    fun finishSetup() {
+        val granted = selected.toMutableSet()
+        val missing = mutableListOf<String>()
+        if ("location" in granted && !context.hasLocation()) {
+            granted.remove("location")
+            missing.add("Location")
+        }
+        if ("usage" in granted && !context.hasUsageAccess()) {
+            granted.remove("usage")
+            missing.add("App usage")
+        }
+        access.finishSetup(granted)
+        if (missing.isNotEmpty()) {
+            Toast.makeText(context, missing.joinToString(" and ") +
+                " stayed off. You can change this in Settings > Device access.", Toast.LENGTH_LONG).show()
+        }
+        close()
+    }
+
+    // Android's Usage access screen can return RESULT_CANCELED even after a grant.
+    val usageSettings = rememberLauncherForActivityResult(StartActivityForResult()) {
+        requesting = false
+        if (setup) finishSetup() else {
+            val allowed = context.hasUsageAccess()
+            set("usage", allowed)
+            if (!allowed) error = "Usage access is off. Select Menaka and allow usage access to enable it."
+        }
+    }
+    fun requestUsage() {
+        requesting = true
+        val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:" + context.packageName))
+        runCatching { usageSettings.launch(intent) }.recoverCatching {
+            usageSettings.launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+        }.onFailure {
+            requesting = false
+            if (setup) finishSetup() else error = "Open Android settings and allow Usage access for Menaka."
+        }
+    }
+    fun afterLocation() {
+        if ("usage" in selected && !context.hasUsageAccess()) requestUsage() else finishSetup()
+    }
     val permissions = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
-        set("location", context.hasLocation())
-        if (!context.hasLocation()) error = "Location is off. You can allow it in Android settings."
+        requesting = false
+        if (setup) afterLocation() else {
+            val allowed = context.hasLocation()
+            set("location", allowed)
+            if (!allowed) error = "Location is off. You can allow it in Android settings."
+        }
+    }
+    fun requestLocation() {
+        requesting = true
+        permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     }
     LifecycleResumeEffect(agent) {
-        if (requestingUsage) {
-            set("usage", context.hasUsageAccess())
-            requestingUsage = false
-            if (!context.hasUsageAccess()) error = "Usage access is off. Select Menaka and allow usage access to enable it."
-        }
         revision++
         onPauseOrDispose {}
     }
-    val enabled = remember(revision, agent) {
-        (DeviceAccess.sections + "background").filter { access.enabled(it) }.toSet()
-    }
+    val enabled = if (setup) selected else remember(revision, agent) { DeviceAccess.options.filter(access::enabled) }
     fun change(key: String, value: Boolean) {
         error = null
         when {
-            !value -> set(key, false)
-            key == "location" && !context.hasLocation() ->
-                permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-            key == "usage" && !context.hasUsageAccess() -> {
-                requestingUsage = true
-                val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:" + context.packageName))
-                runCatching { context.startActivity(intent) }.recoverCatching {
-                    context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-                }.onFailure {
-                    requestingUsage = false
-                    error = "Open Android settings and allow Usage access for Menaka."
-                }
+            setup -> {
+                selected = if (value) selected + key else selected - key
+                if (selected.none { it in DeviceAccess.backgroundSections }) selected = selected - "background"
             }
+            !value -> set(key, false)
+            key == "location" && !context.hasLocation() -> requestLocation()
+            key == "usage" && !context.hasUsageAccess() -> requestUsage()
             else -> set(key, true)
         }
     }
+    fun dismiss() {
+        if (requesting) return
+        if (setup) access.finishSetup(emptySet())
+        close()
+    }
 
-    AlertDialog(onDismissRequest = close, title = { Text("Device access") },
+    AlertDialog(onDismissRequest = ::dismiss, title = { Text("Device access") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("Choose what Menaka can request. Shared details go to her server and AI model and may stay in conversation history.",
+                Text("Choose what Menaka can request. Shared details go to her server and AI model and may stay in chat history.",
                     color = MaterialTheme.colorScheme.onSurface)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
                 if (error != null) TextButton(onClick = {
                     runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.parse("package:" + context.packageName))) }
                 }) { Text("Open Android settings") }
+                Spacer(Modifier.height(8.dp))
                 @Composable fun option(key: String, title: String, detail: String) {
                     val checked = key in enabled
                     val last = access.lastShared(key)
-                    HorizontalDivider(Modifier.padding(top = 8.dp))
-                    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch) { change(key, it) }
+                    HorizontalDivider()
+                    Row(Modifier.fillMaxWidth().toggleable(checked, enabled = !requesting, role = Role.Switch) { change(key, it) }
                         .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(title, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleSmall)
                             Text(detail, style = MaterialTheme.typography.bodySmall)
-                            if (checked && ((key == "usage" && !context.hasUsageAccess()) ||
+                            if (!setup && checked && ((key == "usage" && !context.hasUsageAccess()) ||
                                     (key == "location" && !context.hasLocation()))) {
                                 Text("Android access missing. Switch off and back on to request it.",
                                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -99,22 +145,28 @@ internal fun DeviceAccessDialog(agent: String, close: () -> Unit) {
                         Switch(checked, onCheckedChange = null)
                     }
                 }
-                option("status", "Phone status", "Battery, network, sound, screen lock, last observed unlock, device and reminder settings.")
-                option("usage", "App usage", "Current and recent apps, today’s screen time and time per app. Requires Android Usage access.")
+                option("status", "Phone status", "Battery, network, sound, lock, last unlock, device and reminder settings.")
+                option("usage", "App usage", "Current and recent apps and screen time per app. Allow Menaka in Usage access.")
                 if (enabled.any { it in DeviceAccess.backgroundSections }) {
-                    option("background", "While using other apps", "Allow enabled status and usage checks even when Menaka is in the background or the phone is locked.")
+                    option("background", "While using other apps", "Allow status and app usage checks in the background, even when locked.")
                 }
-                option("location", "Current location", "Share a fresh location while Menaka is open. Choose approximate or precise in Android.")
-                option("places", "Saved places", "Include saved names and reminder details in device requests. Your existing location reminders keep working.")
-                option("screen", "Screenshot requests", "Choose and approve one image each time. Menaka can’t watch your screen.")
+                option("location", "Current location", "Approximate or precise, only while Menaka is open.")
+                option("places", "Saved places", "Saved place names and details of location reminders.")
+                option("screen", "Screenshot requests", "You pick and approve each image. Menaka can’t watch your screen.")
             }
         },
         dismissButton = {
-            if (enabled.isNotEmpty()) TextButton(onClick = {
-                (DeviceAccess.sections + "background").forEach { set(it, false) }
-                requestingUsage = false
+            if (setup) {
+                TextButton(onClick = ::dismiss, enabled = !requesting) { Text("Keep off") }
+            } else if (enabled.isNotEmpty()) TextButton(onClick = {
+                DeviceAccess.options.forEach { set(it, false) }
                 error = null
             }) { Text("Turn all off") }
         },
-        confirmButton = { TextButton(onClick = close) { Text("Done") } })
+        confirmButton = {
+            if (setup) Button(enabled = !requesting && enabled.isNotEmpty(), onClick = {
+                if ("location" in selected && !context.hasLocation()) requestLocation() else afterLocation()
+            }) { Text("Allow selected") }
+            else TextButton(onClick = close) { Text("Done") }
+        })
 }

@@ -13,6 +13,17 @@ internal fun issue(reason: String) = JSONObject().put("error", reason)
 
 internal class DeviceAccess(context: Context, private val agent: String) {
     private val prefs = context.getSharedPreferences("device-access-$agent", Context.MODE_PRIVATE)
+    // A saved false is a choice too, including settings made before first-open setup existed.
+    fun needsSetup() = options.none { prefs.contains(it) }
+
+    fun finishSetup(selected: Set<String>) {
+        if (!needsSetup()) return
+        val allowBackground = selected.any { it in backgroundSections }
+        prefs.edit().apply {
+            for (key in options) putBoolean(key, key in selected && (key != "background" || allowBackground))
+        }.apply()
+    }
+
     fun enabled(key: String) = prefs.getBoolean(key, false)
     fun lastShared(key: String) = prefs.getLong("last-$key", 0L)
     fun set(key: String, enabled: Boolean) {
@@ -102,6 +113,7 @@ internal class DeviceAccess(context: Context, private val agent: String) {
     companion object {
         val sections = setOf("status", "usage", "location", "places", "screen")
         val backgroundSections = setOf("status", "usage")
+        val options = sections + "background"
         private val unlocks = ConcurrentHashMap<String, Instant>()
     }
 }

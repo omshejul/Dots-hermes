@@ -57,7 +57,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private var prompt by mutableStateOf<Access?>(null)
-    private var returning = false
+    private var returning by mutableStateOf(false)
     private val asked = mutableSetOf<Access>()
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         returning = false
@@ -70,10 +70,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (!returning && prompt == null) {
-            asked.clear()
-            checkAccess()
-        }
+        // Returning from Usage access must not restart the reminder prompts over device setup.
+        if (!returning && prompt == null) checkAccess()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putStringArray("asked", asked.filterNot { it == prompt }.map { it.name }.toTypedArray())
+        outState.putBoolean("returning", returning)
+        super.onSaveInstanceState(outState)
     }
 
     private fun checkAccess() {
@@ -123,14 +127,18 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        savedInstanceState?.getStringArray("asked")?.forEach { name ->
+            Access.entries.find { it.name == name }?.let { asked.add(it) }
+        }
+        returning = savedInstanceState?.getBoolean("returning") == true
         setContent {
             var ready by remember { mutableStateOf(BuildConfig.PHONE_INVITE.isEmpty() ||
                 AppContainer.agents.store.agents.value.isNotEmpty()) }
-            if (ready) HermesApp() else Activate { ready = true }
+            if (ready) HermesApp(allowDeviceSetup = prompt == null && !returning) else Activate { ready = true }
             prompt?.let { access ->
                 val (title, detail, button) = when (access) {
                     Access.ALERTS -> Triple("Allow reminders?", "Turn on notifications so Menaka can remind you when a task is due.", "Continue")
-                    Access.DETECTION -> Triple("Remind you on unlock?", "Menaka checks for due tasks when you unlock or use your phone. A quiet notification lets you pause checks. No other apps are tracked.", "Turn on")
+                    Access.DETECTION -> Triple("Remind you on unlock?", "Menaka checks for due tasks when you unlock or use your phone. A quiet notification lets you pause checks. You control app usage sharing separately in Device access.", "Turn on")
                     Access.BATTERY -> Triple("Keep reminders running?", "For more reliable unlock checks, choose All apps, then Menaka, then Don’t optimize. This may use more battery.", "Open settings")
                 }
                 AlertDialog(onDismissRequest = { prompt = null },
