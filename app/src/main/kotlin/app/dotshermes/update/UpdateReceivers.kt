@@ -36,5 +36,6 @@ class AppUpdatedReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         UpdateNotifications.showUpdated(context, AppContainer.updater.currentVersion)
         UpdateWorker.schedule(context)
+        app.dotshermes.widget.TaskWidget.render(context)
     }
 }

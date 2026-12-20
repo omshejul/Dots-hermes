@@ -60,6 +60,9 @@
         <meta-data android:name="google_analytics_default_allow_ad_personalization_signals" android:value="false" />
         <meta-data android:name="google_analytics_automatic_screen_reporting_enabled" android:value="false" />
 
+        <activity android:name=".widget.TaskConfirmationActivity"
+            android:theme="@style/Theme.DotsHermes.Widget" android:exported="false"
+            android:excludeFromRecents="true" android:taskAffinity="com.omshejul.dots.widget" />
         <activity android:name=".push.AlarmActivity" android:exported="false" android:excludeFromRecents="true"
             android:taskAffinity="com.omshejul.dots.alarms" android:launchMode="singleTask" />
         <service android:name=".push.AlarmPlayer" android:foregroundServiceType="mediaPlayback" android:exported="false" />

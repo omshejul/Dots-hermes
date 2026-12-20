@@ -41,7 +41,7 @@ class HermesApplication : Application() {
         if (!foreground) {
             try {
                 LauncherIcon.sync(this, AppContainer.agents.activeAppearance.value.palette.id)
-                app.dotshermes.widget.TaskWidget.render(this)
+                app.dotshermes.widget.TaskWidget.render(this, onlyIfThemeChanged = true)
             } catch (e: RuntimeException) {
                 android.util.Log.w("Menaka", "Launcher update deferred", e)
             }

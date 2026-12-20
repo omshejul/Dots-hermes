@@ -21,7 +21,7 @@ import java.util.UUID
 object QuickReply {
     private val client by lazy { OkHttpClient.Builder().pingInterval(25, java.util.concurrent.TimeUnit.SECONDS).build() }
 
-    suspend fun alarmReply(agent: String, text: String, id: String) =
+    suspend fun sendToOwner(agent: String, text: String, id: String) =
         oneShot(agent, GatewayProtocol.message(id, text, MAIN_CHAT)) {
             it.optString("type") == "ack" && it.optString("client_id") == id
         }

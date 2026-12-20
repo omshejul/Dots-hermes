@@ -17,7 +17,6 @@ import app.dotshermes.R
 import app.dotshermes.data.AgentLink
 import app.dotshermes.data.model.MAIN_CHAT
 import app.dotshermes.push.Notifications
-import org.json.JSONArray
 
 class TaskWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
@@ -26,21 +25,18 @@ class TaskWidget : AppWidgetProvider() {
     }
 
     override fun onDisabled(context: Context) {
-        prefs(context).edit().remove("items").remove("page").apply()
+        val prefs = prefs(context)
+        val queued = prefs.cachedTasks().filter { it.queued }
+        prefs.edit().remove("page").remove("items").apply {
+            if (queued.isNotEmpty()) saveTasks(queued)
+        }.apply()
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return super.onReceive(context, intent)
-        val prefs = prefs(context)
-        val key = intent.getStringExtra("complete")
-        if (intent.hasExtra("page")) {
-            prefs.edit().putInt("page", intent.getIntExtra("page", 0)).apply()
-        } else if (key != null) {
-            if (snapshot(context).none { it.key == key } || prefs.contains(key)) return
-            prefs.edit().putBoolean(key, true).apply()
-            TaskSync.enqueue(context, key)
-        } else refresh(context)
+        // Also replace old broadcast templates on widgets installed before confirmation.
         render(context)
+        refresh(context)
     }
 
     companion object {
@@ -52,9 +48,33 @@ class TaskWidget : AppWidgetProvider() {
         internal fun ids(context: Context) = AppWidgetManager.getInstance(context)
             .getAppWidgetIds(ComponentName(context, TaskWidget::class.java))
 
-        internal fun snapshot(context: Context): List<Task> = runCatching {
-            tasks(JSONArray(prefs(context).getString("items", "[]")))
-        }.getOrDefault(emptyList())
+        internal fun snapshot(context: Context): List<Task> {
+            val now = System.currentTimeMillis()
+            return prefs(context).cachedTasks().filter { it.visible(now) }
+        }
+
+        @Synchronized internal fun confirm(context: Context, task: Task): Boolean {
+            val prefs = prefs(context)
+            val rows = prefs.cachedTasks()
+            if (task.checked || task !in rows) return false
+            val checked = task.copy(checkedAt = System.currentTimeMillis(), queued = true)
+            prefs.edit().saveTasks(rows.map { if (it == task) checked else it }).apply()
+            TaskSync.enqueue(context, task.key)
+            render(context)
+            return true
+        }
+
+        @Synchronized internal fun hide(context: Context, key: String? = null) {
+            val prefs = prefs(context)
+            val rows = prefs.cachedTasks()
+            val updated = rows.map {
+                if (it.checked && !it.hidden && (key == null || key == it.key)) it.copy(hidden = true) else it
+            }
+            if (rows != updated) {
+                prefs.edit().saveTasks(updated).apply()
+                render(context)
+            }
+        }
 
         @Synchronized fun reset(context: Context) {
             prefs(context).edit().clear().apply()
@@ -73,7 +93,12 @@ class TaskWidget : AppWidgetProvider() {
                 if (agent != null) putExtra(Notifications.EXTRA_AGENT, agent.id).putExtra(Notifications.EXTRA_CHAT, MAIN_CHAT)
             }
 
-        @Synchronized fun render(context: Context) {
+        internal fun template(context: Context) = PendingIntent.getActivity(context, 0,
+            Intent(context, TaskConfirmationActivity::class.java).setAction(ACTION)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+        @Synchronized fun render(context: Context, onlyIfThemeChanged: Boolean = false) {
             val ids = ids(context)
             if (ids.isEmpty()) return
             val manager = AppWidgetManager.getInstance(context)
@@ -81,9 +106,11 @@ class TaskWidget : AppWidgetProvider() {
             val prefs = prefs(context)
             val palette = AppContainer.agents.appearance(agent?.id ?: "main").state.value.palette
             val accent = ColorUtils.blendARGB(palette.base.toArgb(), palette.light.toArgb(), .68f)
+            if (onlyIfThemeChanged && prefs.getInt("accent", 0) == accent) return
+            prefs.edit().putInt("accent", accent).apply()
             val failed = prefs.getBoolean("failed", false)
             val rows = if (agent != null) snapshot(context) else emptyList()
-            val items = TasksWidgetBuilder(context, accent).buildItems(rows, prefs.getInt("page", 0), failed, prefs::contains)
+            val items = TasksWidgetBuilder(context, accent).buildItems(rows, prefs.getInt("page", 0), failed)
             val empty = when {
                 agent == null -> R.string.widget_connect
                 failed -> R.string.widget_refresh
@@ -93,7 +120,7 @@ class TaskWidget : AppWidgetProvider() {
             val add = PendingIntent.getActivity(context, 0, addIntent(context, agent),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val action = Intent(context, TaskWidget::class.java).setAction(ACTION)
-            val template = PendingIntent.getBroadcast(context, 0, action, PendingIntent.FLAG_MUTABLE)
+            val template = template(context)
             val retry = PendingIntent.getBroadcast(context, 1, action, PendingIntent.FLAG_IMMUTABLE)
             for (id in ids) {
                 val views = RemoteViews(context.packageName, R.layout.scrollable_widget).apply {

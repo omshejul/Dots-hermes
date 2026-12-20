@@ -3,9 +3,9 @@
     android:id="@+id/header"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:minHeight="40dp"
+    android:minHeight="28dp"
     android:gravity="center_vertical"
-    android:paddingStart="18dp"
+    android:paddingStart="14dp"
     android:paddingEnd="48dp"
-    android:textSize="14sp"
+    android:textSize="12sp"
     android:fontFamily="sans-serif-medium"/>

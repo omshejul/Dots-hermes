@@ -38,6 +38,7 @@ object ReminderHints {
                 when (i.action) {
                     Intent.ACTION_SCREEN_OFF -> { cancel(); PersonalCheck.cancel() }
                     Intent.ACTION_USER_PRESENT -> {
+                        app.dotshermes.widget.TaskWidget.hide(c)
                         if (PresenceService.enabled(c)) AppContainer.agents.store.agents.value
                             .filter { it.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL }
                             .forEach { app.dotshermes.device.DeviceAccess(c, it.id).observedUnlock() }

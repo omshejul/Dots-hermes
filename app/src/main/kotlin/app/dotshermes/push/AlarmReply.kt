@@ -97,7 +97,7 @@ internal fun Ring.prompt(): Pair<String,List<String>> = runCatching {
                         val text = "> " + question.replace("\n"," ") + "\n\n" + draft.text.trim()
                         val id = UUID.nameUUIDFromBytes("${r.agent}/${r.id}/${r.at}/$text".toByteArray()).toString()
                         scope.launch {
-                            failed = !runCatching { QuickReply.alarmReply(r.agent,text,id) }.getOrDefault(false)
+                            failed = !runCatching { QuickReply.sendToOwner(r.agent,text,id) }.getOrDefault(false)
                             busy=false
                             if (!failed) close()
                         }
