@@ -6,7 +6,8 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 import uuid
 
 import messaging_diagnostics as diagnostics
@@ -154,3 +155,69 @@ class TechnicalRequest(unittest.TestCase):
                 self.assertEqual(diagnostics.technical_request(args), {"status": "unavailable"})
             conn.sendall.side_effect = TimeoutError("private")
             self.assertEqual(diagnostics.technical_request(args), {"status": "unavailable"})
+
+
+class PrivateSupport(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.phone = object()
+        self.client = dict(web=None, native=True, foreground=True)
+        self.event = dict(type="message", id="selected", chat="owner", role="user",
+                          text="> unrelated reply\n\nYes", file="private", transcript="private")
+        self.adapter = SimpleNamespace(_clients={self.phone: self.client}, _agent_name="Menaka",
+            _agent_id="app", _token="private-token", _rooms={}, _push=AsyncMock(),
+            _history={"selected": self.event})
+        self.data = dict(action="problem", agent_id="app", chat="owner", message_id="selected",
+                         message="Yes", comment="", ts=123)
+        self.ref = str(uuid.uuid4())
+        mock = patch.object(diagnostics, "technical_request", return_value=dict(status="sent", advice="private"))
+        self.request = mock.start()
+        self.addCleanup(mock.stop)
+
+    async def send(self, data=None, **changes):
+        frame = dict(type="support", ref=self.ref, payload=json.dumps(data or self.data), proof="a" * 64)
+        frame.update(changes)
+        self.adapter._push.reset_mock()
+        self.request.reset_mock()
+        await diagnostics.support(self.adapter, frame, self.phone)
+        self.client["foreground"] = True
+
+    def assert_reply(self, status):
+        self.adapter._push.assert_awaited_once_with(dict(type="mobile_result", ref=self.ref, status=status), self.phone)
+
+    async def test_exact_preview_or_constant_summary_and_private_receipt_only(self):
+        for event, preview in [({}, "Yes"), (dict(kind="voice"), "Voice message"),
+                               (dict(kind="file", mime="image/jpeg"), "Photo"), (dict(kind="file"), "File")]:
+            with patch.dict(self.event, event):
+                data = dict(self.data, message=preview)
+                await self.send(data)
+                self.request.assert_called_once_with(dict(action="support", payload=json.dumps(data), proof="a" * 64))
+                self.assert_reply("sent")
+        change = dict(action="change", agent_id="app", chat="owner", comment="Bigger buttons", ts=123)
+        for status in ("busy", "skipped", "unavailable", "answered"):
+            self.request.return_value = dict(status=status, advice="private")
+            await self.send(change)
+            self.assert_reply(status if status in ("busy", "skipped") else "unknown")
+
+    async def test_reject_browser_wrong_context_stale_message_and_extra_fields(self):
+        for changes in (dict(native=False), dict(web="web"), dict(foreground=False)):
+            with patch.dict(self.client, changes):
+                await self.send()
+                self.request.assert_not_called()
+        for changes in (dict(speaker="other"), dict(chat="sub"), dict(room=["other"]),
+                        dict(text="edited"), dict(kind="takeover"), dict(type="approval")):
+            with patch.dict(self.event, changes):
+                await self.send()
+                self.request.assert_not_called()
+        with patch.dict(self.adapter._rooms, owner=True):
+            await self.send()
+            self.request.assert_not_called()
+        for changes in (dict(chat="other"), dict(agent_id="other"), dict(message_id="other"),
+                        dict(comment="private-token"), dict(comment=123), dict(comment="a" * 1001),
+                        dict(message="> unrelated reply\n\nYes"), dict(history=[]), dict(action="report"),
+                        dict(action="change", comment="extra message"), dict(action="approve")):
+            await self.send(dict(self.data, **changes))
+            self.assert_reply("invalid")
+            self.request.assert_not_called()
+        for changes in (dict(ref="bad"), dict(proof=""), dict(payload="{"), dict(review_id="review-id")):
+            await self.send(**changes)
+            self.request.assert_not_called()

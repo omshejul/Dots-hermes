@@ -15,7 +15,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,6 +59,7 @@ import app.dotshermes.R
  * Bulle vocale : lecture/pause, onde (la partie écoutée se colore, un tap y déplace la lecture),
  * durée restante. Sous la bulle, ce que Hermes a compris — la transcription de son STT.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun VoiceBubble(
     messageId: String,
@@ -68,6 +69,7 @@ fun VoiceBubble(
     onToggle: () -> Unit,
     onSeek: (Float) -> Unit,
     footer: (@Composable () -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val palette = LocalDotPalette.current
     val mine = playback.messageId == messageId
@@ -76,12 +78,15 @@ fun VoiceBubble(
     val ink = if (fromUser) palette.onBase else Ink.Primary
     val remaining = if (mine && playback.durationMs > 0) playback.durationMs - playback.positionMs else voice.durationMs
 
-    Column(horizontalAlignment = if (fromUser) Alignment.End else Alignment.Start) {
+    Column(Modifier.pointerInput(onLongClick) {
+        if (onLongClick != null) detectTapGestures(onLongPress = { onLongClick() })
+    }, horizontalAlignment = if (fromUser) Alignment.End else Alignment.Start) {
         Column(Modifier.clip(RoundedCornerShape(22.dp)).background(container)
             .padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(36.dp).clip(CircleShape).background(if (fromUser) Color.White.copy(alpha = 0.22f) else Ink.Raised).clickable(onClick = onToggle),
+                    Modifier.size(36.dp).clip(CircleShape).background(if (fromUser) Color.White.copy(alpha = 0.22f) else Ink.Raised)
+                        .combinedClickable(onLongClick = onLongClick, onClick = onToggle),
                     contentAlignment = Alignment.Center,
                 ) {
                     AnimatedContent(
@@ -109,7 +114,11 @@ fun VoiceBubble(
                     modifier = Modifier
                         .width(132.dp)
                         .height(28.dp)
-                        .pointerInput(messageId, mine) { detectTapGestures { if (mine) onSeek(it.x / size.width) else onToggle() } },
+                        .pointerInput(messageId, mine, onLongClick) {
+                            detectTapGestures(onLongPress = onLongClick?.let { hold -> { _ -> hold() } }) {
+                                if (mine) onSeek(it.x / size.width) else onToggle()
+                            }
+                        },
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(formatClock(remaining), style = MaterialTheme.typography.labelMedium, color = ink.copy(alpha = 0.85f))

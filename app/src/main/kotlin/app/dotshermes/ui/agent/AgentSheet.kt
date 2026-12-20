@@ -103,6 +103,7 @@ fun AgentSettings(
     onBrowserSessions: (() -> Unit)? = null,
     agentId: String = "",
     scheduled: List<app.dotshermes.data.gateway.ScheduledReminder>? = null,
+    onRequestChange: (() -> Unit)? = null,
 ) {
     val palette = LocalDotPalette.current
     val connected = connection as? ConnectionState.Connected
@@ -152,6 +153,10 @@ fun AgentSettings(
             if (connected?.demo == false) {
                 SectionLabel("Main chat")
                 GroupedCard {
+                    if (onRequestChange != null) {
+                        LinkRow("Request a change", onRequestChange)
+                        Hairline()
+                    }
                     var confirming by remember { mutableStateOf(false) }
                     var busy by remember { mutableStateOf(false) }
                     var error by remember { mutableStateOf<String?>(null) }

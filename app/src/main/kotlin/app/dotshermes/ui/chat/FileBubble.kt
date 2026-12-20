@@ -2,7 +2,7 @@ package app.dotshermes.ui.chat
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,6 +62,7 @@ class AttachmentControls(
  * Pièce jointe. Une image s'affiche en aperçu (téléchargée d'office si elle vient d'ailleurs) ;
  * les autres fichiers prennent la forme d'une carte nom + taille. Un tap ouvre le fichier.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun FileBubble(
     messageId: String,
@@ -69,6 +70,7 @@ fun FileBubble(
     fromUser: Boolean,
     controls: AttachmentControls,
     footer: (@Composable () -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val palette = LocalDotPalette.current
     val context = LocalContext.current
@@ -102,7 +104,7 @@ fun FileBubble(
     val ink = if (fromUser) palette.onBase else Ink.Primary
     Column(
         Modifier.widthIn(max = if (attachment.isImage) 240.dp else 280.dp)
-            .clip(RoundedCornerShape(20.dp)).background(container).clickable(onClick = ::open)
+            .clip(RoundedCornerShape(20.dp)).background(container).combinedClickable(onLongClick = onLongClick, onClick = ::open)
     ) {
         if (attachment.isImage) {
             val image = preview

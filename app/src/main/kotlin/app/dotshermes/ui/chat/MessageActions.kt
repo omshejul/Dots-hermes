@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.*
@@ -38,6 +39,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import app.dotshermes.data.model.ChatMessage
+import app.dotshermes.data.model.MessageContent
 import app.dotshermes.data.model.Sender
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
@@ -50,7 +52,8 @@ data class MessageTarget(val message: ChatMessage, val text: String, val bounds:
 private val quickReactions = listOf("❤️", "👍", "👎", "😂", "😮", "😢")
 
 @Composable
-fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (String) -> Unit, onDelete: (() -> Unit)? = null, onReply: () -> Unit) {
+fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (String) -> Unit,
+                   onDelete: (() -> Unit)? = null, onReport: (() -> Unit)? = null, onReply: () -> Unit) {
     var confirming by remember(target) { mutableStateOf(false) }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -168,18 +171,21 @@ fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (Strin
                                 alpha = (progress.value * 3f).coerceAtMost(1f)
                             }.background(if (outgoing) palette.base else Ink.AgentBubble, RoundedCornerShape(20.dp))
                                 .padding(horizontal = 14.dp, vertical = 9.dp))
-                        Column(Modifier.reveal(0.35f, 0f).width(202.dp)
+                        Column(Modifier.reveal(0.35f, 0f).width(if (onReport != null) 228.dp else 202.dp)
                             .clip(RoundedCornerShape(22.dp)).background(Ink.Raised).padding(vertical = 4.dp)) {
-                            Action("Reply", Icons.AutoMirrored.Rounded.Reply) { close(onReply) }
-                            Action("Copy", Icons.Rounded.ContentCopy) { copy(export) }
-                            Action("Select text", Icons.Rounded.SelectAll) { selecting = true }
-                            Action("Share", Icons.Rounded.Share) {
-                                close {
-                                    val share = Intent(Intent.ACTION_SEND).setType("text/plain")
-                                        .putExtra(Intent.EXTRA_TEXT, export)
-                                    context.startActivity(Intent.createChooser(share, null))
+                            if (target.message.content is MessageContent.Text) {
+                                Action("Reply", Icons.AutoMirrored.Rounded.Reply) { close(onReply) }
+                                Action("Copy", Icons.Rounded.ContentCopy) { copy(export) }
+                                Action("Select text", Icons.Rounded.SelectAll) { selecting = true }
+                                Action("Share", Icons.Rounded.Share) {
+                                    close {
+                                        val share = Intent(Intent.ACTION_SEND).setType("text/plain")
+                                            .putExtra(Intent.EXTRA_TEXT, export)
+                                        context.startActivity(Intent.createChooser(share, null))
+                                    }
                                 }
                             }
+                            if (onReport != null) Action("Report a problem", Icons.Rounded.Flag) { close(onReport) }
                             if (onDelete != null) Action("Delete for me", Icons.Rounded.DeleteOutline, MaterialTheme.colorScheme.error) {
                                 confirming = true
                             }

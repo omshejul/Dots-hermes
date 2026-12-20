@@ -61,6 +61,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
+import app.dotshermes.device.supportPreview
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -125,6 +126,7 @@ internal fun MessageRow(
     onMenu: (MessageTarget) -> Unit,
     onReply: (String) -> Unit,
     timeReveal: TimestampReveal,
+    mediaMenu: Boolean = false,
 ) {
     val message = row.message
     val fromUser = message.sender == Sender.User
@@ -231,8 +233,19 @@ internal fun MessageRow(
                 is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Clarify -> ClarifyCard(content, onClarify, Modifier.fillMaxWidth(0.86f), footer)
-                is MessageContent.Voice -> VoiceBubble(message.id, content, fromUser, playback, onToggleVoice, onSeekVoice, footer)
-                is MessageContent.File -> attachments?.let { FileBubble(message.id, content, fromUser, it, footer) }
+                is MessageContent.Voice, is MessageContent.File -> {
+                    var bounds by remember { mutableStateOf(Rect.Zero) }
+                    val hold: (() -> Unit)? = if (!mediaMenu) null else ({
+                        onMenu(MessageTarget(message, supportPreview(content).orEmpty(), bounds))
+                    })
+                    Box(Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }) {
+                        if (content is MessageContent.Voice) {
+                            VoiceBubble(message.id, content, fromUser, playback, onToggleVoice, onSeekVoice, footer, hold)
+                        } else if (content is MessageContent.File && attachments != null) {
+                            FileBubble(message.id, content, fromUser, attachments, footer, hold)
+                        }
+                    }
+                }
                 is MessageContent.Takeover -> TakeoverCard(content, onTakeover, Modifier.fillMaxWidth(0.86f), footer)
             }
         }

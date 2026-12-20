@@ -1,8 +1,10 @@
 """Private technical requests and best-effort, code-only protocol evidence."""
+import asyncio
 import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import socket
 from tempfile import NamedTemporaryFile
 from threading import Lock, Thread
@@ -14,6 +16,62 @@ _CODES = ("switch_protocol_mismatch", "review_protocol_mismatch")
 _HOUR = 3600
 _busy = {code: Lock() for code in _CODES}
 _next = {}
+
+
+def _selected(history, uid):
+    if not isinstance(uid, str) or not 0 < len(uid) <= 128:
+        return None
+    event = history.get(uid)
+    if (not event or event.get("type") != "message" or event.get("chat") != "owner"
+            or event.get("role") not in ("user", "agent") or event.get("room") or event.get("speaker")):
+        return None
+    if event.get("turn") and (history.get(event["turn"]) or {}).get("room"):
+        return None
+    kind = event.get("kind")
+    if kind == "file":
+        return "Photo" if event.get("mime", "").startswith("image/") else "File"
+    if kind == "voice":
+        return "Voice message"
+    if kind is None:
+        # Reply and reminder quotes can contain another message. Match the exact phone preview.
+        lines = event.get("text", "").split("\n")
+        return "\n".join(line for line in lines if not line.lstrip().startswith(">")).strip()[:1200]
+
+
+async def support(adapter, frame, ws):
+    # One-shot native request. Never route through chat, a turn, or an approval handler.
+    client = adapter._clients.get(ws, {})
+    ref = frame.get("ref")
+    if (client.get("native") is not True or client.get("web") is not None or not client.get("foreground")
+            or adapter._agent_name != "Menaka" or not isinstance(ref, str) or not re.fullmatch("[0-9a-f-]{36}", ref)):
+        return
+    client["foreground"] = False
+    status = "invalid"
+    try:
+        raw, proof = frame.get("payload"), frame.get("proof")
+        if (set(frame) != {"type", "ref", "payload", "proof"} or not isinstance(raw, str) or len(raw) > 16000
+                or not isinstance(proof, str) or not re.fullmatch("[0-9a-f]{64}", proof)):
+            raise ValueError
+        data = json.loads(raw)
+        if (not isinstance(data, dict) or data.get("chat") != "owner" or "owner" in adapter._rooms
+                or data.get("agent_id") != adapter._agent_id or data.get("action") not in ("problem", "change")):
+            raise ValueError
+        fields = {"action", "agent_id", "chat", "comment", "ts"}
+        if data["action"] == "problem":
+            fields.update(("message_id", "message"))
+            if not data.get("message") or data["message"] != _selected(adapter._history, data.get("message_id")):
+                raise ValueError
+        elif not data.get("comment", "").strip():
+            raise ValueError
+        if (set(data) != fields or not isinstance(data["comment"], str) or len(data["comment"]) > 1000
+                or adapter._token in data["comment"] or adapter._token in data.get("message", "")):
+            raise ValueError
+        result = await asyncio.to_thread(technical_request, dict(action="support", payload=raw, proof=proof))
+        value = result.get("status")
+        status = value if value in ("sent", "busy", "invalid", "skipped") else "unknown"
+    except (ValueError, KeyError, AttributeError, TypeError, RecursionError):
+        pass
+    await adapter._push(dict(type="mobile_result", ref=ref, status=status), ws)
 
 
 def report(code: str) -> None:
