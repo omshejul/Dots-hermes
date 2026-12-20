@@ -21,8 +21,8 @@ import androidx.compose.ui.unit.dp
 
 internal val PortraitSize = 62.dp
 internal val NameOverlap = 5.dp
-// The eyes in the cropped Menaka portrait sit 58% down from the top of the circle.
-internal val PortraitEye = PortraitSize * 0.58f
+// The launcher foreground shifts the portrait down slightly inside the adaptive mask.
+internal val PortraitEye = PortraitSize * 0.62f
 
 /** Only filter the message layer. The wallpaper, avatar and controls stay sharp. */
 internal fun Modifier.underChatHeader(

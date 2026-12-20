@@ -19,6 +19,7 @@ import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.IconCompat
 import app.dotshermes.AppContainer
+import app.dotshermes.LauncherIcon
 import app.dotshermes.MainActivity
 import app.dotshermes.R
 import app.dotshermes.ui.DotAppearance
@@ -26,6 +27,7 @@ import app.dotshermes.ui.displayName
 import app.dotshermes.data.AgentStore
 import app.dotshermes.data.model.MAIN_CHAT
 import app.dotshermes.ui.dots.appearance
+import app.dotshermes.ui.dot.DotSpecies
 import app.dotshermes.ui.dot.art
 import androidx.compose.ui.graphics.toArgb
 
@@ -260,20 +262,17 @@ object Notifications {
 
     private fun agentName(agent: String) = AppContainer.agents.appearance(agent).state.value.displayName
 
-    /** Avatar : le dot en pâte à modeler (corps, yeux, sourire) recadré sur un disque clair. */
     private fun avatar(context: Context, look: DotAppearance): Bitmap {
-        val art = look.species.art
         val size = 192
+        if (look.species == DotSpecies.Menaka) {
+            return LauncherIcon.portrait(context, look.palette.id, size)
+        }
+        val art = look.species.art
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         paint.color = look.palette.light.toArgb()
         canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
-        if (look.species == app.dotshermes.ui.dot.DotSpecies.Menaka) {
-            val image = BitmapFactory.decodeResource(context.resources, R.drawable.menaka)
-            canvas.drawBitmap(image, null, Rect(0, 8, size, size + 8), paint)
-            return out
-        }
         // Calques de 640 px : carré centré sur le corps, un peu d'air autour.
         val mid = ((art.bodyTop + art.bodyBottom) / 2 * 640).toInt()
         val src = Rect(110, mid - 210, 530, mid + 210)

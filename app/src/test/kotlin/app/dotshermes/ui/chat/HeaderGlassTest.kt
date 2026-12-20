@@ -1,6 +1,7 @@
 package app.dotshermes.ui.chat
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color.red
 import android.os.Handler
@@ -11,25 +12,33 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
 import app.dotshermes.AppContainer
+import app.dotshermes.LauncherIcon
 import app.dotshermes.data.model.*
 import app.dotshermes.ui.ChatUiState
 import app.dotshermes.ui.DotAppearance
+import app.dotshermes.ui.components.ProfilePortrait
+import app.dotshermes.ui.theme.DotPalettes
 import app.dotshermes.ui.theme.DotsTheme
 import app.dotshermes.voice.Playback
 import java.io.File
 import java.time.Instant
+import kotlin.math.hypot
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -45,6 +54,46 @@ import org.robolectric.annotation.GraphicsMode
 class HeaderGlassTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun chatAndSettingsMatchTheEnabledLauncherAcrossAccentChanges() {
+        val app = RuntimeEnvironment.getApplication()
+        AppContainer.init(app)
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
+        var look by mutableStateOf(DotAppearance())
+        rule.setContent {
+            DotsTheme(look.palette, dark = look.zenMode) {
+                Box(Modifier.fillMaxSize()) {
+                    ChatScreen(ChatUiState(), ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->},
+                        {_,_->}, {}, VoiceControls(mutableStateOf(null), Playback(), { true }, {}, {}, {}, {_,_->}))
+                    ProfilePortrait("Menaka", look, 72.dp, Modifier.align(Alignment.Center).width(72.dp).testTag("profile"))
+                }
+            }
+        }
+        for ((index, palette) in DotPalettes.all.withIndex()) {
+            rule.runOnIdle { look = look.copy(palette = palette, zenMode = index % 2 == 0) }
+            LauncherIcon.sync(app, palette.id)
+            val entry = app.packageManager.queryIntentActivities(intent, 0).single().activityInfo
+            val screen = snapshot("portrait-${palette.id}")
+            fun compare(node: SemanticsNodeInteraction) {
+                val bounds = node.fetchSemanticsNode().boundsInWindow
+                val size = bounds.width.toInt()
+                val icon = requireNotNull(app.getDrawable(entry.icon)).toBitmap(size, size)
+                // Ignore anti-aliased edges, the shadow and the overlapping name pill.
+                val radius = size / 2.0
+                for (y in 0 until size - 10) for (x in 0 until size) {
+                    val distance = hypot(x + 0.5 - radius, y + 0.5 - radius)
+                    val actual = screen.getPixel(bounds.left.toInt() + x, bounds.top.toInt() + y)
+                    if (distance < radius - 1) {
+                        assertEquals("${palette.id} at ($x,$y)", icon.getPixel(x, y), actual)
+                    } else if (distance > radius + 2) {
+                        assertNotEquals("Square corner at ($x,$y)", icon.getPixel(x, y), actual)
+                    }
+                }
+            }
+            compare(rule.onNodeWithContentDescription("Menaka"))
+            compare(rule.onNodeWithTag("profile"))
+        }
+    }
+
     @Test fun onlyPixelsAboveTheEyesSoften() {
         rule.setContent {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -59,8 +108,8 @@ class HeaderGlassTest {
         fun intensity(x: Int, y: Int) = red(bitmap.getPixel(x, y))
         assertEquals(0, intensity(80, 12))
         assertTrue("Blur should reach the space between stripes", intensity(82, 55) > 10)
-        assertTrue(intensity(80, 55) < intensity(80, 75))
-        for (y in listOf(79, 80, 100, 130, 500)) {
+        assertTrue(intensity(80, 55) < intensity(80, 77))
+        for (y in listOf(81, 82, 100, 130, 500)) {
             assertEquals(255, intensity(80, y))
             assertEquals(0, intensity(82, y))
         }

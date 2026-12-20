@@ -14,13 +14,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.*
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import app.dotshermes.R
+import app.dotshermes.ui.dot.MenakaAvatar
+import app.dotshermes.ui.theme.DotPalette
+import app.dotshermes.ui.theme.DotPalettes
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -88,7 +90,7 @@ internal fun alarmChoice(progress: Float) = when {
     }
 }
 
-@Composable internal fun AlarmFace(r: Ring, act: (String)->Unit) {
+@Composable internal fun AlarmFace(r: Ring, palette: DotPalette = DotPalettes.Sky, act: (String)->Unit) {
     val time = Instant.ofEpochMilli(r.at).atZone(ZoneId.systemDefault())
     val day = time.hour in 5..17
     val phase = rememberInfiniteTransition(label="Sky").animateFloat(0f,1f,infiniteRepeatable(tween(3200,easing=LinearEasing)),label="Twinkle")
@@ -101,8 +103,7 @@ internal fun alarmChoice(progress: Float) = when {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=16.dp*scale,vertical=0.dp),horizontalAlignment=Alignment.CenterHorizontally) {
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally) {
                 Spacer(Modifier.height((if(day) 46.dp else 38.dp)*scale))
-                Image(painterResource(R.drawable.menaka),null,Modifier.size((if(day) 64.dp else 54.dp)*scale)
-                    .background(Brush.radialGradient(listOf(Color(0x66FFD083),Color.Transparent))))
+                MenakaAvatar(palette, Modifier.size((if(day) 64.dp else 54.dp)*scale))
                 Text("Menaka",color=ivory,fontSize=(13*scale).sp)
                 Spacer(Modifier.height((if(day) 18.dp else 21.dp)*scale))
                 Text(time.format(DateTimeFormatter.ofPattern(clock)), style=TextStyle(

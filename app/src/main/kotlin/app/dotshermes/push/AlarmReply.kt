@@ -14,12 +14,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.*
-import app.dotshermes.R
+import app.dotshermes.ui.dot.MenakaAvatar
+import app.dotshermes.ui.theme.DotPalette
+import app.dotshermes.ui.theme.DotPalettes
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.UUID
@@ -34,7 +35,7 @@ internal fun Ring.prompt(): Pair<String,List<String>> = runCatching {
     question to replies
 }.getOrElse { "How’s it going with “$title”?" to listOf("Done", "Working on it", "Not yet") }
 
-@Composable internal fun AlarmReply(r: Ring, close: () -> Unit) {
+@Composable internal fun AlarmReply(r: Ring, palette: DotPalette = DotPalettes.Sky, close: () -> Unit) {
     val (question, options) = remember(r) { r.prompt() }
     var draft by rememberSaveable(stateSaver=TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     var busy by remember { mutableStateOf(false) }
@@ -52,7 +53,7 @@ internal fun Ring.prompt(): Pair<String,List<String>> = runCatching {
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min=maxHeight).padding(vertical=16.dp)) {
                     Row(verticalAlignment=Alignment.CenterVertically) {
-                        Image(painterResource(R.drawable.menaka),null,Modifier.size(48.dp))
+                        MenakaAvatar(palette, Modifier.size(48.dp))
                         Column(Modifier.padding(start=10.dp)) {
                             Text("Menaka",color=Color.White,fontWeight=FontWeight.SemiBold,fontSize=16.sp)
                             Text("Just now",color=Color(0xffd6cee9),fontSize=12.sp)

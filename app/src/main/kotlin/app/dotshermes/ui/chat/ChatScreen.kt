@@ -620,11 +620,11 @@ private fun ChatHeader(
                 if (heroDots.size > 1) {
                     HeroDots(heroDots, activeChat, activity.toMood(), PortraitSize, onSwitchDot, openProfile)
                 } else {
+                    val portrait = Modifier.size(PortraitSize).shadow(3.dp, CircleShape)
+                    val framed = if (appearance.species == DotSpecies.Menaka) portrait
+                        else portrait.background(lerp(palette.base, Color.White, 0.5f))
                     ClayDot(
-                        palette,
-                        Modifier.size(PortraitSize).shadow(3.dp, CircleShape)
-                            .background(lerp(palette.base, Color.White, 0.5f))
-                            .then(openProfile),
+                        palette, framed.then(openProfile),
                         mood = activity.toMood(), accessory = appearance.accessory, species = appearance.species,
                     )
                 }

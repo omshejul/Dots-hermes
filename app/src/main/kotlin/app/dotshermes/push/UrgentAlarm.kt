@@ -227,12 +227,16 @@ class AlarmActivity : ComponentActivity() {
         setContent {
             val r = Alarms.current.collectAsStateWithLifecycle().value
             val pending = Alarms.stopped.collectAsStateWithLifecycle().value.firstOrNull()
+            val agent = (r ?: pending)?.agent
+            val appearance = if (agent.isNullOrEmpty()) AppContainer.agents.activeAppearance
+                else AppContainer.agents.appearance(agent).state
+            val palette = appearance.collectAsStateWithLifecycle().value.palette
             when {
                 r != null -> androidx.compose.runtime.key(r.id,r.at) {
-                    AlarmFace(r) { Alarms.action(this,r.id,r.at,it) }
+                    AlarmFace(r, palette) { Alarms.action(this,r.id,r.at,it) }
                 }
                 pending != null -> androidx.compose.runtime.key(pending.id,pending.at) {
-                    AlarmReply(pending) { Alarms.stopped.value -= pending }
+                    AlarmReply(pending, palette) { Alarms.stopped.value -= pending }
                 }
                 else -> androidx.compose.runtime.LaunchedEffect(Unit) { finish() }
             }

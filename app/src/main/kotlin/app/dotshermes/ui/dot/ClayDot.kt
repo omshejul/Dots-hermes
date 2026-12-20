@@ -11,25 +11,30 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import app.dotshermes.LauncherIcon
 import app.dotshermes.R
 import app.dotshermes.ui.theme.DotPalette
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 import androidx.annotation.StringRes
@@ -49,6 +54,19 @@ private const val TWO_PI = (2 * PI).toFloat()
 private val WingLeftPivot = TransformOrigin(0.4003f, 0.3326f)
 private val WingRightPivot = TransformOrigin(0.5933f, 0.3094f)
 
+@Composable
+internal fun MenakaAvatar(palette: DotPalette, modifier: Modifier) {
+    val context = LocalContext.current
+    val portrait = remember(context, palette.id) {
+        Modifier.drawWithCache {
+            val image = LauncherIcon.portrait(context, palette.id, size.minDimension.roundToInt().coerceAtLeast(1))
+                .asImageBitmap()
+            onDrawBehind { drawImage(image) }
+        }
+    }
+    Spacer(modifier.then(portrait))
+}
+
 /**
  * Mascotte en pâte à modeler ([DotSpecies]) : des calques pré-rendus en 3D (corps par couleur, yeux, bouche,
  * accessoire) superposés puis animés indépendamment — flottement, écrasement au rebond,
@@ -64,8 +82,7 @@ fun ClayDot(
     species: DotSpecies = DotSpecies.Galet,
 ) {
     if (species == DotSpecies.Menaka) {
-        Image(androidx.compose.ui.graphics.ImageBitmap.imageResource(R.drawable.menaka), null, modifier,
-            filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium)
+        MenakaAvatar(palette, modifier)
         return
     }
     val art = species.art

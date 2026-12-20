@@ -3,10 +3,29 @@ package app.dotshermes
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.os.Build
+import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory
+import androidx.core.graphics.drawable.toBitmap
 import app.dotshermes.ui.theme.DotPalettes
 
 internal object LauncherIcon {
+    // Keep the launcher's gradient and foreground insets even when the device uses a square mask.
+    fun portrait(context: Context, palette: String, size: Int): Bitmap {
+        val icon = when (palette) {
+            DotPalettes.Bubblegum.id -> R.mipmap.ic_launcher_bubblegum
+            DotPalettes.Tangerine.id -> R.mipmap.ic_launcher_tangerine
+            DotPalettes.Grape.id -> R.mipmap.ic_launcher_grape
+            DotPalettes.Lime.id -> R.mipmap.ic_launcher_lime
+            DotPalettes.Sun.id -> R.mipmap.ic_launcher_sun
+            else -> R.mipmap.ic_launcher
+        }
+        val bitmap = requireNotNull(context.getDrawable(icon)).toBitmap(size, size)
+        return RoundedBitmapDrawableFactory.create(context.resources, bitmap).apply {
+            isCircular = true
+        }.toBitmap(size, size)
+    }
+
     fun sync(context: Context, palette: String) {
         val pm = context.packageManager
         val target = DotPalettes.all.find { it.id == palette } ?: DotPalettes.Sky

@@ -106,7 +106,8 @@ class ReminderActivity : ComponentActivity() {
             finish()
             return
         }
-        val look = if (item.agent.isEmpty()) DotAppearance() else AppContainer.agents.appearance(item.agent).state.value
+        val look = if (item.agent.isEmpty()) AppContainer.agents.activeAppearance.value
+            else AppContainer.agents.appearance(item.agent).state.value
         setContent {
             val dark = when (look.theme) {
                 ThemeMode.System -> isSystemInDarkTheme()

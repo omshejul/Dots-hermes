@@ -86,6 +86,7 @@ import app.dotshermes.ui.components.PillButton
 import app.dotshermes.ui.components.SectionLabel
 import app.dotshermes.ui.displayName
 import app.dotshermes.ui.dot.ClayDot
+import app.dotshermes.ui.dot.MenakaAvatar
 import app.dotshermes.ui.dot.DotMood
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
@@ -228,7 +229,7 @@ private fun CameraRationale(blocked: Boolean, onAllow: () -> Unit, onSettings: (
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        ClayDot(palette, Modifier.size(150.dp), mood = DotMood.Idle, showShadow = false)
+        MenakaAvatar(palette, Modifier.size(150.dp))
         Spacer(Modifier.height(12.dp))
         Text(stringResource(R.string.web_camera_title), style = MaterialTheme.typography.headlineSmall, color = Ink.Primary, textAlign = TextAlign.Center)
         Spacer(Modifier.height(8.dp))

@@ -15,13 +15,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.dot.ClayDot
+import app.dotshermes.ui.dot.DotSpecies
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
 
 @Composable
 fun ProfilePortrait(name: String, look: DotAppearance, size: Dp, modifier: Modifier = Modifier, status: String? = null) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        ClayDot(LocalDotPalette.current, Modifier.size(size).clip(CircleShape).background(Color(0xFFF9E4CF)),
+        val portrait = Modifier.size(size)
+        ClayDot(look.palette, if (look.species == DotSpecies.Menaka) portrait
+            else portrait.clip(CircleShape).background(Color(0xFFF9E4CF)),
             accessory = look.accessory, species = look.species)
         Spacer(Modifier.height(5.dp))
         Text(name, style = MaterialTheme.typography.titleMedium, color = Ink.Primary,
