@@ -788,12 +788,13 @@ class ZenRenderTest {
         val activity = AgentActivity.Thinking
         val state = ChatUiState(activity=activity, rows=buildChatRows(messages,activity,zenMode=true), messageCount=messages.size)
         val recording = mutableStateOf<RecordingState?>(null)
+        val sent = mutableListOf<String>()
         lateinit var view: android.view.View
         rule.setContent {
             view = LocalView.current
             CompositionLocalProvider(LocalDensity provides Density(1f,if (compact) 1.35f else 1f)) {
                 DotsTheme(DotAppearance().palette, compact) {
-                    ChatScreen(state, ConnectionState.Connected("test",31),DotAppearance(),{},{_,_->},{_,_->},{_,_->},{},
+                    ChatScreen(state, ConnectionState.Connected("test",31),DotAppearance(),{ sent += it },{_,_->},{_,_->},{_,_->},{},
                         VoiceControls(recording,Playback(),{true},{},{},{},{_,_->}))
                 }
             }
@@ -805,6 +806,10 @@ class ZenRenderTest {
         rule.onNodeWithContentDescription("Typing…").assertIsDisplayed()
         rule.onNodeWithText("Typing…").assertIsDisplayed()
         capture("zen")
+        val plus = rule.onNodeWithContentDescription("Attachments and settings").getUnclippedBoundsInRoot()
+        val initialMic = rule.onNodeWithContentDescription("Dictate a message").getUnclippedBoundsInRoot()
+        val send = rule.onNodeWithContentDescription("Send")
+        send.assertDoesNotExist()
         rule.onNodeWithContentDescription("Attachments and settings").performClick()
         for (button in listOf("Photos","Video","Files","Settings")) rule.onNodeWithText(button).assertIsDisplayed()
         captureView(view, "attachments-$compact")
@@ -812,12 +817,14 @@ class ZenRenderTest {
         rule.onNodeWithContentDescription("Attachments and settings").assertIsDisplayed()
         rule.runOnIdle { recording.value=RecordingState(7500,List(40){ (it%7)/7f }) }
         capture("record")
+        send.assertDoesNotExist()
         val preview = "pick up the birthday cake on my way home"
         val editor = rule.onNode(hasSetTextAction())
         rule.runOnIdle { recording.value = recording.value!!.copy(preview = preview) }
         rule.onNodeWithText(preview).assertIsDisplayed()
         editor.assertTextEquals("")
         capture("live")
+        val speechBounds = editor.getUnclippedBoundsInRoot()
         editor.performTextInput("Remind me to")
         rule.onNodeWithContentDescription("Discard recording").performClick()
         rule.onNodeWithText("Keep").performClick()
@@ -856,5 +863,27 @@ class ZenRenderTest {
         Assert.assertFalse(file.exists())
         Assert.assertFalse(prefs.contains("text-$agent"))
         capture("draft")
+        fun checkActions() {
+            val mic = rule.onNodeWithContentDescription("Continue dictating").getUnclippedBoundsInRoot()
+            val button = send.assertHasClickAction().getUnclippedBoundsInRoot()
+            for (action in listOf(mic, button)) {
+                Assert.assertEquals(plus.right - plus.left, action.right - action.left)
+                Assert.assertEquals(plus.top, action.top)
+                Assert.assertEquals(plus.bottom, action.bottom)
+            }
+            Assert.assertEquals(plus.left, view.width.dp - button.right)
+            Assert.assertEquals(speechBounds.right, editor.getUnclippedBoundsInRoot().right)
+            Assert.assertEquals(ComposerButtonSize + 8.dp, initialMic.left - mic.left)
+            Assert.assertTrue(button.left - mic.right >= 8.dp)
+        }
+        checkActions()
+        editor.performTextReplacement("After lunch")
+        checkActions()
+        capture("short")
+        send.performClick()
+        editor.assertTextEquals("")
+        send.assertDoesNotExist()
+        Assert.assertEquals(listOf("After lunch"), sent)
+        Assert.assertEquals(initialMic, rule.onNodeWithContentDescription("Dictate a message").getUnclippedBoundsInRoot())
     }
 }

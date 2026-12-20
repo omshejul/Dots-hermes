@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -50,11 +51,12 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -734,17 +736,26 @@ private fun Composer(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            Spacer(Modifier.width(ComposerButtonSize + 8.dp))
+            val gap = 8.dp
+            val recording = phase == DictationPhase.Recording || phase == DictationPhase.Finishing
+            val canRecord = canDictate && phase == DictationPhase.Idle
+            val canSend = !recording && draft.isNotBlank()
+            val actionSpace = ComposerButtonSize + gap
+            val reveal by animateFloatAsState(if (canSend) 1f else 0f, tween(210), label = "send")
+            // Lay out speech at the final draft width. Only the mic and field edge move as Send appears.
+            val reserve = if (recording || canSend) actionSpace * (1f - reveal) else 0.dp
+            Spacer(Modifier.width(actionSpace))
             Column(
                 Modifier.weight(1f).shadow(3.dp, RoundedCornerShape(20.dp)).background(Ink.Fill),
             ) {
                 DictationHeader(phase, voice.recording, onDiscard, onRetry)
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = 16.dp, end = 4.dp),
+                    Modifier.fillMaxWidth().heightIn(min = ComposerButtonSize)
+                        .padding(start = 16.dp, end = if (canRecord || recording) 0.dp else 16.dp),
                     verticalAlignment = Alignment.Bottom,
                 ) {
-                    val recording = phase == DictationPhase.Recording || phase == DictationPhase.Finishing
-                    Column(Modifier.weight(1f).animateContentSize(tween(180), alignment = Alignment.BottomStart)
+                    Column(Modifier.weight(1f).padding(end = reserve)
+                        .animateContentSize(tween(180), alignment = Alignment.BottomStart)
                         .padding(vertical = 9.dp)) {
                         Box {
                             if (draft.isEmpty() && !recording) {
@@ -769,63 +780,60 @@ private fun Composer(
                         }
                         if (recording && draft.isNotEmpty()) LivePreview(voice.recording)
                     }
-                    val canContinue = canDictate && draft.isNotBlank() && phase == DictationPhase.Idle
-                    AnimatedVisibility(
-                        visible = canContinue,
-                        enter = fadeIn(tween(150, 55)) + scaleIn(tween(175, 45), initialScale = .7f),
-                        exit = fadeOut(tween(95)) + scaleOut(tween(110), targetScale = .7f),
-                    ) {
-                        Box(Modifier.padding(bottom = 4.dp).size(32.dp).clip(CircleShape)
-                            .clickable(enabled = canContinue, onClick = ::startRecording),
-                            contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Mic, stringResource(R.string.dictation_continue), tint = palette.deep, modifier = Modifier.size(21.dp))
-                        }
-                    }
-                    val action = when {
-                        phase == DictationPhase.Recording -> ComposerAction.Stop
-                        phase == DictationPhase.Finishing -> ComposerAction.None
-                        draft.isNotBlank() -> ComposerAction.Send
-                        canDictate && phase == DictationPhase.Idle -> ComposerAction.Mic
-                        else -> ComposerAction.None
-                    }
-                    AnimatedContent(
-                        targetState = action,
-                        modifier = Modifier.padding(bottom = 4.dp).size(32.dp),
-                        transitionSpec = {
-                            (scaleIn(tween(200, 55), initialScale = .68f) + fadeIn(tween(155, 55))) togetherWith
-                                (scaleOut(tween(115), targetScale = .72f) + fadeOut(tween(95)))
-                        },
-                        label = "composer-action",
-                    ) { target ->
-                        if (target != ComposerAction.None) {
-                            val filled = target != ComposerAction.Mic
-                            Box(
-                                Modifier.size(32.dp).clip(CircleShape)
-                                    .background(if (filled) palette.base else Color.Transparent)
-                                    .clickable(enabled = target == action, role = androidx.compose.ui.semantics.Role.Button) {
-                                        when (target) {
-                                            ComposerAction.Stop -> voice.onSendRecording()
-                                            ComposerAction.Send -> onSend(draft)
-                                            else -> startRecording()
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                when (target) {
-                                    ComposerAction.Stop -> Icon(Icons.Rounded.Stop, stringResource(R.string.dictation_stop), tint = palette.onBase, modifier = Modifier.size(21.dp))
-                                    ComposerAction.Send -> Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.cd_send), tint = palette.onBase, modifier = Modifier.size(18.dp))
-                                    else -> Icon(Icons.Rounded.Mic, stringResource(R.string.dictation_start), tint = palette.deep, modifier = Modifier.size(22.dp))
+                    if (canRecord || recording) {
+                        AnimatedContent(
+                            targetState = phase,
+                            modifier = Modifier.padding(end = 2.dp).size(ComposerButtonSize),
+                            transitionSpec = {
+                                (scaleIn(tween(200, 55), initialScale = .68f) + fadeIn(tween(155, 55))) togetherWith
+                                    (scaleOut(tween(115), targetScale = .72f) + fadeOut(tween(95)))
+                            },
+                            label = "dictation-control",
+                        ) { target ->
+                            if (target == DictationPhase.Idle || target == DictationPhase.Recording) {
+                                val stop = target == DictationPhase.Recording
+                                Box(
+                                    Modifier.size(ComposerButtonSize).clip(CircleShape)
+                                        .clickable(enabled = target == phase, role = Role.Button) {
+                                            if (stop) voice.onSendRecording() else startRecording()
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (stop) {
+                                        Icon(Icons.Rounded.Stop, stringResource(R.string.dictation_stop),
+                                            Modifier.size(32.dp).background(palette.base, CircleShape).padding(5.dp),
+                                            tint = palette.onBase)
+                                    } else {
+                                        val label = if (draft.isBlank()) R.string.dictation_start else R.string.dictation_continue
+                                        Icon(Icons.Outlined.Mic, stringResource(label), Modifier.size(22.dp),
+                                            tint = Ink.Primary.copy(alpha = .78f))
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+            if (canSend || reveal > 0f) {
+                Box(
+                    Modifier.width(actionSpace * reveal).wrapContentWidth(Alignment.End, unbounded = true)
+                        .size(ComposerButtonSize)
+                        .graphicsLayer {
+                            alpha = ((reveal - .5f) * 2f).coerceIn(0f, 1f)
+                            scaleX = .5f + .5f * reveal
+                            scaleY = scaleX
+                        }
+                        .shadow(3.dp, CircleShape).background(palette.base)
+                        .clickable(enabled = canSend && reveal >= .9f, role = Role.Button) { onSend(draft) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.cd_send),
+                        Modifier.size(22.dp), tint = palette.onBase)
+                }
+            }
         }
     }
 }
-
-private enum class ComposerAction { Mic, Stop, Send, None }
 
 /** Pastille flottante tant que l'agent navigue : un tap ouvre son écran en direct. */
 @Composable

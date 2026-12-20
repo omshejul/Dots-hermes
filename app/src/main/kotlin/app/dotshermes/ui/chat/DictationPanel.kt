@@ -99,7 +99,7 @@ internal fun DictationHeader(
                         DictationPhase.Finishing, DictationPhase.Queued -> {
                             val label = if (current == DictationPhase.Finishing) R.string.dictation_finishing
                                 else R.string.dictation_queued
-                            SoundTrace(null, Modifier.size(30.dp, 22.dp))
+                            SoundTrace(null, Modifier.size(20.dp, 22.dp))
                             Text(stringResource(label), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                 color = Ink.Primary, style = MaterialTheme.typography.bodyMedium)
                         }
