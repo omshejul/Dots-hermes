@@ -45,6 +45,12 @@ def parse(raw, payload):
     if (kind not in payload["choices"] or not isinstance(text, str) or not text.strip()
             or not text.isprintable() or len(text) > 150 or "://" in text or text.strip().upper() == "SKIP"):
         return None
+    if kind == "followup":
+        def words(value):
+            return "".join(c for c in value.casefold() if c.isalnum())
+        proposed = words(text)
+        if not proposed or proposed == words(payload["unanswered"]) or any(q in text for q in "?？؟"):
+            return None
     if kind == "pattern":
         days, end = item.get("days"), item.get("end")
         if (not isinstance(days, list) or not all(isinstance(d, str) for d in days)
@@ -60,30 +66,72 @@ def parse(raw, payload):
     return kind, text.strip()
 
 
+def followup_candidate(db, recent, last):
+    """Only a private question or a practical check-in can get a second turn."""
+    if not recent:
+        return False
+    question = recent[-1]
+    if (question.get("role") != "agent" or question.get("type") != "message"
+            or not question.get("final") or question.get("room") or question.get("speaker")
+            or question.get("control") or question.get("kind") or not question.get("ts")
+            or not question.get("text") or len(question["text"]) > 300):
+        return False
+    if question.get("personal_check"):
+        # Match the original check-in, never a previous follow-up, habit prompt or late night.
+        return bool(last and 0 <= question["ts"] / 1000 - last < 10 and db.execute(
+            """SELECT 1 FROM nudges WHERE sent=? AND
+               (id LIKE 'care:day:waiting:%' OR id LIKE 'care:day:prep:%')""", (last,)
+        ).fetchone())
+    if (question.get("reminder") or not question.get("turn")
+            or not any(q in question["text"] for q in "?？؟")):
+        return False
+    owner = next((m for m in reversed(recent) if m.get("role") == "user"), None)
+    return bool(owner and owner.get("id") == question["turn"] and not owner.get("room")
+                and owner.get("ts", 0) > (last or 0) * 1000
+                and not owner.get("control") and not (owner.get("text") or "").startswith("/"))
+
+
 def available(r, now, night, recent):
+    """Return the eligible mode, or None when this opportunity must stay quiet."""
     hour = datetime.fromtimestamp(now, IST).hour
     if not (hour < 4 if night else 9 <= hour < 21) or r.busy():
-        return False
+        return None
     if any(m.get("ts", 0) > (now-1800)*1000 for m in recent):
-        return False
+        return None
     if r.db.execute("SELECT 1 FROM tasks WHERE next BETWEEN ? AND ? OR due BETWEEN ? AND ?",
                     (now-900, now+1800, now-900, now+1800)).fetchone():
-        return False
+        return None
     last, late, any_nudge, count = r.db.execute(
         """SELECT max(CASE WHEN id LIKE 'care:%' THEN sent END),
                   max(CASE WHEN id LIKE 'care:night:%' THEN sent END), max(sent), sum(sent>=?)
            FROM nudges WHERE casual=1""", (now-86400,)).fetchone()
     if (count or 0) >= 3 or (any_nudge and now-any_nudge < 7200) or (night and late and now-late < 72*3600):
-        return False
-    return not last or (now-last >= 86400 and any(
-        m.get("role") == "user" and not m.get("room") and m.get("ts", 0) > last*1000 for m in recent))
+        return None
+    if last and now - last < initiative.DAY:
+        return None
+    if followup_candidate(r.db, recent, last):
+        age = now - recent[-1]["ts"] / 1000
+        if not night and initiative.DAY <= age < 3 * initiative.DAY:
+            return "followup"
+        if age < 3 * initiative.DAY:
+            return None
+    # Reminder maintenance prunes old nudge rows. Silence in the private chat still counts.
+    last_check = max((m.get("ts", 0) for m in recent if m.get("personal_check")), default=0)
+    since = max(last_check, (last or 0) * 1000)
+    if since and not any(m.get("role") == "user" and not m.get("room")
+                         and m.get("ts", 0) > since for m in recent):
+        return None
+    return "regular"
 
 
 async def prepare(r, night):
     import yaml
     now = int(time.time())
     recent = r.hist.page("owner", None, 30)[0]
-    if now < getattr(r, "care_after", 0) or not available(r, now, night, recent):
+    if now < getattr(r, "care_after", 0):
+        return ""
+    mode = available(r, now, night, recent)
+    if not mode:
         return ""
     local = datetime.fromtimestamp(now, IST)
     windows = initiative.response_windows(r.hist.page("owner", None, 400)[0], now)
@@ -102,9 +150,11 @@ async def prepare(r, night):
                 and not m.get("room") and not m.get("speaker") and not m.get("control")]
     memory = notes(r.home)
     work = initiative.drafts(r.db, now)
-    samples = {} if night else initiative.habit_samples(r.db, now)
+    samples = {} if night or mode == "followup" else initiative.habit_samples(r.db, now)
     choices = ["night"] if night else ["outcome", "feeling", "waiting", "routine", "prep"]
-    if not night:
+    if mode == "followup":
+        choices = ["followup"]
+    elif not night:
         if samples:
             choices.append("pattern")
         if work:
@@ -118,6 +168,8 @@ async def prepare(r, night):
                    profile=memory["PROFILE.md"][:50], commitments=memory["CONTINUITY.md"][:50],
                    feedback=memory["REFLECTION.md"][:50],
                    reminders=[row[0] for row in r.db.execute("SELECT title FROM tasks LIMIT 40")])
+    if mode == "followup":
+        payload["unanswered"] = recent[-1]["text"]
     model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
     raw = await asyncio.to_thread(isolated_reply, Path(__file__).with_name("CARE.md").read_text(),
                                   json.dumps(payload, ensure_ascii=False), model,
@@ -138,7 +190,10 @@ async def deliver(r, ticket):
     r.care_draft = None
     _, seq, expires, night, kind, text = draft
     now = int(time.time())
-    if seq != r.hist.seq or time.monotonic() > expires or not available(r, now, night, r.hist.page("owner", None, 30)[0]):
+    if seq != r.hist.seq or time.monotonic() > expires:
+        return False
+    mode = available(r, now, night, r.hist.page("owner", None, 30)[0])
+    if mode != ("followup" if kind == "followup" else "regular"):
         return False
     key = "care:" + ("night:" if night else "day:") + kind + ":" + ticket
     r.db.execute("INSERT INTO nudges VALUES (?,?,1)", (key, now))
