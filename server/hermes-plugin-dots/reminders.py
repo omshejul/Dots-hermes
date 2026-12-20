@@ -46,6 +46,9 @@ def init(db):
     CREATE TABLE IF NOT EXISTS nudges(id TEXT PRIMARY KEY, sent INTEGER, casual INTEGER);
     CREATE TABLE IF NOT EXISTS planned(source TEXT PRIMARY KEY, task TEXT, sent INTEGER);
     """)
+    if __package__:
+        from . import initiative
+        initiative.init(db)
     columns = {r[1] for r in db.execute("PRAGMA table_info(tasks)")}
     if "period" not in columns:
         db.execute("ALTER TABLE tasks ADD COLUMN period INTEGER NOT NULL DEFAULT 0")

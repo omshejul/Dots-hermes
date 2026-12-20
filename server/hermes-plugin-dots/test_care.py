@@ -22,7 +22,7 @@ class Care(IsolatedAsyncioTestCase):
         self.r = NS(db=self.db, home=home, hist=NS(seq=1,page=lambda *a:(self.rows,False)),
                     busy=Mock(return_value=False), a=NS(send=AsyncMock()))
         for obj, name, value in [(care.time,"time",self.now),(care,"allowed",True),
-                                 (care,"occupied",False),(care,"isolated_reply","Up late?")]:
+                                 (care,"calendar_context",[]),(care,"isolated_reply",'{"kind":"night","text":"Up late?"}')]:
             mock = patch.object(obj,name,return_value=value)
             self.reply = mock.start()
             self.addCleanup(mock.stop)
@@ -55,7 +55,7 @@ class Care(IsolatedAsyncioTestCase):
         self.rows.append(dict(role="user",ts=self.now*1000))
         self.assertFalse(await care.prepare(self.r, True))
         self.rows.clear()
-        with patch.object(care, "occupied",return_value=True):
+        with patch.object(care, "calendar_context",return_value=None):
             self.assertFalse(await care.prepare(self.r, True))
         self.reply.assert_not_called()
 

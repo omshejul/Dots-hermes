@@ -76,11 +76,16 @@ def outlook(home, today):
     return sorted((date, title, key(ident,date)) for ident,(date,title) in upcoming.items())
 
 
+class Agenda(list):
+    """Upcoming alerts plus busy intervals through tomorrow for inbox comparisons."""
+
+
 def calendar(home, now):
     end = now + timedelta(hours=5)
     rows = google(home, "calendar", "events", "primary", "--from=" + now.isoformat(),
-                  "--to=" + end.isoformat(), "--all-pages")["events"] or []
-    items = []
+                  "--to=" + (now+timedelta(days=2)).isoformat(), "--all-pages")["events"] or []
+    items = Agenda()
+    items.busy = []
     for row in rows:
         start = row["start"].get("dateTime")
         if not start or row.get("status") != "confirmed" or row.get("transparency") == "transparent":
@@ -88,12 +93,15 @@ def calendar(home, now):
         if any(a.get("self") and a.get("responseStatus") == "declined" for a in row.get("attendees", [])):
             continue
         at = datetime.fromisoformat(start).astimezone(IST)
+        until = row.get("end", {}).get("dateTime")
+        if until:
+            items.busy.append((at.timestamp(), datetime.fromisoformat(until).timestamp()))
         if now < at <= end:
             title = label(row.get("summary") or "") or "Your event"
             items.append((at.timestamp(), key("event", row["id"], start),
                           f"{title} starts at {at.strftime('%-I:%M %p').lower()}."))
-    return sorted(items)
-
+    items.sort()
+    return items
 
 
 class TaskSnapshot(list):
@@ -104,6 +112,8 @@ async def plan(r, results, recent, now, seen=()):
     import yaml
     from .reminder_voice import isolated_reply
     from .reminders import stamp
+    from .morning import notes
+    from . import initiative
     db = r.db
     candidates = {}
     active = {}
@@ -120,16 +130,22 @@ async def plan(r, results, recent, now, seen=()):
                 db.execute("DELETE FROM planned WHERE source=?", (source,))
     for name in ("whatsapp", "gmail", "delegated"):
         for flag, ident, text in results.get(name, [])[:8]:
-            if ident in seen or (name != "delegated" and flag):
+            if ident in seen or ident in results.get("conflicts", ()) or (name != "delegated" and flag):
                 continue
             candidates[name+":"+ident] = text[:300]
+    chat = []
     for m in recent:
-        if m.get("role") == "user" and m.get("text") and now-86400 < m.get("ts",0)/1000:
-            candidates["chat:"+key(m.get("id"))] = m["text"][:500]
+        text = m.get("text") or m.get("transcript")
+        if (m.get("role") != "user" or not text or m.get("room") or text.startswith("/")
+                or not now-86400 < m.get("ts",0)/1000 <= now):
+            continue
+        candidates["chat:"+key(m.get("id"))] = text[:500]
+        chat.append([datetime.fromtimestamp(m["ts"]/1000, IST).isoformat(), text[:300]])
     today = datetime.fromtimestamp(now, IST).date()
     candidates.update((k,v) for k,v in active.items() if not v[1] or v[1] >= today.isoformat())
     known = dict(db.execute("SELECT source,task FROM planned"))
     remaining = 3 - db.execute("SELECT count(*) FROM planned WHERE sent>=?", (int(midnight(now).timestamp()),)).fetchone()[0]
+    work = {k:v for k,v in candidates.items() if k in known}
     candidates = dict(list((k,v) for k,v in candidates.items() if k not in known)[:60])
     # Reserve space across the horizon so a busy week cannot crowd out later months.
     future = results.get("outlook", [])
@@ -137,26 +153,32 @@ async def plan(r, results, recent, now, seen=()):
         window = [(date,title,ident) for date,title,ident in future
                   if low <= (datetime.fromisoformat(date).date()-today).days <= high]
         for date,title,ident in window[:24]:
-            if "event:"+ident not in known:
-                candidates["event:"+ident] = [title,date]
+            target = work if "event:"+ident in known else candidates
+            target["event:"+ident] = [title,date]
+    memory = notes(r.home)
+    work = dict(list(work.items())[:20])
+    work.update(("open:"+key(line), line) for line in memory["CONTINUITY.md"][:50])
+    state = initiative.planning(db, {**work, **candidates},
+                                active if isinstance(snapshot, TaskSnapshot) else None, now)
     existing = list(db.execute("SELECT title,due FROM tasks ORDER BY due"))
     schedule = getattr(r.a, "heartbeat_schedule", None)
     remaining = max(0, min(remaining, 2))
     prompt = Path(__file__).with_name("HEARTBEAT.md").read_text()
     payload = json.dumps(dict(now=datetime.fromtimestamp(now, IST).isoformat(), sources=candidates,
                               existing=existing[:80], reminder_limit=remaining,
-                              recent_chat=[m.get("text","")[:240] for m in recent if m.get("role")=="user"
-                                           and now-7200 < m.get("ts",0)/1000],
+                              recent_chat=chat, context_only=work, **state,
+                              preferences=memory["PROFILE.md"][:50], feedback=memory["REFLECTION.md"][:50],
                               calendar=results.get("calendar", [])), ensure_ascii=False)
     seq = r.hist.seq
     model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
-    raw = await asyncio.to_thread(isolated_reply, prompt, payload, model, r.home / "codex/auth.json", max_chars=1024)
+    raw = await asyncio.to_thread(isolated_reply, prompt, payload, model, r.home / "codex/auth.json", max_chars=3200, timeout=45)
     items = json.loads(raw)
     if r.busy() or r.hist.seq != seq:
         return
     if isinstance(items, dict):
         if schedule:
             schedule.decide(items.get("next_minutes"))
+        initiative.record(db, items, state, now)
         items = items.get("reminders")
     if not isinstance(items, list):
         return
@@ -243,7 +265,7 @@ def review(rows, answer):
         match = re.fullmatch(r"(!?)([0-9]{1,3})(?::(reply|deadline|change|safety))?", part.strip())
         if not match or int(match[2]) >= len(rows):
             raise ValueError("Invalid selection")
-        source, ident, sender = rows[int(match[2])]
+        source, ident, sender = rows[int(match[2])][:3]
         name = label(sender)
         who = f" from {name}" if name and len(name) <= 36 and all(
             c.isalpha() or c in " .'-" for c in name) else ""
@@ -298,11 +320,54 @@ def whatsapp(home, now, since=None, seen=()):
     return candidates[:60]
 
 
+def proposed_time(source, content):
+    """Persist only an unambiguous local time, never the incoming message."""
+    if source != "WhatsApp" or len(content) != 3 or content[1] != "direct":
+        return None
+    text = content[2].lower()
+    dates = re.findall(r"\b(today|tomorrow|20\d\d-\d\d-\d\d)\b", text)
+    clocks = re.findall(r"(?<![\d:])(2[0-3]|[01]?\d)(?::([0-5]\d))?\s*([ap]m)?\b", re.sub(r"20\d\d-\d\d-\d\d", "", text))
+    clocks = [(h,m,a) for h,m,a in clocks if m or a]
+    if (len(dates) != 1 or len(clocks) != 1 or
+            re.search(r"\b(cancel(?:led|ed)?|instead|except|or|not|utc|gmt|[epcm][sd]t)\b", text)):
+        return None
+    try:
+        sent = datetime.fromisoformat(content[0])
+        if sent.tzinfo is None:
+            return None
+        day = sent.astimezone(IST)
+        if dates[0] == "tomorrow":
+            day += timedelta(days=1)
+        elif dates[0] != "today":
+            day = datetime.fromisoformat(dates[0]).replace(tzinfo=IST)
+        hour, minutes, half = clocks[0]
+        if half and not 1 <= int(hour) <= 12:
+            return None
+        if not half and 1 <= int(hour) <= 12 and not hour.startswith("0"):
+            return None
+        local_hour = int(hour)%12 + (12 if half=="pm" else 0) if half else int(hour)
+        return int(day.replace(hour=local_hour,
+                               minute=int(minutes or 0), second=0, microsecond=0).timestamp())
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def flag_conflicts(results):
+    busy = getattr(results.get("calendar"), "busy", ())
+    for i, (urgent, ident, _) in enumerate(results.get("whatsapp", [])):
+        slot = results.get("proposals", {}).get(ident)
+        if slot and any(start <= slot < end for start, end in busy):
+            when = datetime.fromtimestamp(slot, IST).strftime("%a %-I:%M %p")
+            results["whatsapp"][i] = urgent, ident, f"WhatsApp mentions {when} IST. Your calendar is busy then."
+            results.setdefault("conflicts", set()).add(ident)
+
+
 def handoff(home):
     db = sqlite3.connect(home / "inbox.sqlite", timeout=5)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS checks(source TEXT PRIMARY KEY, checked INTEGER);
         CREATE TABLE IF NOT EXISTS alerts(source TEXT, urgent INTEGER, id TEXT PRIMARY KEY, body TEXT, created INTEGER);
+        CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, slot INTEGER);
         CREATE TABLE IF NOT EXISTS batch(token TEXT PRIMARY KEY, created INTEGER, sources TEXT, metadata TEXT);
     """)
     return db
@@ -321,7 +386,8 @@ def prepare(home, db, now):
             continue
         sources.append(source)
         for ident, sender, content in rows:
-            metadata.append([source, ident, sender[:70]])
+            slot = proposed_time(source, content)
+            metadata.append([source, ident, sender[:70], slot])
             messages.append([len(messages), source, sender[:70], content])
     if not sources:
         raise RuntimeError("No inbox available")
@@ -339,11 +405,17 @@ def publish(db, token, answer, stamp):
         row = db.execute("SELECT created,sources,metadata FROM batch WHERE token=?", (token,)).fetchone()
         if not row or stamp - row[0] > 1800:
             raise ValueError("Unknown or expired batch")
-        alerts = review(json.loads(row[2]), answer)
+        metadata = json.loads(row[2])
+        alerts = review(metadata, answer)
+        slots = {m[1]:m[3] for m in metadata if len(m)>3 and m[3]}
+        db.execute("DELETE FROM proposals WHERE slot<=? OR id NOT IN (SELECT id FROM alerts WHERE created>=?)",
+                   (stamp, stamp-86400))
         db.execute("DELETE FROM alerts WHERE created < ?", (stamp - 86400,))
         for source, urgent, ident, body in alerts:
             inserted = db.execute("INSERT OR IGNORE INTO alerts VALUES (?,?,?,?,?)",
                        ("gmail" if source == "email" else source, urgent, ident, body, stamp))
+            if inserted.rowcount and slots.get(ident, 0) > stamp:
+                db.execute("INSERT OR REPLACE INTO proposals VALUES (?,?)", (ident, slots[ident]))
             urgent_added |= bool(urgent and inserted.rowcount)
         for source in json.loads(row[1]):
             db.execute("INSERT OR REPLACE INTO checks VALUES (?,?)", (source, row[0]))
@@ -358,7 +430,7 @@ INBOX_THREAD = "thread:project:mcp%3A3e51e4ab-8f8c-436a-b319-323e0908dadb:e35057
 def inbox_details(home, run_id):
     # Only refresh on a new completed review. Retain deferred alerts through quiet hours.
     with closing(handoff(home)) as db:
-        return db.execute("SELECT * FROM alerts ORDER BY created DESC").fetchall()
+        return db.execute("SELECT alerts.*,slot FROM alerts LEFT JOIN proposals USING(id) ORDER BY created DESC").fetchall()
 
 
 def check_inbox_thread(home, now):
@@ -370,9 +442,11 @@ def check_inbox_thread(home, now):
     ):
         return {}
     results = {"whatsapp": [], "gmail": []}
-    for src, urgent, ident, text, created in inbox_details(home, run):
+    for src, urgent, ident, text, created, slot in inbox_details(home, run):
         if now.timestamp() - created < (3600 if urgent else 86400):
             results[src].append((bool(urgent), ident, text))
+            if slot and slot > now.timestamp():
+                results.setdefault("proposals", {})[ident] = slot
     return results
 
 
@@ -385,6 +459,7 @@ def collect(home, now):
             log.warning("Heartbeat %s unavailable (%s)", source.__name__, type(exc).__name__)
     try:
         results.update(check_inbox_thread(home, now))
+        flag_conflicts(results)
     except Exception as exc:
         log.warning("Inbox thread unavailable (%s)", type(exc).__name__)
     if "calendar" in results:
@@ -433,7 +508,7 @@ async def tick(r):
     now = int(time.time())
     if hasattr(r.a, "heartbeat_schedule"):
         r.a.heartbeat_schedule.observe(results, now)
-    recent = r.hist.page("owner", None, 6)[0]
+    recent = r.hist.page("owner", None, 40)[0]
     # Time-sensitive alerts should not wait on inference or a quiet chat.
     urgent_item = choose(results, datetime.fromtimestamp(now, IST), seen, False)
     if not urgent_item and hasattr(r, "wake"):

@@ -38,7 +38,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_SRC="$SCRIPT_DIR/hermes-plugin-dots"
-PLUGIN_FILES=(plugin.yaml __init__.py adapter.py)
+PLUGIN_FILES=(plugin.yaml __init__.py adapter.py album.py care.py clear_main.py dictation.py
+              heartbeat.py initiative.py morning.py personal_tools.py place_bridge.py
+              reminder_voice.py reminders.py steering.py CARE.md HEARTBEAT.md REFLECT.md ROUTINES.md)
 TESTED_HERMES="0.22"
 
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"

@@ -43,7 +43,10 @@ def main():
     ws = object()
     adapter = NS(_history=hist, _agent_name="Menaka", _clients={ws:{"web":None}},
                  _activity_of=lambda _: "idle", _source=lambda _: src, _push=AsyncMock())
-    prompt = DotsAdapter._channel_prompt(NS(reminders=NS(home=home, last_prompt=lambda: "")), "owner")
+    from . import initiative
+    initiative.init(hist._db)
+    initiative.command(hist._db, "/habits on", hist.seq)
+    prompt = DotsAdapter._channel_prompt(NS(reminders=NS(home=home, db=hist._db, last_prompt=lambda: "")), "owner")
     assert "phone_reminder" in prompt and "Return only compact JSON" not in prompt
     from .place_bridge import PlaceBridge
     items = [dict(id=str(i), period=1, title="untrusted title", next_ms=i*3600000) for i in range(3)]
@@ -75,6 +78,7 @@ def main():
     assert send("fresh") == "protected"
     assert hist.get("delete") and memory.exists()
     assert send("history") == "ok"
+    assert not hist._db.execute("SELECT * FROM habit_consent").fetchall()
     assert not audio.exists()
     assert not (folder/"CONTINUITY.md").exists() and not (folder/"REFLECTION.md").exists()
     assert (folder/"PROFILE.md").exists()

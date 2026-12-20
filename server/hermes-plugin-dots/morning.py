@@ -134,9 +134,11 @@ class Morning:
         batch, size = [], 0
         for (raw,) in r.db.execute("SELECT data FROM events WHERE chat='owner' AND seq>? AND seq<=? ORDER BY seq", (last, seq)).fetchall():
             event = json.loads(raw)
-            text = event.get("text")
+            text = event.get("text") or event.get("transcript")
             if (event.get("type") != "message" or event.get("role") not in ("user","agent")
-                    or not text or event.get("room") or event.get("reminder")):
+                    or not text or event.get("room") or event.get("speaker") or event.get("control")
+                    or (event.get("reminder") and not event.get("personal_check"))
+                    or text.startswith(("/drafts", "/habits"))):
                 continue
             if batch and size + len(text) > 60000:
                 updated = await asyncio.to_thread(reflect, r.home, updated, batch, day, model)

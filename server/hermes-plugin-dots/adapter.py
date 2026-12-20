@@ -313,6 +313,8 @@ class _History:
         boundary = self.seq + 1
         self._db.execute("BEGIN IMMEDIATE")
         try:
+            from .initiative import clear
+            clear(self._db)
             self.delete_chat(OWNER)
             if fresh and self._db.execute("SELECT 1 FROM sqlite_master WHERE name='tasks'").fetchone():
                 self._db.execute("DELETE FROM tasks")
@@ -1123,7 +1125,9 @@ class DotsAdapter(BasePlatformAdapter):
         if chat == OWNER and hasattr(self, "reminders"):
             guide = Path(__file__).with_name("ROUTINES.md").read_text(encoding="utf-8")
             from .morning import context
-            return (guide + context(self.reminders.home) + self.reminders.last_prompt() + " Keep personal memories in Hermes memory (USER.md and MEMORY.md under ~/.hermes/memories). "
+            from .initiative import chat_context
+            private = "" if chat in getattr(self, "_rooms", {}) else chat_context(self.reminders.db) + self.reminders.last_prompt()
+            return (guide + context(self.reminders.home) + private + " Keep personal memories in Hermes memory (USER.md and MEMORY.md under ~/.hermes/memories). "
                     "Never write private chat memories into shared T3 or Codex files. Respect a cleared chat. "
                     "Do not retrieve past conversations from logs, backups or old Codex sessions.")
         dot = self._dots.get(chat)
@@ -1170,8 +1174,19 @@ class DotsAdapter(BasePlatformAdapter):
             "type": "message", "id": uuid.uuid4().hex, "role": "user", "text": text, "ts": _now_ms(), "final": True, "chat": chat,
             **({"room": [d["id"] for d in speakers]} if speakers else {}),
         })
+        response = None
+        if (chat == OWNER and (frame.get("chat") or OWNER) == OWNER and not frame.get("room")
+                and hasattr(self, "reminders") and text.startswith("/")):
+            from .initiative import command
+            response = command(self.reminders.db, text, event["seq"])
         await self._ack({"type": "ack", "client_id": client_id, "id": event["id"], "seq": event["seq"], "ts": event["ts"], "chat": chat}, ws)
         await self._push_others(event, ws)
+        if response is not None:
+            # Local command output stays in private chat, outside inference and push previews.
+            if event["seq"] > self._history.reset_seq:
+                await self._push(self._history.add(dict(type="message", id=uuid.uuid4().hex, role="agent",
+                    chat=OWNER, text=response, ts=_now_ms(), final=True, control=True, reminder=True)))
+            return
         # A new message replaces a debate still running in this conversation.
         await self._cancel_room(chat, stop_host=False)
         if speakers:
@@ -1244,7 +1259,8 @@ class DotsAdapter(BasePlatformAdapter):
         """The room since ``since`` as a transcript, without what ``exclude`` said itself (it knows)."""
         lines = []
         for event in self._history.after(host, since, ROOM_CONTEXT_EVENTS):
-            if event.get("type") != "message" or (exclude and event.get("speaker") == exclude):
+            if (event.get("type") != "message" or event.get("control") or event.get("personal_check")
+                    or (exclude and event.get("speaker") == exclude)):
                 continue
             text = str(event.get("text") or event.get("transcript") or "").strip()
             if event.get("kind") == "file":
@@ -1875,11 +1891,13 @@ class DotsAdapter(BasePlatformAdapter):
         event = self._history.add({
             "type": "message", "id": uuid.uuid4().hex, "role": "agent", "turn": self._turns.get(chat), "chat": chat,
             "text": content[:MAX_MESSAGE_LENGTH], "ts": _now_ms(), "final": True,
-            **({"personal_check": True} if metadata and metadata.get("personal_check") is True else {}),
+            # Android skips socket/replay previews for reminder events. Only FCM carries a generic preview.
+            **({"personal_check": True, "reminder": True} if metadata and metadata.get("personal_check") is True else {}),
         })
         await self._push(event)
         if not self._room_parts(chat):  # a debate would ring once per speaker: only its conclusion notifies
-            self._notify("message", event["id"], content, chat)
+            preview = "New check-in from Menaka" if event.get("personal_check") else content
+            self._notify("message", event["id"], preview, chat)
         if self._activity_of(chat) != "idle":
             await self._set_activity(chat, "typing")
         return SendResult(success=True, message_id=event["id"])
