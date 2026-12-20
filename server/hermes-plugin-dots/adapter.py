@@ -43,7 +43,6 @@ from gateway.platforms._shared import seed_extra_from_env as _seed_extra_from_en
 from gateway.platforms._shared import send_error
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
-from gateway.platforms.helpers import MessageDeduplicator
 from hermes_constants import get_hermes_home
 
 logger = logging.getLogger(__name__)
@@ -269,8 +268,47 @@ class _History:
         self._db.execute("CREATE TABLE IF NOT EXISTS main_reset (id INTEGER PRIMARY KEY, seq INTEGER NOT NULL)")
         self.reset_seq = self._db.execute("SELECT COALESCE(MAX(seq),0) FROM main_reset").fetchone()[0]
         self.seq = max(self.seq, self.reset_seq)
+        # Keep receipts across restarts and history clears, without retaining the message body.
+        # Triggers store the receipt / edit cursor in the same SQLite commit as the event.
+        self._db.executescript("""
+            CREATE TABLE IF NOT EXISTS phone_receipts(
+                client TEXT PRIMARY KEY, id TEXT, seq INTEGER, ts INTEGER, chat TEXT);
+            CREATE TRIGGER IF NOT EXISTS phone_receipt AFTER INSERT ON events
+            WHEN json_extract(NEW.data,'$.client_id') IS NOT NULL AND json_extract(NEW.data,'$.role')='user'
+            BEGIN
+                INSERT INTO phone_receipts VALUES(json_extract(NEW.data,'$.client_id'), NEW.id,
+                    NEW.seq, json_extract(NEW.data,'$.ts'), NEW.chat);
+            END;
+            CREATE TABLE IF NOT EXISTS phone_edits(rev INTEGER PRIMARY KEY AUTOINCREMENT, seq INTEGER UNIQUE);
+            CREATE TRIGGER IF NOT EXISTS phone_edit AFTER UPDATE OF data ON events BEGIN
+                INSERT OR REPLACE INTO phone_edits(seq) VALUES(NEW.seq);
+            END;
+            CREATE TRIGGER IF NOT EXISTS phone_forget AFTER DELETE ON events BEGIN
+                DELETE FROM phone_edits WHERE seq=OLD.seq;
+            END;
+        """)
         # Set by the adapter: rewrites an event before it is stored (a room speaker's session -> its room).
         self.route: Any = lambda event: event
+
+    def receipt(self, client: str):
+        row = self._db.execute("SELECT id,seq,ts,chat FROM phone_receipts WHERE client=?", (client,)).fetchone()
+        if not row:
+            return None
+        mid, seq, ts, chat = row
+        ack = dict(type="ack", client_id=client, id=mid, seq=seq, ts=ts, chat=chat)
+        if not self._db.execute("SELECT 1 FROM events WHERE seq=? AND id=?", (seq, mid)).fetchone():
+            ack["cleared"] = True
+        return ack
+
+    @property
+    def revision(self):
+        row = self._db.execute("SELECT seq FROM sqlite_sequence WHERE name='phone_edits'").fetchone()
+        return row[0] if row else 0
+
+    def changes(self, revision: int, through: int):
+        rows = self._db.execute("SELECT data FROM phone_edits JOIN events USING(seq) "
+                                "WHERE rev>? AND seq<=? ORDER BY rev LIMIT ?", (revision, through, REPLAY_LIMIT + 1))
+        return [json.loads(row[0]) for row in rows]
 
     def _migrate_jsonl(self, legacy: Path) -> None:
         """One-time import of the former JSONL file, kept aside as ``history.jsonl.migrated``."""
@@ -675,9 +713,6 @@ class DotsAdapter(BasePlatformAdapter):
         self._room_waiters: dict[str, asyncio.Future] = {}
         self._room_seen: dict[str, int] = {}
         self._room_current: dict[str, str] = {}  # host chat -> session speaking now (a speaker's, or the host's)
-        self._dedup = MessageDeduplicator(max_size=1000, ttl_seconds=600)
-        # Last acks by client_id: an app that lost an ack in a disconnect and sends again gets it back.
-        self._acks: dict[str, dict[str, Any]] = {}
         self._runner: Optional["web.AppRunner"] = None
         # Every connected app (phone, quick reply from a notification, a second device, a browser): each
         # one says whether it is on screen and whether it watches the browser; ``web`` is the id of a
@@ -925,17 +960,13 @@ class DotsAdapter(BasePlatformAdapter):
         await self._push({"type": "read", "id": message_id})
 
     async def _ack(self, frame: dict[str, Any], ws: "web.WebSocketResponse") -> None:
-        self._acks[frame["client_id"]] = frame
-        if len(self._acks) > 1000:
-            self._acks.pop(next(iter(self._acks)))
         await self._push(frame, ws)
 
     async def _is_duplicate(self, client_id: str, ws: "web.WebSocketResponse") -> bool:
-        """A message already received (retry after a lost ack): send its ack again, don't handle it twice."""
-        if not self._dedup.is_duplicate(client_id):
+        ack = self._history.receipt(client_id)
+        if ack is None:
             return False
-        if client_id in self._acks:
-            await self._push(self._acks[client_id], ws)
+        await self._push(ack, ws)
         return True
 
     async def _push_others(self, frame: dict[str, Any], sender: "web.WebSocketResponse") -> None:
@@ -968,10 +999,17 @@ class DotsAdapter(BasePlatformAdapter):
                 has_more = reset
             else:
                 (history, has_more), reset = self._history.page(OWNER, None, INITIAL_PAGE), True
+            patches = []
+            if not reset and isinstance(frame.get("revision"), int):
+                patches = self._history.changes(frame["revision"], last_seq)
+                if len(patches) > REPLAY_LIMIT:
+                    (history, has_more) = self._history.page(OWNER, None, INITIAL_PAGE)
+                    reset, patches = True, []
             activities, speakers = self._public_activities()
             await self._push({
                 "type": "welcome", "agent": self._agent_name, "agent_id": self._agent_id, "seq": self._history.seq, "activity": activities.get(OWNER, "idle"),
                 "activities": activities, "speakers": speakers, "history": history, "reset": reset, "has_more": has_more,
+                "patches": patches, "revision": self._history.revision, "reset_seq": self._history.reset_seq,
                 "next_ms": self.reminders.hint() if hasattr(self, "reminders") else 0,
                 "followup_until": self.reminders.followup_until() if hasattr(self, "reminders") else 0,
                 "dots": self._dots_payload(),
@@ -1257,6 +1295,7 @@ class DotsAdapter(BasePlatformAdapter):
         chat = self._chat_of(frame)
         speakers = self._room_speakers(chat, frame.get("room"))
         event = self._history.add({
+            "client_id": client_id,
             "type": "message", "id": uuid.uuid4().hex, "role": "user", "text": text, "ts": _now_ms(), "final": True, "chat": chat,
             **({"room": [d["id"] for d in speakers]} if speakers else {}),
         })
@@ -1265,7 +1304,7 @@ class DotsAdapter(BasePlatformAdapter):
                 and hasattr(self, "reminders") and text.startswith("/")):
             from .initiative import command
             response = command(self.reminders.db, text, event["seq"])
-        await self._ack({"type": "ack", "client_id": client_id, "id": event["id"], "seq": event["seq"], "ts": event["ts"], "chat": chat}, ws)
+        await self._ack(self._history.receipt(client_id), ws)
         await self._push_others(event, ws)
         if response is not None:
             # Local command output stays in private chat, outside inference and push previews.
@@ -1450,11 +1489,12 @@ class DotsAdapter(BasePlatformAdapter):
         path.write_bytes(data)
         waveform = [round(min(max(float(v), 0.0), 1.0), 3) for v in (frame.get("waveform") or [])[:64]]
         event = self._history.add({
+            "client_id": client_id,
             "type": "message", "id": event_id, "role": "user", "kind": "voice", "text": "", "ts": _now_ms(), "chat": chat,
             "final": True, "audio": path.name, "mime": mime, "duration_ms": int(frame.get("duration_ms") or 0),
             "waveform": waveform,
         })
-        await self._ack({"type": "ack", "client_id": client_id, "id": event_id, "seq": event["seq"], "ts": event["ts"]}, ws)
+        await self._ack(self._history.receipt(client_id), ws)
         await self._push_others(event, ws)
         self._voice_turns.add(event_id)
         if chat == OWNER and hasattr(self, "places"):
@@ -1509,12 +1549,17 @@ class DotsAdapter(BasePlatformAdapter):
         event_id = uuid.uuid4().hex
         stored = self._files_dir / f"{event_id}{Path(name).suffix[:10]}"
         await asyncio.to_thread(stored.write_bytes, data)
+        # Concurrent sockets can race while this upload yields to disk IO.
+        if await self._is_duplicate(client_id, ws):
+            stored.unlink(missing_ok=True)
+            return
         event = self._history.add({
+            "client_id": client_id,
             "type": "message", "id": event_id, "role": "user", "kind": "file", "text": caption, "ts": _now_ms(), "chat": chat,
             "final": True, "file": stored.name, "name": name, "mime": cached.media_type or mime,
             "media": cached.kind, "size": len(data),
         })
-        await self._ack({"type": "ack", "client_id": client_id, "id": event_id, "seq": event["seq"], "ts": event["ts"]}, ws)
+        await self._ack(self._history.receipt(client_id), ws)
         await self._push_others(event, ws)
         await self.handle_message(MessageEvent(
             text=caption, message_type=_MEDIA_MESSAGE_TYPES.get(cached.kind, MessageType.DOCUMENT), source=self._source(chat, event_id),
