@@ -5,10 +5,13 @@ from pathlib import Path
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
-from mcp.types import ImageContent, TextContent
+from mcp.types import ImageContent, TextContent, ToolAnnotations
+from map_links import read_maps_link
 from reminders import command, checkin
 
 app = FastMCP("menaka_personal")
+app.add_tool(read_maps_link, annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                                                        idempotentHint=True, openWorldHint=True))
 HOME = Path.home()
 
 DeviceSection = Literal["status", "usage", "location", "places", "screen"]

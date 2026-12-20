@@ -13,7 +13,7 @@ def main():
     from gateway.config import GatewayConfig, Platform
     from gateway.session import SessionSource, SessionStore
     from hermes_constants import get_hermes_home
-    from .adapter import DotsAdapter, _History
+    from .adapter import DotsAdapter, _History, _refresh_owner_guide
     from .clear_main import KEY
     assert home == get_hermes_home()
     platform = Platform._add_pseudo_member("dots")
@@ -27,6 +27,22 @@ def main():
     other = store.get_or_create_session(SessionSource(platform=platform, chat_id="another", user_id="owner"))
     runner = NS(_session_db=db, session_store=store, _is_session_running=Mock(return_value=False),
                 _session_key_for_source=store._generate_session_key, _evict_cached_agent=Mock())
+    # A guide update changes only the owner model binding, once per revision.
+    for sid in (entry.session_id, other.session_id):
+        db.sessions.patch_model_config(sid, {"codex_thread_id": "old", "other_setting": "keep"})
+    runner._is_session_running.return_value = True
+    _refresh_owner_guide(runner, home)
+    runner._is_session_running.return_value = False
+    _refresh_owner_guide(runner, home / "other")
+    assert db.sessions.get(entry.session_id).model_config["codex_thread_id"] == "old"
+    _refresh_owner_guide(runner, home)
+    row = db.sessions.get(entry.session_id)
+    assert "codex_thread_id" not in row.model_config and row.model_config["other_setting"] == "keep"
+    assert row.message_count == 1 and store.peek_session_id(KEY) == entry.session_id
+    assert db.sessions.get(other.session_id).model_config["codex_thread_id"] == "old"
+    db.sessions.patch_model_config(entry.session_id, {"codex_thread_id": "current"})
+    _refresh_owner_guide(runner, home)
+    assert db.sessions.get(entry.session_id).model_config["codex_thread_id"] == "current"
     hist = _History(home / "test.db")
     hist.add({"id":"keep","chat":"another"})
     hist.add({"id":"delete","chat":"owner"})

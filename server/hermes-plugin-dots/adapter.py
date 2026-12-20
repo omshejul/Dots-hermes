@@ -197,6 +197,30 @@ def _agent_identity(extra: Optional[dict] = None) -> tuple[str, str]:
     return agent_id[:64], name[:24]
 
 
+def _refresh_owner_guide(runner, home: Path) -> None:
+    """A resumed Codex thread can retain the developer instructions it started with.
+
+    Retire only the stale thread binding. Hermes keeps the same chat and seeds the next
+    thread from its recent transcript. Dynamic reminders must never cause a rotation.
+    """
+    from .clear_main import KEY
+    session = runner.session_store.peek_session_id(KEY)
+    if not session or runner._is_session_running(KEY):
+        return
+    db = runner._session_db
+    if db is None or db.scope.profile_dir != home:
+        return
+    row = db.sessions.get(session)
+    if not row or (row.source, row.session_key, row.chat_id) != ("dots", KEY, OWNER):
+        return
+    guide = Path(__file__).with_name("ROUTINES.md").read_bytes()
+    revision = hashlib.sha256(guide).hexdigest()
+    if row.model_config.get("menaka_guide") == revision:
+        return
+    db.sessions.patch_model_config(session, {"menaka_guide": revision, "codex_thread_id": None})
+    logger.info("Menaka owner guide updated for the next turn")
+
+
 def _parse_bind(value: str) -> tuple[str, int]:
     host, _, port = (value or DEFAULT_BIND).rpartition(":")
     return host or "127.0.0.1", int(port)
@@ -715,9 +739,15 @@ class DotsAdapter(BasePlatformAdapter):
         if self._agent_name == "Menaka":
             from gateway.run import _gateway_runner_ref
             from .steering import install
-            install(_gateway_runner_ref())
+            runner = _gateway_runner_ref()
+            install(runner)
+            if not is_reconnect:
+                try:
+                    _refresh_owner_guide(runner, get_hermes_home())
+                except Exception:
+                    logger.exception("Could not refresh Menaka's owner guide")
             from .reminders import Reminders
-            self.reminders = Reminders(self, _gateway_runner_ref(), get_hermes_home())
+            self.reminders = Reminders(self, runner, get_hermes_home())
             self._reminder_loop = asyncio.create_task(self.reminders.run())
             from . import followups
             self._followup_loop = asyncio.create_task(followups.run(self.reminders))
