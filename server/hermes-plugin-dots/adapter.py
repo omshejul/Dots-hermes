@@ -719,6 +719,8 @@ class DotsAdapter(BasePlatformAdapter):
             from .reminders import Reminders
             self.reminders = Reminders(self, _gateway_runner_ref(), get_hermes_home())
             self._reminder_loop = asyncio.create_task(self.reminders.run())
+            from . import followups
+            self._followup_loop = asyncio.create_task(followups.run(self.reminders))
             from .heartbeat import HeartbeatSchedule, heartbeat
             self.heartbeat_schedule = HeartbeatSchedule(self.reminders.db)
             from .place_bridge import PlaceBridge
@@ -743,6 +745,8 @@ class DotsAdapter(BasePlatformAdapter):
             self.places.close()
         if getattr(self, "_reminder_loop", None):
             self._reminder_loop.cancel()
+        if getattr(self, "_followup_loop", None):
+            self._followup_loop.cancel()
         if getattr(self, "_morning_loop", None):
             await self.morning.yield_to_chat()
             self._morning_loop.cancel()
@@ -935,6 +939,7 @@ class DotsAdapter(BasePlatformAdapter):
                 "type": "welcome", "agent": self._agent_name, "agent_id": self._agent_id, "seq": self._history.seq, "activity": activities.get(OWNER, "idle"),
                 "activities": activities, "speakers": speakers, "history": history, "reset": reset, "has_more": has_more,
                 "next_ms": self.reminders.hint() if hasattr(self, "reminders") else 0,
+                "followup_until": self.reminders.followup_until() if hasattr(self, "reminders") else 0,
                 "dots": self._dots_payload(),
             }, ws)
             # In-place read updates aren't part of the incremental history replay.
@@ -974,12 +979,20 @@ class DotsAdapter(BasePlatformAdapter):
             result = {"type":"mobile_result", "ref":frame.get("ref"), "ok":False}
             try:
                 if kind == "personal_check":
-                    from .care import prepare
-                    result["ticket"] = await prepare(self.reminders, frame.get("night") is True)
+                    from . import care, followups
+                    night = frame.get("night") is True
+                    if not night and self.reminders.followup_until() > _now_ms():
+                        result["ticket"] = await followups.prepare(self.reminders, phone=True)
+                    elif not frame.get("followup_only"):
+                        result["ticket"] = await care.prepare(self.reminders, night)
                     result["ok"] = True
                 elif kind == "personal_send":
-                    from .care import deliver
-                    result["ok"] = await deliver(self.reminders, frame.get("ticket"))
+                    from . import care, followups
+                    ticket = frame.get("ticket")
+                    if isinstance(ticket, str) and ticket.startswith("fu-"):
+                        result["ok"] = await followups.confirm(self.reminders, ticket)
+                    elif ticket:
+                        result["ok"] = await care.deliver(self.reminders, ticket)
                 elif kind == "dictate":
                     from .dictation import transcribe, transcribe_pcm
                     if frame.get("format") == "pcm24":
@@ -1869,6 +1882,11 @@ class DotsAdapter(BasePlatformAdapter):
         await self._push({"type": "tool_update", "id": call_id, **fields})
 
     # -- Push --------------------------------------------------------------------------------------
+
+    def followup_hint(self, until: int) -> None:
+        # No body or topic. Older clients ignore this silent expiry hint.
+        asyncio.create_task(self._push_sender.send(
+            {"kind": "followup_hint", "agent": self._agent_id, "followup_until": str(until)}))
 
     def _notify(self, kind: str, event_id: str, body: str, chat: str = OWNER) -> None:
         """Chat visibility is decided on-device. A foreground socket can be stale or behind a sheet."""

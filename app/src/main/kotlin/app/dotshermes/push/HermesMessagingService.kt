@@ -23,12 +23,15 @@ class HermesMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         // Le gateway ne pousse qu'app cachée, mais un push peut croiser le retour au premier plan.
         val body = message.data["body"].orEmpty()
-        if (body.isBlank()) return
         val kind = message.data["kind"].orEmpty()
         val id = message.data["id"].orEmpty()
         // L'agent qui écrit (champ `agent`, plugin 1.2+). Pas d'agent sûr (retiré de l'app, ambigu) :
         // rien n'est affiché, plutôt qu'une réponse rapide qui partirait vers l'agent d'à côté.
         val agent = AppContainer.agents.store.forPush(message.data["agent"])?.id ?: return
+        message.data["followup_until"]?.toLongOrNull()?.let {
+            PersonalCheck.hint(this, message.data["agent"].orEmpty(), it)
+        }
+        if (body.isBlank() || kind == "followup_hint") return
         if (kind.startsWith("reminder") && id.isNotBlank()) {
             if (message.data["urgent"] == "true") {
                 Alarms.deliver(this,Ring(id,agent,body,message.data["description"].orEmpty(),

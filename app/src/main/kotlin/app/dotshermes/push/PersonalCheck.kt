@@ -15,6 +15,11 @@ internal object PersonalCheck {
     fun enabled(prefs: android.content.SharedPreferences) = prefs.getBoolean("personal", true)
     fun cancel() = pending?.cancel()
 
+    fun hint(c: Context, remote: String, until: Long) {
+        if (remote.isNotBlank()) c.getSharedPreferences("reminders", 0).edit()
+            .putLong("followup-$remote", until).apply()
+    }
+
     fun unlocked(c: Context) {
         cancel()
         val prefs = c.getSharedPreferences("reminders", 0)
@@ -22,17 +27,22 @@ internal object PersonalCheck {
         val agent = AppContainer.agents.store.agents.value.singleOrNull { it.url == BuildConfig.DEFAULT_GATEWAY_URL } ?: return
         fun hour() = ZonedDateTime.now(ZoneId.of("Asia/Kolkata")).hour
         val now = System.currentTimeMillis()
-        val wait = careDelay(hour(), now - prefs.getLong("lastCare", 0)) ?: return
+        val remote = agent.remoteId
+        fun until() = prefs.getLong("followup-$remote", 0)
+        val planned = remote != null && pendingFollowup(hour(), now, until(), prefs.getLong("checked-$remote", 0))
+        val wait = if (planned) 90_000L else careDelay(hour(), now - prefs.getLong("lastCare", 0)) ?: return
         fun ready() = enabled(prefs) && PresenceService.enabled(c) &&
             c.inUse() && !AppContainer.inForeground && c.reminderAlertsEnabled() &&
             c.getSystemService(NotificationManager::class.java).currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL &&
-            careDelay(hour(), Long.MAX_VALUE) == wait
+            (if (planned) hour() in 8..21 && until() > System.currentTimeMillis()
+            else careDelay(hour(), Long.MAX_VALUE) == wait)
         pending = scope.launch {
             delay(wait)
             if (!ready()) return@launch
-            prefs.edit().putLong("lastCare", System.currentTimeMillis()).apply()
+            prefs.edit().putLong(if (planned) "checked-$remote" else "lastCare", System.currentTimeMillis()).apply()
             try {
                 val request = JSONObject().put("type", "personal_check").put("night", hour() < 4)
+                    .put("followup_only", planned)
                 val token = QuickReply.request(agent.id, request, 45000)?.optString("ticket").orEmpty()
                 // Recheck after inference. Never queue or replay a stale check-in.
                 if (token.isNotEmpty() && ready()) {

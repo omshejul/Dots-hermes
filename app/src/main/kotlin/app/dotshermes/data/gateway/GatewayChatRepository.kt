@@ -717,7 +717,11 @@ class GatewayChatRepository(
                     origin.send(JSONObject().put("type", "place_result").put("ref", ref).put("result", result).toString())
                 }
             }
-            "reminder_hint" -> app.dotshermes.push.ReminderHints.sync(context, _serverAgent.value?.id.orEmpty(), frame.optLong("next_ms"))
+            "reminder_hint" -> {
+                val remote = _serverAgent.value?.id.orEmpty()
+                app.dotshermes.push.ReminderHints.sync(context, remote, frame.optLong("next_ms"))
+                app.dotshermes.push.PersonalCheck.hint(context, remote, frame.optLong("followup_until"))
+            }
             "main_cleared" -> {
                 val result = frame.optString("result")
                 if (result == "ok") {
@@ -795,6 +799,7 @@ class GatewayChatRepository(
         attempt = 0
         frame.optString("agent_id").takeIf { it.isNotEmpty() }?.let { _serverAgent.value = ServerAgent(it, frame.optString("agent")) }
         app.dotshermes.push.ReminderHints.sync(context, frame.optString("agent_id"), frame.optLong("next_ms"))
+        app.dotshermes.push.PersonalCheck.hint(context, frame.optString("agent_id"), frame.optLong("followup_until"))
         if (foreground) app.dotshermes.push.ReminderHints.check(context)
         val history = frame.optJSONArray("history")
         val replayed = if (history == null) emptyList() else List(history.length()) { history.getJSONObject(it) }

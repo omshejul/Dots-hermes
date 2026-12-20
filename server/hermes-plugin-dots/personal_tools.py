@@ -11,13 +11,18 @@ HOME = Path.home()
 
 
 @app.tool()
-def phone_reminder(action: Literal["list", "add", "later", "done", "cancel"],
+def phone_reminder(action: Literal["list", "add", "later", "done", "cancel", "follow_up"],
                    title: str = "", at: str = "", id: str = "", urgent: bool = False, description: str = "",
-                   question: str = "", options: list[str] | None = None, repeat: Literal["once","daily","weekly"] = "once") -> dict:
-    """For recurring alarms use add, urgent=true, repeat=daily or weekly, and the next future IST occurrence. Stop ends one occurrence, cancel removes the series and later shifts the series. When setting a ringing alarm, supply a task-specific question for after Stop and 2-4 short reply options. Set useful phone reminders proactively. Use urgent=true only for explicitly urgent or ringing alarms. Keep title short and description optional. For add/later use an ISO datetime in IST. Use returned id for changes."""
+                   question: str = "", options: list[str] | None = None, repeat: Literal["once","daily","weekly"] = "once",
+                   mode: Literal["phone_use", "time", "both"] | None = None) -> dict:
+    """For recurring alarms use add, urgent=true, repeat=daily or weekly, and the next future IST occurrence. Stop ends one occurrence, cancel removes the series and later shifts the series. When setting a ringing alarm, supply a task-specific question for after Stop and 2-4 short reply options. Set useful phone reminders proactively. Use urgent=true only for explicitly urgent or ringing alarms. Keep title short and description optional. For add/later use an ISO datetime in IST. Use returned id for changes.
+    After a pending private reply use follow_up for a separate, non-ringing status check. Write the exact brief question in title.
+    Choose mode phone_use for the next eligible unlock (at optionally sets expiry, default 4h), time for a future ISO datetime at in IST, or both.
+    Both checks on phone use only if at least 15 minutes remain before at. Supply question for the later check if still needed.
+    Times must be in the next 24 hours. List returns followups separately. Supply the fu- id to replace or cancel that plan only."""
     if action in ("add", "later") and len(at) <= 10:
         raise ValueError("A reminder needs a time")
-    args = dict(action=action, title=title, at=at, id=id, explicit=True, urgent=urgent, description=description, question=question, options=options, repeat=repeat)
+    args = dict(action=action, title=title, at=at, id=id, explicit=True, urgent=urgent, description=description, question=question, options=options, repeat=repeat, mode=mode)
     return json.loads(command(args, HOME / ".hermes"))
 
 

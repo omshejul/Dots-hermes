@@ -108,12 +108,34 @@ class TaskSnapshot(list):
     """Keep the existing overdue list and reuse the same Google read for planning."""
 
 
-async def plan(r, results, recent, now, seen=()):
+def catch_up(db, item, eligible, now):
+    """Only a private owner message may justify a missed follow-up."""
+    from . import followups
+    if not isinstance(item, dict):
+        return
+    try:
+        source = eligible[item["source"]]
+        mode = item["mode"]
+        at = item.get("at") or ""
+        if mode == "now":
+            mode, at = "time", followups.iso(now+1)
+        elif mode != "phone_use" or at:
+            dt = datetime.fromisoformat(at)
+            local = dt.astimezone(IST) if dt.tzinfo else dt.replace(tzinfo=IST)
+            if not 8 <= local.hour < 22:
+                return
+        args = dict(title=item["title"], mode=mode, at=at, question=item.get("question") or "")
+        return followups.save(db, args, now, source=source)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return
+
+
+async def plan(r, results, recent, now, seen=(), *, catchup_only=False):
     import yaml
     from .reminder_voice import isolated_reply
     from .reminders import stamp
     from .morning import notes
-    from . import initiative
+    from . import initiative, followups
     db = r.db
     candidates = {}
     active = {}
@@ -133,17 +155,38 @@ async def plan(r, results, recent, now, seen=()):
             if ident in seen or ident in results.get("conflicts", ()) or (name != "delegated" and flag):
                 continue
             candidates[name+":"+ident] = text[:300]
-    chat = []
+    chat, lookback, eligible = [], [], {}
+    known = dict(db.execute("SELECT source,task FROM planned"))
+    reviewed = {row[0] for row in db.execute("SELECT source FROM followup_seen")}
+    pending = followups.plans(db, now)
     for m in recent:
         text = m.get("text") or m.get("transcript")
-        if (m.get("role") != "user" or not text or m.get("room") or text.startswith("/")
+        if (not text or m.get("room") or m.get("control") or text.startswith("/")
+                or m.get("chat", "owner") != "owner" or m.get("type","message") != "message"
                 or not now-86400 < m.get("ts",0)/1000 <= now):
             continue
-        candidates["chat:"+key(m.get("id"))] = text[:500]
-        chat.append([datetime.fromtimestamp(m["ts"]/1000, IST).isoformat(), text[:300]])
+        when = datetime.fromtimestamp(m["ts"]/1000, IST).isoformat()
+        if m.get("role") == "agent":
+            lookback.append([when, "Menaka", text[:240]])
+        elif m.get("role") == "user":
+            src = "chat:"+key(m.get("id"))
+            chat.append([when, text[:300]])
+            lookback.append([when, src, text[:300]])
+            if m.get("seq") in reviewed:
+                continue
+            if not text.lstrip().startswith(">"):
+                candidates[src] = text[:500]
+            if src not in known and m.get("seq") and m["ts"]/1000 <= now-300:
+                eligible[src] = m["seq"]
+    count, last = db.execute("SELECT sum(sent>=?),max(sent) FROM nudges WHERE casual=1",
+                             (int(midnight(now).timestamp()),)).fetchone()
+    if (pending or (count or 0) >= 3 or now-(last or 0) < 7200
+            or any(now-m.get("ts",0)/1000 < 180 for m in recent if m.get("type") == "message")
+            or not 8 <= datetime.fromtimestamp(now, IST).hour < 22
+            or any(start <= now < end for start,end in getattr(results.get("calendar"), "busy", []))):
+        eligible.clear()
     today = datetime.fromtimestamp(now, IST).date()
     candidates.update((k,v) for k,v in active.items() if not v[1] or v[1] >= today.isoformat())
-    known = dict(db.execute("SELECT source,task FROM planned"))
     remaining = 3 - db.execute("SELECT count(*) FROM planned WHERE sent>=?", (int(midnight(now).timestamp()),)).fetchone()[0]
     work = {k:v for k,v in candidates.items() if k in known}
     candidates = dict(list((k,v) for k,v in candidates.items() if k not in known)[:60])
@@ -162,11 +205,12 @@ async def plan(r, results, recent, now, seen=()):
                                 active if isinstance(snapshot, TaskSnapshot) else None, now)
     existing = list(db.execute("SELECT title,due FROM tasks ORDER BY due"))
     schedule = getattr(r.a, "heartbeat_schedule", None)
-    remaining = max(0, min(remaining, 2))
+    remaining = 0 if catchup_only else max(0, min(remaining, 2))
     prompt = Path(__file__).with_name("HEARTBEAT.md").read_text()
     payload = json.dumps(dict(now=datetime.fromtimestamp(now, IST).isoformat(), sources=candidates,
                               existing=existing[:80], reminder_limit=remaining,
-                              recent_chat=chat, context_only=work, **state,
+                              recent_chat=chat, context_only=work, **state, lookback=lookback,
+                              can_catch_up=list(eligible), pending_followups=pending,
                               preferences=memory["PROFILE.md"][:50], feedback=memory["REFLECTION.md"][:50],
                               calendar=results.get("calendar", [])), ensure_ascii=False)
     seq = r.hist.seq
@@ -175,13 +219,20 @@ async def plan(r, results, recent, now, seen=()):
     items = json.loads(raw)
     if r.busy() or r.hist.seq != seq:
         return
+    saved = None
     if isinstance(items, dict):
+        saved = catch_up(db, items.get("catch_up"), eligible, now)
+        if catchup_only:
+            return saved
+        if saved:
+            candidates.pop(items["catch_up"]["source"], None)
+            remaining = min(remaining, 1)
         if schedule:
             schedule.decide(items.get("next_minutes"))
         initiative.record(db, items, state, now)
         items = items.get("reminders")
     if not isinstance(items, list):
-        return
+        return saved
     for item in items[:remaining]:
         try:
             source, title, due = item["source"], item["title"].strip(), stamp(item["at"])
@@ -207,6 +258,7 @@ async def plan(r, results, recent, now, seen=()):
         finally:
             db.execute("RELEASE plan_reminder")
         r.wake.set()
+    return saved
 
 
 def tasks(home, now):
@@ -513,7 +565,8 @@ async def tick(r):
     urgent_item = choose(results, datetime.fromtimestamp(now, IST), seen, False)
     if not urgent_item and hasattr(r, "wake"):
         try:
-            await plan(r, results, recent, now, seen)
+            if await plan(r, results, recent, now, seen):
+                return  # Give the check-in space before another casual nudge.
         except Exception as exc:
             log.warning("Reminder planning unavailable (%s)", type(exc).__name__)
             if hasattr(r.a, "heartbeat_schedule"):

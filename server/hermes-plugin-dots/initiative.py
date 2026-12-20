@@ -16,7 +16,7 @@ def init(db):
 
 
 def clear(db):
-    for table in ("preparations", "habit_consent"):
+    for table in ("preparations", "habit_consent", "followups", "followup_seen"):
         if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
             db.execute(f"DELETE FROM {table}")
 

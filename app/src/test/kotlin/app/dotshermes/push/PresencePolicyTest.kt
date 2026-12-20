@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PresencePolicyTest {
+    @Test fun dedicatedFollowupNeedsTimeAndDoesNotChangeOrdinaryCare() {
+        val now = 3_600_000L
+        assertTrue(pendingFollowup(10, now, now + 600_000, 0))
+        assertNull(careDelay(10, 300_000))
+        assertFalse(pendingFollowup(10, now, 0, 0))
+        assertFalse(pendingFollowup(10, now, now + 90_000, 0))
+        assertFalse(pendingFollowup(10, now, now + 600_000, now - 10_000))
+        for (hour in listOf(0, 7, 22, 23)) assertFalse(pendingFollowup(hour, now, now + 600_000, 0))
+    }
     @Test fun personalCheckTiming() {
         assertNull(careDelay(0, 14_399_999))
         assertEquals(900_000L, careDelay(0, 14_400_000))

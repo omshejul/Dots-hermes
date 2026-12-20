@@ -26,3 +26,7 @@ internal fun careDelay(hour: Int, elapsed: Long): Long? = when {
     hour in 9..20 -> 90_000L
     else -> null
 }
+
+// Only a pending, agent-selected follow-up can bypass the ordinary four-hour care cooldown.
+internal fun pendingFollowup(hour: Int, now: Long, until: Long, previous: Long) =
+    hour in 8..21 && until > now + 90_000L && (previous > now || now - previous >= 120_000L)
