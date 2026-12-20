@@ -49,9 +49,15 @@ class HermesApplication : Application() {
         AppContainer.inForeground = foreground
         AppContainer.chatRepository.setForeground(foreground)
         if (foreground) {
-            AppContainer.checkOnOpen()
-            app.dotshermes.widget.TaskWidget.refresh(this)
             app.dotshermes.push.ReminderHints.check(this)
+            android.view.Choreographer.getInstance().postFrameCallback {
+                android.os.Handler(mainLooper).post {
+                    if (AppContainer.inForeground) {
+                        AppContainer.checkOnOpen()
+                        app.dotshermes.widget.TaskWidget.refresh(this)
+                    }
+                }
+            }
         }
     }
 }

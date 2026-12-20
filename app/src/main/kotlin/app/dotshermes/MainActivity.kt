@@ -73,6 +73,27 @@ class MainActivity : ComponentActivity() {
         checkAccess()
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (Build.VERSION.SDK_INT >= 31) {
+            val palette = AppContainer.agents.activeAppearance.value.palette.id
+            val theme = when (palette) {
+                "bubblegum" -> R.style.LaunchBubblegum
+                "grape" -> R.style.LaunchGrape
+                "lime" -> R.style.LaunchLime
+                "sun" -> R.style.LaunchSun
+                "tangerine" -> R.style.LaunchTangerine
+                else -> R.style.LaunchSky
+            }
+            if (lastLaunchTheme != theme) runCatching {
+                splashScreen.setSplashScreenTheme(theme)
+                lastLaunchTheme = theme
+            }
+        }
+    }
+
+    private var lastLaunchTheme = 0
+
     override fun onStart() {
         super.onStart()
         // Returning from Usage access must not restart the reminder prompts over device setup.

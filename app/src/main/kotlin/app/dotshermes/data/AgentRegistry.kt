@@ -60,7 +60,7 @@ class AgentRegistry(
     /** Connexion de repli quand aucun agent n'est appairé : jamais connectée, l'écran d'appairage s'affiche. */
     private val unpaired by lazy { create(UNPAIRED) }
 
-    @Volatile private var foreground = true
+    @Volatile private var foreground = app.dotshermes.AppContainer.inForeground
     @Volatile private var pushToken: String? = null
 
     /** Agent en cours d'ajout (connexion en essai, pas encore mémorisé) et celui qu'on affichait avant. */
@@ -103,7 +103,7 @@ class AgentRegistry(
         }
     }
 
-    fun repo(id: String): GatewayChatRepository = repos.getOrPut(id) { create(id) }
+    fun repo(id: String): GatewayChatRepository = repos.computeIfAbsent(id) { create(it) }
 
     fun appearance(id: String): AppearanceStore = appearances.getOrPut(id) {
         AppearanceStore(context, if (id == AgentStore.PRIMARY_ID) "appearance" else "appearance-$id")
@@ -139,7 +139,7 @@ class AgentRegistry(
     fun connectAll() {
         store.agents.value.forEach { link ->
             val repo = repo(link.id)
-            if (repo.connection.value == ConnectionState.Disconnected) scope.launch { repo.connect(link.config) }
+            repo.startSaved(link.config)
         }
     }
 
@@ -198,6 +198,8 @@ class AgentRegistry(
 
     /** Oublie un agent : sa connexion se ferme, son jeton et son apparence sont effacés de l'appareil. */
     fun remove(id: String) {
+        store.get(id)?.let { repo(id).forget(it.config) }
+        app.dotshermes.voice.Dictation.discard(context, id, clearChat = true)
         repo(id).receipts.forget()
         drop(id)
         store.remove(id)

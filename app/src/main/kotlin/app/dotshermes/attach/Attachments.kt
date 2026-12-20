@@ -106,9 +106,12 @@ fun formatSize(context: Context, bytes: Long): String = Formatter.formatShortFil
 
 /** Bound decoded dimensions and total frame size for OkHttp's outgoing queue. */
 suspend fun sendAlbum(context: Context, agent: String, photos: List<Uri>, caption: String) = withContext(Dispatchers.IO) {
-    runCatching {
+    val repo = app.dotshermes.AppContainer.agents.repo(agent)
+    val dir = File(context.filesDir, "attachments/${UUID.randomUUID()}")
+    val files = mutableListOf<File>()
+    try {
         require(photos.size in 2..10)
-        val data = org.json.JSONArray()
+        check(dir.mkdirs())
         for (uri in photos) {
             val file = File.createTempFile("photo-", ".tmp", context.cacheDir)
             try {
@@ -122,11 +125,17 @@ suspend fun sendAlbum(context: Context, agent: String, photos: List<Uri>, captio
                         if (bytes.size() <= 1000000) break
                     }
                     require(bytes.size() <= 1000000)
-                    data.put(java.util.Base64.getEncoder().encodeToString(bytes.toByteArray()))
+                    val photo = File(dir, "Photo-${files.size + 1}.jpg")
+                    photo.outputStream().use { bytes.writeTo(it) }
+                    files.add(photo)
                 } finally { bitmap.recycle() }
             } finally { file.delete() }
         }
-        val frame = org.json.JSONObject().put("type", "album").put("caption", caption).put("photos", data)
-        app.dotshermes.push.QuickReply.request(agent, frame)?.optBoolean("ok") == true
-    }.getOrDefault(false)
+    } catch (_: Exception) {
+        dir.deleteRecursively()
+        return@withContext false
+    }
+    val committed = kotlinx.coroutines.CompletableDeferred<Boolean>()
+    repo.sendAlbum(files, caption) { committed.complete(it) }
+    committed.await().also { if (!it) dir.deleteRecursively() }
 }

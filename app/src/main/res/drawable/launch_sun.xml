@@ -1,0 +1,13 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <inset android:inset="16.67%">
+            <shape android:shape="oval">
+                <gradient android:angle="270"
+                    android:startColor="#FFF5D9"
+                    android:centerColor="@color/ic_launcher_sun"
+                    android:endColor="#E29E00" />
+            </shape>
+        </inset>
+    </item>
+    <item android:drawable="@drawable/ic_launcher_foreground" />
+</layer-list>

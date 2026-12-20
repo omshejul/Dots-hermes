@@ -18,6 +18,19 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [32, 35], application = Application::class)
 class LauncherIconTest {
+    @Test fun launchUsesCircularBackgroundForEveryPalette() {
+        val app = RuntimeEnvironment.getApplication()
+        for (theme in listOf(R.style.LaunchSky, R.style.LaunchBubblegum, R.style.LaunchGrape,
+            R.style.LaunchLime, R.style.LaunchSun, R.style.LaunchTangerine)) {
+            val launch = android.view.ContextThemeWrapper(app, theme)
+            val attr = android.util.TypedValue()
+            org.junit.Assert.assertTrue(launch.theme.resolveAttribute(android.R.attr.windowSplashScreenAnimatedIcon, attr, true))
+            val layers = launch.getDrawable(attr.resourceId) as android.graphics.drawable.LayerDrawable
+            val background = layers.getDrawable(0) as android.graphics.drawable.InsetDrawable
+            assertEquals(GradientDrawable.OVAL, (background.drawable as GradientDrawable).shape)
+        }
+    }
+
     @Test fun oneMatchingIconAfterEachChange() {
         val app = RuntimeEnvironment.getApplication()
         val pm = app.packageManager

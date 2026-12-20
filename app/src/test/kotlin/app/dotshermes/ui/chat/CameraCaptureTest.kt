@@ -84,7 +84,7 @@ class CameraCaptureTest {
                     ChatScreen(ChatUiState(), ConnectionState.Connected("test", 0), DotAppearance(zenMode = zen),
                         { error("Sent as text") }, { _, _ -> }, { _, _ -> }, { _, _ -> }, {},
                         VoiceControls(mutableStateOf(null), Playback(), { true }, {}, {}, {}, { _, _ -> }),
-                        onSendFile = { file, caption, _ -> sent += file to caption })
+                        onSendFile = { file, caption, _, saved -> sent += file to caption; saved(true) })
                 }
             }
         }

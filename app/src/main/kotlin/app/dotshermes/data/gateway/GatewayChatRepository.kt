@@ -27,7 +27,6 @@ import app.dotshermes.data.model.ToolCall
 import app.dotshermes.data.webpair.WebSession
 import app.dotshermes.data.webpair.WebTokenResult
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -191,16 +190,68 @@ class GatewayChatRepository(
     /** Issue de la première connexion : "" si `welcome` reçu, sinon le message d'erreur. */
     @Volatile private var firstOutcome: CompletableDeferred<String>? = null
 
+    // The disk snapshot, replay, outgoing commits and receipts share a single ordering.
+    // Nothing on this dispatcher waits for a network round trip.
+    private val serial = Dispatchers.IO.limitedParallelism(1)
+    @Volatile private var local: LocalChat? = null
+    @Volatile private var revision = 0L
+    private var handshake: Job? = null
+    @Volatile private var sending: Pair<WebSocket, String>? = null
+    private var receiptTimeout: Job? = null
+    @Volatile private var retired = false
+
+    @Synchronized internal fun startSaved(link: GatewayConfig) {
+        if (retired || config != null || _connection.value is ConnectionState.Failed) return
+        config = link
+        _connection.value = ConnectionState.Connecting(context.getString(R.string.gateway_connecting))
+        scope.launch(serial) {
+            if (config !== link) return@launch
+            try {
+                val disk = LocalChat.open(context, localAgent, link)
+                local = disk
+                val meta = disk.restore()
+                val dots = GatewayProtocol.toDots(meta.optJSONArray("dots"))
+                lastSeq = meta.optLong("seq")
+                revision = meta.optLong("revision")
+                (listOf(MAIN_CHAT) + dots.map { it.id }).forEach { chat ->
+                    val page = disk.page(chat)
+                    if (page.getJSONArray("events").length() > 0 || chat == MAIN_CHAT && lastSeq > 0)
+                        onHistoryPage(page)
+                }
+                onDots(dots)
+                val pending = disk.pending()
+                pending.forEach { item -> updateMessages(item.chat) { it + disk.decode(item) } }
+                if (pending.isNotEmpty()) scheduleDelivery(restoring = true)
+            } catch (e: Exception) {
+                Log.e(TAG, "Local restore unavailable", e)
+                lastSeq = 0
+            }
+            if (config === link) try {
+                open(link)
+            } catch (_: IllegalArgumentException) {
+                config = null
+                _connection.value = ConnectionState.Failed(context.getString(R.string.gateway_error_invalid_url))
+            }
+        }
+    }
+
+    internal fun forget(link: GatewayConfig) {
+        retired = true
+        scope.launch(serial) { LocalChat.open(context, localAgent, link).forget() }
+    }
+
     override suspend fun connect(config: GatewayConfig) {
         closeSocket()
         this.config = config
+        local = LocalChat.open(context, localAgent, config)
+        revision = 0
         lastSeq = 0
         attempt = 0
         resetChats()
         _connection.value = ConnectionState.Connecting(context.getString(R.string.gateway_connecting))
         val outcome = CompletableDeferred<String>().also { firstOutcome = it }
         try {
-            open(config)
+            withContext(serial) { if (this@GatewayChatRepository.config === config) open(config) }
         } catch (e: IllegalArgumentException) {
             outcome.complete(context.getString(R.string.gateway_error_invalid_url))
         }
@@ -294,57 +345,143 @@ class GatewayChatRepository(
 
     override fun send(text: String) = sendTo(_activeChat.value, text)
 
-    private fun sendTo(chat: String, text: String) {
-        val message = userMessage(MessageContent.Text(text))
-        updateMessages(chat) { it + message }
-        // Hors ligne, le message reste « Envoi… » et part au prochain welcome (sans salon : le débat
-        // n'aurait plus de sens des heures plus tard, le dot répond seul).
-        socket?.send(GatewayProtocol.message(message.id, text, chat, room = chats.value[chat]?.room.orEmpty()))
+    internal fun sendTo(chat: String, text: String, saved: (Boolean) -> Unit = {}) =
+        enqueue(chat, MessageContent.Text(text), saved)
+
+    override fun sendVoice(file: File, durationMs: Long, waveform: List<Float>) =
+        enqueue(_activeChat.value, MessageContent.Voice(durationMs, waveform, localPath = file.path))
+
+    override fun sendFile(file: File, name: String, mime: String, caption: String) =
+        enqueue(_activeChat.value, MessageContent.File(name, mime, file.length(), localPath = file.path, caption = caption))
+
+    internal fun sendAttachment(chat: String, file: File, name: String, mime: String, caption: String,
+                                saved: (Boolean) -> Unit) =
+        enqueue(chat, MessageContent.File(name, mime, file.length(), file.path, caption), saved)
+
+    internal fun sendAlbum(photos: List<File>, caption: String, saved: (Boolean) -> Unit) {
+        require(photos.size in 2..10)
+        val first = photos.first()
+        enqueue(MAIN_CHAT, MessageContent.File(first.name, "image/jpeg", first.length(), first.path, caption),
+            saved, photos)
     }
 
-    override fun sendVoice(file: File, durationMs: Long, waveform: List<Float>) {
-        val chat = _activeChat.value
-        val message = userMessage(MessageContent.Voice(durationMs, waveform, localPath = file.path))
-        updateMessages(chat) { it + message }
-        scope.launch(Dispatchers.IO) { sendVoiceFrame(chat, message) }
-    }
-
-    private fun sendVoiceFrame(chat: String, message: ChatMessage) {
-        val voice = message.content as? MessageContent.Voice ?: return
-        val bytes = voice.localPath?.let { runCatching { File(it).readBytes() }.getOrNull() } ?: return
-        socket?.send(GatewayProtocol.voice(message.id, bytes, voice.durationMs, voice.waveform, chat))
-    }
-
-    override fun sendFile(file: File, name: String, mime: String, caption: String) {
-        val chat = _activeChat.value
-        val message = userMessage(MessageContent.File(name, mime, file.length(), localPath = file.path, caption = caption))
-        updateMessages(chat) { it + message }
-        scope.launch(Dispatchers.IO) { sendFileFrame(chat, message) }
-    }
-
-    private val uploadLock = kotlinx.coroutines.sync.Mutex()
-
-    private suspend fun sendFileFrame(chat: String, message: ChatMessage) = uploadLock.withLock {
-        val ws = socket ?: return@withLock
-        val attachment = message.content as? MessageContent.File ?: return@withLock
-        val file = attachment.localPath?.let(::File) ?: return@withLock
-        val count = partCount(file.length())
-        try {
-            file.inputStream().buffered().use { input ->
-                repeat(count) { index ->
-                    val size = minOf(PART_BYTES.toLong(), file.length() - index * PART_BYTES).toInt()
-                    val buffer = ByteArray(size)
-                    java.io.DataInputStream(input).readFully(buffer)
-                    val packet = GatewayProtocol.file(message.id, buffer, attachment.name, attachment.mime, attachment.caption, chat)
-                    val wire = if (count == 1) packet else JSONObject(packet).put("type", "file_part")
-                        .put("part", index).put("count", count).toString()
-                    while (socket === ws && ws.queueSize() > 4_000_000) kotlinx.coroutines.delay(100)
-                    if (socket !== ws || !ws.send(wire)) return@withLock
+    private fun enqueue(chat: String, body: MessageContent, saved: (Boolean) -> Unit = {},
+                        album: List<File> = emptyList()) {
+        val message = userMessage(body)
+        val room = chats.value[chat]?.room.orEmpty()
+        val owner = config
+        scope.launch(serial) {
+            try {
+                check(owner != null && config === owner && !retired)
+                check(chat == MAIN_CHAT || _dots.value.any { it.id == chat })
+                check(body !is MessageContent.Text || body.text.isNotBlank())
+                checkNotNull(local).enqueue(chat, message, room, album)
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not queue message", e)
+                scope.launch(Dispatchers.Main) {
+                    saved(false)
+                    android.widget.Toast.makeText(context, "Couldn’t save this message. Please try again.", android.widget.Toast.LENGTH_LONG).show()
                 }
+                return@launch
             }
-        } catch (_: java.io.IOException) {
-            failedFile(message.id)
+            updateMessages(chat) { it + message }
+            scheduleDelivery()
+            scope.launch(Dispatchers.Main) { saved(true) }
+            flush()
         }
+    }
+
+    private fun scheduleDelivery(restoring: Boolean = false) {
+        try { OutboxWorker.schedule(context, localAgent, restoring) }
+        catch (e: RuntimeException) { Log.w(TAG, "Background retry unavailable", e) }
+    }
+
+    // One message per socket until its matching acknowledgement. A reconnect can safely retry
+    // the same client ID, including after Android has killed the sending process.
+    internal fun flush() {
+        scope.launch(serial) {
+            val ws = socket ?: return@launch
+            if (retired || sending?.first === ws || (_connection.value as? ConnectionState.Connected)?.online != true) return@launch
+            val disk = local ?: return@launch
+            val item = try {
+                disk.first()
+            } catch (e: android.database.sqlite.SQLiteException) {
+                Log.e(TAG, "Will retry outbox read", e)
+                scheduleDelivery()
+                return@launch
+            } ?: return@launch
+            if (item.chat != MAIN_CHAT && _dots.value.none { it.id == item.chat }) return@launch
+            val message = disk.decode(item)
+            if (ws !== socket || retired) return@launch
+            sending = ws to item.client
+            receiptTimeout?.cancel()
+            receiptTimeout = scope.launch {
+                delay(90_000)
+                if (sending == (ws to item.client) && socket === ws) ws.cancel()
+            }
+            try {
+                val sent = when (val body = message.content) {
+                    is MessageContent.Text -> {
+                        val frame = JSONObject(GatewayProtocol.message(item.client, body.text, item.chat))
+                        frame.put("room", JSONObject(item.json).optJSONArray("room"))
+                        ws.send(frame.toString())
+                    }
+                    is MessageContent.Voice -> ws.send(GatewayProtocol.voice(item.client, File(body.localPath!!).readBytes(),
+                        body.durationMs, body.waveform, item.chat))
+                    is MessageContent.File -> {
+                        val paths = JSONObject(item.json).optJSONArray("albumPaths")
+                        if (paths == null) sendFileFrame(ws, item.chat, message)
+                        else {
+                            val photos = org.json.JSONArray()
+                            for (i in 0 until paths.length()) {
+                                val data = File(paths.getString(i)).readBytes()
+                                photos.put(java.util.Base64.getEncoder().encodeToString(data))
+                            }
+                            ws.send(JSONObject().put("type", "album").put("client_id", item.client)
+                                .put("caption", body.caption).put("photos", photos).toString())
+                        }
+                    }
+                    else -> false
+                }
+                if (!sent) ws.cancel()
+            } catch (e: java.io.IOException) {
+                if (socket === ws) reject(item.client)
+            }
+        }
+    }
+
+    private fun finishDelivery(id: String) {
+        if (sending?.second == id) {
+            receiptTimeout?.cancel()
+            sending = null
+        }
+        flush()
+    }
+
+    private fun reject(id: String) {
+        local?.remove(id)
+        failedFile(id)
+        finishDelivery(id)
+    }
+
+    private suspend fun sendFileFrame(ws: WebSocket, chat: String, message: ChatMessage): Boolean {
+        val attachment = message.content as MessageContent.File
+        val file = File(attachment.localPath!!)
+        if (file.length() != attachment.size) throw java.io.IOException("Attachment changed")
+        val count = partCount(file.length())
+        file.inputStream().buffered().use { input ->
+            val stream = java.io.DataInputStream(input)
+            repeat(count) { index ->
+                val bytes = ByteArray(minOf(PART_BYTES.toLong(), file.length() - index * PART_BYTES).toInt())
+                stream.readFully(bytes)
+                val packet = GatewayProtocol.file(message.id, bytes, attachment.name, attachment.mime, attachment.caption, chat)
+                val wire = if (count == 1) packet else JSONObject(packet).put("type", "file_part")
+                    .put("part", index).put("count", count).toString()
+                while (socket === ws && ws.queueSize() > 4_000_000) delay(100)
+                if (socket !== ws || !ws.send(wire)) return false
+            }
+        }
+        return true
     }
 
     private fun failedFile(id: String) {
@@ -371,6 +508,10 @@ class GatewayChatRepository(
         val remoteId = message.remoteId ?: return null
         val cached = File(audioCacheDir, cacheName)
         if (cached.exists()) return cached
+        if (message.sender == Sender.User && message.seq != null) {
+            val path = withContext(serial) { local?.mediaPath(message.seq) }
+            path?.let { File(it) }?.takeIf { it.isFile }?.let { return it }
+        }
         val ws = socket ?: return null
         val request = audioRequests.getOrPut(remoteId) { CompletableDeferred() }
         ws.send(if (isVoice) GatewayProtocol.audioGet(remoteId) else GatewayProtocol.fileGet(remoteId))
@@ -407,9 +548,13 @@ class GatewayChatRepository(
         val chat = _activeChat.value
         val data = chats.value[chat] ?: return
         if (!data.hasOlder || data.loadingOlder || data.oldestSeq <= 1) return
-        val ws = socket ?: return
         updateChat(chat) { it.copy(loadingOlder = true) }
-        ws.send(GatewayProtocol.historyPage(data.oldestSeq, chat))
+        scope.launch(serial) {
+            val page = local?.page(chat, data.oldestSeq)
+            if (page != null && page.getJSONArray("events").length() > 0) onHistoryPage(page)
+            else if (socket?.send(GatewayProtocol.historyPage(data.oldestSeq, chat)) != true)
+                updateChat(chat) { it.copy(loadingOlder = false) }
+        }
     }
 
     override fun screenInput(input: ScreenInput) {
@@ -476,16 +621,6 @@ class GatewayChatRepository(
         socket?.send(GatewayProtocol.pushToken(token))
     }
 
-    /**
-     * Envoi ponctuel hors interface (réponse rapide depuis une notification) dans la conversation
-     * [chat] : passe par la socket vivante si l'app tourne déjà, sinon l'appelant ouvre la sienne.
-     */
-    fun sendIfConnected(text: String, chat: String = MAIN_CHAT): Boolean {
-        if (socket == null || _connection.value !is ConnectionState.Connected) return false
-        sendTo(chat, text)
-        return true
-    }
-
     // -- Sessions web (docs/appairage-web.md) -------------------------------------------------------
 
     /**
@@ -538,25 +673,37 @@ class GatewayChatRepository(
             .url(config.url.trim())
             .header("Authorization", "Bearer ${config.token.trim()}")
             .build()
-        socket = client.newWebSocket(request, Listener())
+        val ws = client.newWebSocket(request, Listener())
+        socket = ws
+        handshake?.cancel()
+        handshake = scope.launch {
+            delay(15_000)
+            if (socket === ws) ws.cancel()
+        }
     }
 
     private fun closeSocket() {
         DraftReview.pending.value?.takeIf { it.agent == localAgent }?.cancel()
         reconnectJob?.cancel()
         reconnectJob = null
+        handshake?.cancel()
+        receiptTimeout?.cancel()
         socket?.close(1000, null)
         socket = null
     }
 
     private inner class Listener : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            if (webSocket !== socket) return
+            scope.launch(serial) { sendHello(webSocket) }
+        }
+
+        private fun sendHello(webSocket: WebSocket) {
+            if (webSocket !== socket || retired) return
             if (_connection.value is ConnectionState.Connecting) {
                 _connection.value = ConnectionState.Connecting(context.getString(R.string.gateway_syncing))
             }
             helloSentAt = SystemClock.elapsedRealtime()
-            val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken))
+            val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken)).put("revision", revision)
             if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                 hello.put("places", true).put("profile_reminders", true).put("device_info", true).put("drafts", true)
             }
@@ -575,7 +722,16 @@ class GatewayChatRepository(
                 val frame = JSONObject(text)
                 if (frame.optString("type") == "device_request") deviceInfo(webSocket, frame)
                 else if (frame.optString("type") == "draft_request") draftReview(webSocket, frame)
-                else handleFrame(frame)
+                else scope.launch(serial) {
+                    if (webSocket !== socket || retired) return@launch
+                    try {
+                        local?.record(frame)
+                        handleFrame(frame)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Unable to commit gateway frame", e)
+                        webSocket.cancel()
+                    }
+                }
             } catch (e: JSONException) {
                 Log.w(TAG, "Trame illisible", e)
             }
@@ -586,7 +742,7 @@ class GatewayChatRepository(
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            if (webSocket === socket) onDropped(null)
+            scope.launch(serial) { if (webSocket === socket) onDropped(null) }
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -596,7 +752,7 @@ class GatewayChatRepository(
                 404 -> context.getString(R.string.gateway_error_not_found)
                 else -> context.getString(R.string.gateway_error_unreachable, t.message ?: t.javaClass.simpleName)
             }
-            onDropped(reason, tokenRefused = response?.code == 401)
+            scope.launch(serial) { if (webSocket === socket) onDropped(reason, tokenRefused = response?.code == 401) }
         }
     }
 
@@ -604,10 +760,9 @@ class GatewayChatRepository(
     private fun onDropped(reason: String?, tokenRefused: Boolean = false) {
         DraftReview.pending.value?.takeIf { it.agent == localAgent }?.cancel()
         socket = null
-        firstOutcome?.let { pending ->
-            pending.complete(reason ?: context.getString(R.string.gateway_error_closed))
-            return
-        }
+        receiptTimeout?.cancel()
+        sending = null
+        if (firstOutcome?.complete(reason ?: context.getString(R.string.gateway_error_closed)) == true) return
         val current = config ?: return
         chats.update { all -> all.mapValues { it.value.copy(activity = AgentActivity.Idle, speaker = null, loadingOlder = false) } }
         if (tokenRefused) {
@@ -619,7 +774,7 @@ class GatewayChatRepository(
         val wait = ReconnectBackoffMs[minOf(attempt, ReconnectBackoffMs.lastIndex)]
         attempt++
         reconnectJob?.cancel()
-        reconnectJob = scope.launch {
+        reconnectJob = scope.launch(serial) {
             delay(wait)
             if (config === current && socket == null) {
                 try {
@@ -695,12 +850,21 @@ class GatewayChatRepository(
             "welcome" -> onWelcome(frame)
             "ack" -> {
                 val remoteId = frame.optString("id")
+                val clientId = frame.optString("client_id")
+                if (frame.optBoolean("cleared")) {
+                    chats.update { all -> all.mapValues { (_, data) ->
+                        data.copy(messages = data.messages.filterNot { it.id == clientId })
+                    } }
+                    finishDelivery(clientId)
+                    return
+                }
                 updateWhere({ it.id == frame.optString("client_id") }) {
                     it.copy(remoteId = remoteId, delivery = maxOf(it.delivery, Delivery.Sent),
                         sentAt = frame.optLong("ts").takeIf { ts -> ts > 0 }?.let(Instant::ofEpochMilli) ?: it.sentAt,
                         seq = frame.optLong("seq").takeIf { s -> s > 0 })
                 }
                 bumpSeq(frame)
+                finishDelivery(clientId)
             }
             "read" -> updateWhere({ it.remoteId == frame.optString("id") }) { it.copy(delivery = Delivery.Read) }
             "activity" -> updateChat(GatewayProtocol.chatOf(frame)) {
@@ -835,7 +999,7 @@ class GatewayChatRepository(
             "web_token" -> onWebToken(frame)
             "web_sessions" -> _webSessions.value = GatewayProtocol.toWebSessions(frame)
             "error" -> {
-                if (frame.optString("code") == "bad_file") failedFile(frame.optString("client_id"))
+                if (frame.optString("code") in setOf("bad_file", "bad_voice")) reject(frame.optString("client_id"))
                 Log.w(TAG, "Erreur gateway : ${frame.optString("code")}")
                 // Plugin d'avant les sessions web : la trame est inconnue, l'erreur ne porte pas de `ref`.
                 // Seules nos demandes de jeton peuvent la provoquer ici : on les clôt sans attendre le délai.
@@ -868,6 +1032,8 @@ class GatewayChatRepository(
 
     private fun onWelcome(frame: JSONObject) {
         val current = config ?: return
+        handshake?.cancel()
+        revision = frame.optLong("revision")
         attempt = 0
         frame.optString("agent_id").takeIf { it.isNotEmpty() }?.let { _serverAgent.value = ServerAgent(it, frame.optString("agent")) }
         app.dotshermes.push.ReminderHints.sync(context, frame.optString("agent_id"), frame.optLong("next_ms"))
@@ -878,6 +1044,10 @@ class GatewayChatRepository(
         val checkpoint = receipts.checkpoint(frame.optLong("seq"))
         replayed.filter { it.optLong("seq") > checkpoint }.forEach(::incomingMessage)
         onDots(GatewayProtocol.toDots(frame.optJSONArray("dots")))
+        val confirmed = replayed.filter { it.optString("role") == "user" }.mapNotNull { it.optString("client_id").ifBlank { null } }.toSet()
+        if (confirmed.isNotEmpty()) chats.update { all -> all.mapValues { (_, data) ->
+            data.copy(messages = data.messages.filterNot { it.remoteId == null && it.id in confirmed })
+        } }
         if (frame.optBoolean("reset")) {
             // Nouvelle fenêtre (première connexion ou trop de retard) : le dot principal repart de sa page
             // la plus récente, les sous-dots rechargeront la leur à l'ouverture. On garde le non-envoyé.
@@ -894,10 +1064,18 @@ class GatewayChatRepository(
         } else {
             replayed.groupBy(GatewayProtocol::chatOf).forEach { (chat, events) ->
                 upsert(chat, GatewayProtocol.toMessages(events))
+                updateMessages(chat) { rows -> rows.sortedBy { it.seq ?: Long.MAX_VALUE } }
                 upsertTools(chat, events.filter { it.optString("type") == "tool" }.mapNotNull(::tool))
             }
         }
-        lastSeq = maxOf(lastSeq, frame.optLong("seq"))
+        frame.rows("patches").groupBy(GatewayProtocol::chatOf).forEach { (chat, changes) ->
+            val currentChat = chats.value[chat] ?: return@forEach
+            val ids = currentChat.messages.mapTo(HashSet()) { it.remoteId } + currentChat.tools.map { it.id }
+            val known = changes.filter { it.optString("id") in ids }
+            upsert(chat, GatewayProtocol.toMessages(known))
+            upsertTools(chat, known.mapNotNull(::tool))
+        }
+        lastSeq = frame.optLong("seq")
         val activities = frame.optJSONObject("activities")
         val speakers = frame.optJSONObject("speakers")
         chats.update { all ->
@@ -912,17 +1090,7 @@ class GatewayChatRepository(
         firstOutcome?.complete("")
         if (watchingScreen) socket?.send(GatewayProtocol.screenWatch(true))
         requestFirstPage(_activeChat.value)
-        // Renvoie ce qui a été tapé pendant la coupure ; le plugin déduplique par client_id.
-        chats.value.forEach { (chat, data) ->
-            data.messages.filter { it.sender == Sender.User && it.remoteId == null }.forEach { pending ->
-                when (val content = pending.content) {
-                    is MessageContent.Text -> socket?.send(GatewayProtocol.message(pending.id, content.text, chat))
-                    is MessageContent.Voice -> scope.launch(Dispatchers.IO) { sendVoiceFrame(chat, pending) }
-                    is MessageContent.File -> scope.launch(Dispatchers.IO) { sendFileFrame(chat, pending) }
-                    else -> Unit
-                }
-            }
-        }
+        flush()
     }
 
     /** Insère ou remplace par identifiant distant, en gardant la clé locale des messages déjà affichés. */
@@ -934,7 +1102,8 @@ class GatewayChatRepository(
             for (message in incoming) {
                 val index = byRemote[message.remoteId]
                 if (index == null) {
-                    result += message
+                    val pending = result.indexOfFirst { it.remoteId == null && it.sender == Sender.User }
+                    if (pending >= 0) result.add(pending, message) else result += message
                 } else {
                     val existing = result[index]
                     result[index] = message.copy(

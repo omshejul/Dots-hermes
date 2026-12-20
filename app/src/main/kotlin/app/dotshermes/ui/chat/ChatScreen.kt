@@ -186,9 +186,10 @@ fun ChatScreen(
     activeChat: String = MAIN_CHAT,
     canRead: Boolean = false,
     chatLoaded: Boolean = true,
+    onQueue: ((String, (Boolean) -> Unit) -> Unit)? = null,
     chatUnread: Int = 0,
     onSwitchDot: (String) -> Unit = {},
-    onSendFile: (uri: Uri, caption: String, onTooBig: () -> Unit) -> Unit = { _, _, _ -> },
+    onSendFile: (uri: Uri, caption: String, onTooBig: () -> Unit, saved: (Boolean) -> Unit) -> Unit = { _, _, _, saved -> saved(false) },
     attachments: AttachmentControls? = null,
     /** Salon de groupe : invite ces sous-dots dans la conversation affichée (liste vide : salon fermé). */
     onSetRoom: (List<String>) -> Unit = {},
@@ -226,9 +227,8 @@ fun ChatScreen(
             }
         }
     }
-    val installing = updateState is UpdateState.Installing
-    LaunchedEffect(draft, activeChat, agent, phase, installing) {
-        if (activeChat == MAIN_CHAT && agent != null && (installing || phase != DictationPhase.Idle || prefs.contains("draft-$agent"))) {
+    LaunchedEffect(draft, activeChat, agent) {
+        if (activeChat == MAIN_CHAT && agent != null && AppContainer.agents.store.get(agent!!) != null) {
             if (draft.isBlank()) prefs.edit().remove("draft-$agent").apply()
             else prefs.edit().putString("draft-$agent", draft).apply()
         }
@@ -303,11 +303,18 @@ fun ChatScreen(
     // Seul le sur-message le plus récent porte l'aperçu de l'écran : c'est lui qui correspond au navigateur actuel.
     val newestToolsKey = state.rows.firstOrNull { it is ChatRow.Tools }?.key
 
+    var committing by remember(agent, activeChat) { mutableStateOf(false) }
     fun attach(uri: Uri) {
-        onSendFile(uri, withReply(draft)) { Toast.makeText(context, R.string.chat_file_too_big, Toast.LENGTH_SHORT).show() }
-        reply = null
-        draft = ""
+        if (committing) return
+        val caption = withReply(draft)
         attachmentsOpen = false
+        committing = true
+        onSendFile(uri, caption, {
+            Toast.makeText(context, R.string.chat_file_too_big, Toast.LENGTH_SHORT).show()
+        }) { ok ->
+            committing = false
+            if (ok && withReply(draft) == caption) { draft = ""; reply = null }
+        }
     }
 
     fun sendPhoto(file: java.io.File) {
@@ -322,16 +329,29 @@ fun ChatScreen(
     }
 
     fun submit(text: String) {
+        if (committing || uploading) return
         val outgoing = withReply(text)
         if (outgoing.length > 16000) {
             Toast.makeText(context, "Please send this in shorter parts. Your draft is still here.", Toast.LENGTH_LONG).show()
             return
         }
-        onSend(outgoing)
-        jumpToLatest()
-        reply = null
-        draft = ""
-        attachmentsOpen = false
+        committing = true
+        val typed = draft
+        val quote = reply
+        fun saved(ok: Boolean) {
+            committing = false
+            if (ok) {
+                jumpToLatest()
+                if (reply == quote) reply = null
+                if (draft == typed) draft = ""
+                attachmentsOpen = false
+            }
+        }
+        if (onQueue != null) onQueue(outgoing, ::saved)
+        else {
+            onSend(outgoing)
+            saved(true)
+        }
     }
 
     val portraitTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 7.dp
@@ -552,7 +572,7 @@ fun ChatScreen(
                     scope.launch {
                         if (app.dotshermes.attach.sendAlbum(context, id, uris, caption)) {
                             if (withReply(draft) == caption) { draft = ""; reply = null }
-                        } else Toast.makeText(context, "Couldn’t confirm delivery. Check the chat before retrying.", Toast.LENGTH_LONG).show()
+                        } else Toast.makeText(context, "Couldn’t save those photos. Please try again.", Toast.LENGTH_LONG).show()
                         uploading = false
                     }
                 }

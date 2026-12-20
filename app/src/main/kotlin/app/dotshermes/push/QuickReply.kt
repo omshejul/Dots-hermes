@@ -29,10 +29,12 @@ object QuickReply {
         }
 
     suspend fun send(agent: String, text: String, chat: String = MAIN_CHAT): Boolean {
-        if (AppContainer.agents.store.get(agent) == null) return false
-        if (AppContainer.agents.repo(agent).sendIfConnected(text, chat)) return true
-        val clientId = UUID.randomUUID().toString()
-        return oneShot(agent, GatewayProtocol.message(clientId, text, chat)) { it.optString("type") == "ack" && it.optString("client_id") == clientId }
+        val link = AppContainer.agents.store.get(agent) ?: return false
+        val repo = AppContainer.agents.repo(agent)
+        repo.startSaved(link.config)
+        val committed = CompletableDeferred<Boolean>()
+        repo.sendTo(chat, text) { committed.complete(it) }
+        return committed.await()
     }
 
     /** Approuver / refuser une commande : terminé quand le gateway confirme la résolution. */

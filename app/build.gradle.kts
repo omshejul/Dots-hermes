@@ -102,6 +102,8 @@ dependencies {
     implementation(libs.androidx.fragment)
     implementation(libs.okhttp)
     implementation(libs.androidx.work.runtime)
+    implementation("androidx.room:room-runtime:2.6.1")
+    annotationProcessor("androidx.room:room-compiler:2.6.1")
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.messaging)
     // Statistiques d'usage (Google Analytics) : inactives, comme le push, sans google-services.json.
@@ -114,6 +116,7 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
 
     testImplementation(libs.junit)
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }
 
 android.testOptions.unitTests.isIncludeAndroidResources = true

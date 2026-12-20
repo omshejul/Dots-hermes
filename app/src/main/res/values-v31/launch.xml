@@ -1,0 +1,26 @@
+<resources>
+    <style name="LaunchSky" parent="Theme.DotsHermes">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_sky</item>
+        <item name="android:windowSplashScreenBackground">@color/launch_surface</item>
+    </style>
+    <style name="LaunchBubblegum" parent="Theme.DotsHermes">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_bubblegum</item>
+        <item name="android:windowSplashScreenBackground">@color/launch_surface</item>
+    </style>
+    <style name="LaunchGrape" parent="Theme.DotsHermes">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_grape</item>
+        <item name="android:windowSplashScreenBackground">@color/launch_surface</item>
+    </style>
+    <style name="LaunchLime" parent="Theme.DotsHermes">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_lime</item>
+        <item name="android:windowSplashScreenBackground">@color/launch_surface</item>
+    </style>
+    <style name="LaunchSun" parent="Theme.DotsHermes">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_sun</item>
+        <item name="android:windowSplashScreenBackground">@color/launch_surface</item>
+    </style>
+    <style name="LaunchTangerine" parent="Theme.DotsHermes">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_tangerine</item>
+        <item name="android:windowSplashScreenBackground">@color/launch_surface</item>
+    </style>
+</resources>

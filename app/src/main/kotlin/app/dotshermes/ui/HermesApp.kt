@@ -157,6 +157,8 @@ fun HermesApp(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val paired by AppContainer.agents.store.agents.collectAsStateWithLifecycle()
+    val showChat = connection is ConnectionState.Connected ||
+        (!addingAgent && connection !is ConnectionState.Failed && paired.any { it.id == activeAgent })
     val link = paired.firstOrNull { it.id == activeAgent && it.url == BuildConfig.DEFAULT_GATEWAY_URL }
     var needsSetup by remember(link?.id, link?.config) {
         mutableStateOf(link != null && DeviceAccess(context, link.id).needsSetup())
@@ -184,7 +186,7 @@ fun HermesApp(
         webSessionsOpen -> "web_sessions"
         agentSheetOpen -> if (creatingDot || look.subDot != null) "dot_editor" else "agent_settings"
         agentMenuOpen -> "agent_menu"
-        connection !is ConnectionState.Connected -> "connect"
+        !showChat -> "connect"
         demo -> "demo_chat"
         else -> "chat"
     }
@@ -199,14 +201,14 @@ fun HermesApp(
     // La conversation affichée donne sa couleur à toute l'interface : on sait toujours à quel dot on parle.
     DotsTheme(look.appearance.palette, dark) {
         AnimatedContent(
-            targetState = connection is ConnectionState.Connected,
+            targetState = showChat,
             transitionSpec = { (fadeIn(tween(450)) + scaleIn(tween(450), initialScale = 0.97f)) togetherWith fadeOut(tween(200)) },
             label = "root",
         ) { inChat ->
             if (inChat) {
                 ChatScreen(
                     chatLoaded = transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
-                        !transition.isRunning && connection is ConnectionState.Connected,
+                        !transition.isRunning && showChat,
                     chatUnread = unread[activeChat] ?: 0,
                     canRead = !demo && !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen &&
                         !webPairOpen && !webSessionsOpen && placeInput == null && !showUpdate && !showSetup,
@@ -215,10 +217,21 @@ fun HermesApp(
                     state = chat,
                     connection = connection as? ConnectionState.Connected,
                     appearance = look.appearance,
-                    onSend = { text ->
+                    onSend = viewModel::send,
+                    onQueue = { text, complete ->
                         if (!demo && (connection as? ConnectionState.Connected)?.online != true && activeChat == app.dotshermes.data.model.MAIN_CHAT &&
-                            app.dotshermes.places.parsePlaceCommand(text) != null) placeInput = text
-                        else viewModel.send(text)
+                            app.dotshermes.places.parsePlaceCommand(text) != null) {
+                            placeInput = text
+                            complete(true)
+                        } else if (demo) {
+                            viewModel.send(text)
+                            complete(true)
+                        } else {
+                            val id = activeAgent
+                            if (id != null && paired.any { it.id == id })
+                                AppContainer.agents.repo(id).sendTo(activeChat, text.trim(), complete)
+                            else complete(false)
+                        }
                     },
                     onReact = viewModel::toggleReaction,
                     onApproval = viewModel::answerApproval,
