@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createComposeRule
 import app.dotshermes.data.AgentLink
 import app.dotshermes.places.LocatorControls
@@ -298,6 +299,53 @@ class ZenRenderTest {
         agents.remove("test-read")
     }
 
+    @Test fun attachmentSurfaceGrowsFromTheButtonAndReverses() {
+        lateinit var view: android.view.View
+        var open by mutableStateOf(false)
+        var keyboard by mutableStateOf(0.dp)
+        var selected = 0
+        rule.setContent {
+            view = LocalView.current
+            DotsTheme(DotAppearance().palette, dark = true) {
+                Box(Modifier.fillMaxSize().background(Ink.Surface).padding(bottom = keyboard)) {
+                    ComposerMenu(open, { open = it }, { selected++ }, null, {}, {}, {})
+                }
+            }
+        }
+        val button = rule.onNodeWithContentDescription("Attachments and settings")
+        val panel = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss))
+        val start = button.getUnclippedBoundsInRoot()
+        rule.mainClock.autoAdvance = false
+        button.performTouchInput { click() }
+        rule.mainClock.advanceTimeBy(80)
+        val between = panel.getUnclippedBoundsInRoot()
+        captureView(view, "plus-opening")
+        rule.mainClock.advanceTimeBy(360)
+        val end = panel.getUnclippedBoundsInRoot()
+        captureView(view, "plus-dark")
+        Assert.assertTrue(start.right < between.right && between.right < end.right)
+        Assert.assertTrue(start.top > between.top && between.top > end.top)
+        Assert.assertEquals(start.left, between.left)
+        Assert.assertEquals(start.bottom, between.bottom)
+        rule.onRoot().performTouchInput { click(center) }
+        rule.runOnIdle { Assert.assertFalse(open) }
+        rule.mainClock.advanceTimeByFrame()
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(96)
+        val closing = rule.onNode(hasClickAction() and isEnabled()).getUnclippedBoundsInRoot()
+        Assert.assertTrue(start.right < closing.right && closing.right < end.right)
+        Assert.assertEquals(start.bottom, closing.bottom)
+        captureView(view, "plus-closing")
+        rule.mainClock.autoAdvance = true
+        Assert.assertEquals(start, button.getUnclippedBoundsInRoot())
+        rule.runOnIdle { keyboard = 610.dp }
+        button.performClick()
+        Assert.assertTrue(panel.getUnclippedBoundsInRoot().bottom <= start.bottom - 610.dp)
+        rule.onNodeWithText("Settings").performScrollTo().performClick()
+        rule.runOnIdle { Assert.assertEquals(1, selected) }
+        button.assertIsDisplayed()
+    }
+
     @Test fun floatingHeaderMatchesRegularChat() {
         AppContainer.init(RuntimeEnvironment.getApplication())
         val zen = mutableStateOf(true)
@@ -342,12 +390,22 @@ class ZenRenderTest {
         Assert.assertTrue(field.getUnclippedBoundsInRoot().bottom <= bottom - 300.dp)
         rule.runOnIdle { keyboardHeight.value = 0.dp }
         field.performTextClearance()
+        rule.waitForIdle()
+        val newest = rule.onNodeWithText("Reminder 30 for the weekend")
+        val original = newest.getUnclippedBoundsInRoot()
+        val anchor = plus.getUnclippedBoundsInRoot()
         plus.performClick()
         rule.mainClock.advanceTimeBy(600)
-        Assert.assertTrue(rule.onNodeWithText("Reminder 30 for the weekend")
-            .getUnclippedBoundsInRoot().bottom < rule.onNodeWithText("Photos").getUnclippedBoundsInRoot().top)
-        plus.performClick()
+        val panel = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss))
+        val open = panel.getUnclippedBoundsInRoot()
+        Assert.assertEquals(anchor.left, open.left)
+        Assert.assertEquals(anchor.bottom, open.bottom)
+        Assert.assertTrue(open.top < original.top)
+        rule.onNodeWithText("Photos").assertIsDisplayed()
+        rule.onRoot().performTouchInput { click(topRight + androidx.compose.ui.geometry.Offset(-15f, 120f)) }
         rule.mainClock.advanceTimeBy(600)
+        Assert.assertEquals(anchor, plus.getUnclippedBoundsInRoot())
+        Assert.assertEquals(original, newest.getUnclippedBoundsInRoot())
         list.performScrollToIndex(10)
         Assert.assertEquals(bounds, title.getUnclippedBoundsInRoot())
         captureView(view, "floating")
@@ -606,8 +664,9 @@ class ZenRenderTest {
         capture("zen")
         rule.onNodeWithContentDescription("Attachments and settings").performClick()
         for (button in listOf("Photos","Video","Files","Settings")) rule.onNodeWithText(button).assertIsDisplayed()
-        capture("attachments")
-        rule.onNodeWithContentDescription("Attachments and settings").performClick()
+        captureView(view, "attachments-$compact")
+        rule.onNodeWithText("Settings").performClick()
+        rule.onNodeWithContentDescription("Attachments and settings").assertIsDisplayed()
         rule.runOnIdle { recording.value=RecordingState(7500,List(40){ (it%7)/7f }) }
         capture("record")
         rule.runOnIdle { recording.value = null }

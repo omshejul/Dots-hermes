@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -35,7 +34,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -48,7 +46,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -62,7 +59,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dotshermes.voice.Dictation
 import app.dotshermes.AppContainer
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Videocam
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.flow.collectLatest
@@ -102,14 +98,9 @@ import app.dotshermes.ui.dots.HeroDots
 import androidx.compose.material3.CircularProgressIndicator
 import android.net.Uri
 import android.widget.Toast
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Insights
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.ui.graphics.vector.ImageVector
 import app.dotshermes.data.model.ScreenState
 import app.dotshermes.data.model.ToolKind
 import app.dotshermes.voice.RecordingState
@@ -121,10 +112,8 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.stringArrayResource
 import app.dotshermes.R
 import app.dotshermes.ui.dayLabel
-import androidx.compose.material.icons.rounded.Groups
 import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.SubDot
 import app.dotshermes.ui.dot.DotSpecies
@@ -217,7 +206,7 @@ fun ChatScreen(
             }
         }
     }
-    var suggestionsOpen by rememberSaveable { mutableStateOf(false) }
+    var attachmentsOpen by remember(agent, activeChat) { mutableStateOf(false) }
     var roomSheetOpen by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val requested by app.dotshermes.push.Notifications.requestedChat.collectAsStateWithLifecycle()
@@ -225,6 +214,7 @@ fun ChatScreen(
         val target = requested ?: return@LaunchedEffect
         if (canRead && target.agent == agent && target.chat == activeChat && state.rows.isNotEmpty()) {
             menu = null
+            attachmentsOpen = false
             listState.scrollToItem(0)
             app.dotshermes.push.Notifications.requestedChat.compareAndSet(target, null)
         }
@@ -241,7 +231,7 @@ fun ChatScreen(
     fun beginReply(source: String) {
         val text = source.lineSequence().joinToString(" ") { it.trim() }.trim()
         reply = if (text.length > 240) text.take(240) + "…" else text
-        suggestionsOpen = false
+        attachmentsOpen = false
         if (voice.recording == null) {
             inputFocus.requestFocus()
             keyboard?.show()
@@ -269,7 +259,7 @@ fun ChatScreen(
         onSendFile(uri, withReply(draft)) { Toast.makeText(context, R.string.chat_file_too_big, Toast.LENGTH_SHORT).show() }
         reply = null
         draft = ""
-        suggestionsOpen = false
+        attachmentsOpen = false
     }
 
     fun submit(text: String) {
@@ -282,7 +272,7 @@ fun ChatScreen(
         jumpToLatest()
         reply = null
         draft = ""
-        suggestionsOpen = false
+        attachmentsOpen = false
     }
 
     // Hauteur mesurée de l'en-tête flottant : le fil commence juste dessous, puis défile sous son dégradé.
@@ -295,7 +285,7 @@ fun ChatScreen(
     val lifecycle by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val visible = canRead && focused && lifecycle == androidx.lifecycle.Lifecycle.State.RESUMED &&
-        menu == null && !roomSheetOpen && !suggestionsOpen
+        menu == null && !roomSheetOpen && !attachmentsOpen
     val currentRows by androidx.compose.runtime.rememberUpdatedState(state.rows)
     LaunchedEffect(visible, agent, activeChat, listState) {
         val id = agent ?: return@LaunchedEffect
@@ -326,7 +316,7 @@ fun ChatScreen(
         Box(Modifier.fillMaxWidth().height(160.dp).background(Brush.verticalGradient(listOf(palette.light, Ink.Surface))))
         ChatDoodles()
         Box(Modifier.fillMaxSize().imePadding()
-            .then(if (menu != null) Modifier.clearAndSetSemantics {} else Modifier)) {
+            .then(if (menu != null || attachmentsOpen) Modifier.clearAndSetSemantics {} else Modifier)) {
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
@@ -380,7 +370,7 @@ fun ChatScreen(
                 otherAgentsUnread = otherAgentsUnread,
             )
             AnimatedVisibility(
-                visible = !atLatest && menu == null && !suggestionsOpen,
+                visible = !atLatest && menu == null && !attachmentsOpen,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = composerHeight + 6.dp),
                 enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.75f),
                 exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.75f),
@@ -457,40 +447,41 @@ fun ChatScreen(
                 }
                 Composer(
                     inputFocus = inputFocus,
-                    zenSettings = if (appearance.zenMode) ({ suggestionsOpen = false; onOpenAgent() }) else null,
                     draft = draft,
                     onDraftChange = { draft = it },
                     agentName = state.agentName,
-                    suggestionsOpen = suggestionsOpen,
-                    onToggleSuggestions = { suggestionsOpen = !suggestionsOpen },
                     onSend = ::submit,
                     voice = voice,
-                    onAttach = ::attach,
-                    onAlbum = { uris ->
-                        val id = agent
-                        if (id != null && !uploading && activeChat == MAIN_CHAT) {
-                            val caption = withReply(draft)
-                            suggestionsOpen = false
-                            uploading = true
-                            scope.launch {
-                                if (app.dotshermes.attach.sendAlbum(context, id, uris, caption)) {
-                                    if (withReply(draft) == caption) { draft = ""; reply = null }
-                                } else Toast.makeText(context, "Couldn’t confirm delivery. Check the chat before retrying.", Toast.LENGTH_LONG).show()
-                                uploading = false
-                            }
-                        }
-                    },
                     room = state.room,
-                    canOpenRoom = state.roomCandidates.isNotEmpty(),
-                    onOpenRoom = {
-                        suggestionsOpen = false
-                        roomSheetOpen = true
-                    },
                     roomBar = {
                         RoomBar(state.room, state.speakerLooks, state.agentName, onOpen = { roomSheetOpen = true }, onClose = { onSetRoom(emptyList()) })
                     },
                 )
             }
+        }
+        if (voice.recording == null) {
+            ComposerMenu(
+                expanded = attachmentsOpen,
+                onExpandedChange = { attachmentsOpen = it },
+                zenSettings = if (appearance.zenMode) onOpenAgent else null,
+                onOpenRoom = if (state.roomCandidates.isNotEmpty()) ({ roomSheetOpen = true }) else null,
+                onSend = ::submit,
+                onAttach = ::attach,
+                onAlbum = { uris ->
+                    val id = agent
+                    if (id != null && !uploading && activeChat == MAIN_CHAT) {
+                        val caption = withReply(draft)
+                        attachmentsOpen = false
+                        uploading = true
+                        scope.launch {
+                            if (app.dotshermes.attach.sendAlbum(context, id, uris, caption)) {
+                                if (withReply(draft) == caption) { draft = ""; reply = null }
+                            } else Toast.makeText(context, "Couldn’t confirm delivery. Check the chat before retrying.", Toast.LENGTH_LONG).show()
+                            uploading = false
+                        }
+                    }
+                },
+            )
         }
         menu?.let { target ->
             val owner = agent
@@ -666,26 +657,14 @@ private fun DaySeparator(label: String) {
 @Composable
 private fun Composer(
     inputFocus: FocusRequester,
-    zenSettings: (() -> Unit)?,
     draft: String,
     onDraftChange: (String) -> Unit,
     agentName: String,
-    suggestionsOpen: Boolean,
-    onToggleSuggestions: () -> Unit,
     onSend: (String) -> Unit,
     voice: VoiceControls,
-    onAttach: (Uri) -> Unit,
-    onAlbum: (List<Uri>) -> Unit,
     room: List<SubDot> = emptyList(),
-    canOpenRoom: Boolean = false,
-    onOpenRoom: () -> Unit = {},
     roomBar: @Composable () -> Unit = {},
 ) {
-    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
-        if (it.size == 1) onAttach(it.first()) else if (it.isNotEmpty()) onAlbum(it)
-    }
-    val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let(onAttach) }
-    val pickDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onAttach) }
     val palette = LocalDotPalette.current
     val context = LocalContext.current
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -698,71 +677,7 @@ private fun Composer(
             micPermission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
-    val plusRotation by animateFloatAsState(if (suggestionsOpen) 45f else 0f, label = "plus-rotation")
-    val suggestions = stringArrayResource(R.array.chat_suggestions)
-
     Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-        AnimatedVisibility(
-            visible = suggestionsOpen && voice.recording == null,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-        ) {
-            if (zenSettings != null) {
-                val photos = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-                val video = { pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
-                val files = { pickDocument.launch(arrayOf("*/*")) }
-                val actions = listOf(
-                    Triple(Icons.Rounded.PhotoLibrary, "Photos", photos),
-                    Triple(Icons.Rounded.Videocam, "Video", video),
-                    Triple(Icons.Rounded.AttachFile, "Files", files),
-                    Triple(Icons.Rounded.Settings, "Settings", zenSettings),
-                )
-                val columns = if (LocalDensity.current.fontScale > 1.18f) 2 else 4
-                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    actions.chunked(columns).forEach { line ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            line.forEach { (icon, label, click) ->
-                                Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(Ink.Fill)
-                                    .clickable(onClick = click).padding(vertical = 10.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(icon, null, Modifier.size(22.dp), tint = palette.deep)
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(label, style = MaterialTheme.typography.labelMedium, color = Ink.Primary)
-                                }
-                            }
-                        }
-                    }
-                }
-            } else LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(top = 10.dp),
-            ) {
-                item {
-                    AttachChip(Icons.Rounded.PhotoLibrary, "Photos") {
-                        pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }
-                }
-                item { AttachChip(Icons.Rounded.Videocam, "Video") {
-                    pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                } }
-                item { AttachChip(Icons.Rounded.AttachFile, stringResource(R.string.attach_file)) { pickDocument.launch(arrayOf("*/*")) } }
-                if (canOpenRoom) item { AttachChip(Icons.Rounded.Groups, stringResource(R.string.room_chip), onClick = onOpenRoom) }
-                items(suggestions) { suggestion ->
-                    Text(
-                        suggestion,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.deep,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(palette.light)
-                            .clickable { onSend(suggestion) }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    )
-                }
-            }
-        }
         // Salon ouvert : le bandeau reste visible au-dessus du champ, on sait à qui l'on écrit.
         AnimatedVisibility(visible = room.isNotEmpty(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             roomBar()
@@ -776,14 +691,8 @@ private fun Composer(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            CircleIconButton(
-                icon = Icons.Rounded.Add,
-                contentDescription = if (zenSettings != null) "Attachments and settings" else stringResource(R.string.cd_suggestions),
-                onClick = onToggleSuggestions,
-                size = 40.dp,
-                modifier = Modifier.shadow(3.dp, CircleShape).graphicsLayer { rotationZ = plusRotation },
-            )
-            Spacer(Modifier.width(8.dp))
+            // The plus surface sits above the composer, outside its measured height.
+            Spacer(Modifier.width(ComposerButtonSize + 8.dp))
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -877,20 +786,6 @@ private fun RecordingBar(recording: RecordingState, onCancel: () -> Unit, onSend
         ) {
             Icon(Icons.Rounded.Stop, "Stop and transcribe", tint = palette.onBase, modifier = Modifier.size(20.dp))
         }
-    }
-}
-
-/** Pièce jointe : pastille au début des suggestions du bouton « + ». */
-@Composable
-private fun AttachChip(icon: ImageVector, label: String, onClick: () -> Unit) {
-    val palette = LocalDotPalette.current
-    Row(
-        Modifier.clip(CircleShape).background(palette.base).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, tint = palette.onBase, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = palette.onBase)
     }
 }
 
