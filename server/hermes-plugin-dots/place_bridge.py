@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 import uuid
 import time
 
@@ -85,7 +86,11 @@ class PlaceBridge:
                     or client.get("web") is not None or not client.get("drafts") or not client.get("foreground")):
                 return {"error": "No active private phone request. Do not retry."}
             self.draft_turn = None
-            args = {k: args.get(k, "") for k in ("channel", "recipient", "subject", "body")}
+            delivery = args.get("delivery", "draft")
+            if delivery != "draft" and not client.get("one_time"):
+                return {"error": "Update Menaka to approve a one-time send. Nothing scheduled. Do not substitute a reminder."}
+            args = {k: args.get(k, "") for k in ("channel", "recipient", "subject", "body", "place", "replace_id")}
+            args["delivery"] = delivery
             args["turn"] = turn
         else:
             phones = [ws for ws, c in self.adapter._clients.items()
@@ -101,22 +106,49 @@ class PlaceBridge:
         try:
             await self.adapter._push({"type": kind + "_request", "ref": ref, "args": args}, ws)
             if draft:
-                result = await asyncio.wait_for(future, 78)
-                if result.get("status") == "opened":
+                result = await asyncio.wait_for(future, 93)
+                if delivery in ("arrive", "leave") and result.get("status") == "scheduled":
+                    return {"status": "scheduled", "instruction": "Approved once for this location event within 24 hours. Not sent yet."}
+                if delivery == "now" and result.get("status") == "submitted":
+                    return {"status": "submitted", "instruction": "Submitted once. Recipient delivery unknown."}
+                if delivery == "draft" and result.get("status") == "opened":
                     return {"status": "opened", "instruction": "Draft opened. Only Shruti can send it in the app. Delivery unknown."}
-                return {"status": "not_confirmed", "reason": result.get("error", "cancelled"),
+                return {"status": "not_confirmed", "reason": result.get("error", result.get("status", "unknown")),
                         "instruction": "No send confirmed. Stop here. Do not retry or switch tools."}
             if device:
                 return await asyncio.wait_for(future, 80 if "screen" in args["sections"] else 22)
             return await asyncio.wait_for(future, 6 if args["action"] == "list" else 45)
         except asyncio.TimeoutError:
             if draft:
-                return {"error": "Draft expired. No send confirmed. Do not retry."}
+                return {"error": "No confirmation before timeout. Check the destination or Reminders. Do not retry."}
             if device:
                 return {"error": "Phone request expired. No current device data."}
             return {"status": "unconfirmed", "instruction": "Check Places on the phone. Do not claim success or repeat."}
         finally:
             self.pending.pop(ref, None)
+
+    async def phone_proof(self, frame, ws):
+        # Only relay authenticated phone requests and their bound server responses.
+        result = {"status": "unknown"}
+        try:
+            args = {k: frame[k] for k in ("action", "digest", "payload", "proof") if k in frame}
+            data = json.dumps(["phone_proof", args]).encode()
+            if len(data) > 60000:
+                raise ValueError
+            reader, writer = await asyncio.open_unix_connection(str(Path.home() / ".hermes/menaka-reader.sock"))
+            try:
+                writer.write(data + b"\n")
+                await writer.drain()
+                code, size = json.loads(await asyncio.wait_for(reader.readline(), 51))
+                if code == 0 and 0 < size <= 32768:
+                    value = (await asyncio.wait_for(reader.readexactly(size), 2)).decode()
+                    answer = json.loads(value)
+                    result = {key: answer[key] for key in ("status", "answer", "proof") if key in answer}
+            finally:
+                writer.close()
+        except (OSError, ValueError, TypeError, asyncio.IncompleteReadError):
+            pass
+        await self.adapter._push(dict(type="mobile_result", ref=frame.get("ref"), **result), ws)
 
     async def message(self, frame, ws):
         event_id = "place-" + uuid.UUID(frame["id"]).hex

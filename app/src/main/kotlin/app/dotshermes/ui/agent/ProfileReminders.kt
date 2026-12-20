@@ -55,7 +55,17 @@ internal fun ProfileReminders(agentId: String, scheduled: List<ScheduledReminder
     LaunchedEffect(canExpand) { if (!canExpand) expanded = false }
     editing?.let { EditTime(agentId, it, online && it in timed) { editing = null } }
     location?.let { rule ->
-        PlaceDialog(rule.command, editId = rule.id) { location = null }
+        if (rule.monitor == null) PlaceDialog(rule.command, editId = rule.id) { location = null }
+        else {
+            val scope = rememberCoroutineScope()
+            var error by remember { mutableStateOf(false) }
+            AlertDialog(onDismissRequest = { location = null }, title = { Text("Cancel this message?") },
+                text = { Text(if (error) "Couldn’t confirm cancellation. Check your connection." else rule.command.place) },
+                confirmButton = { TextButton(onClick = { scope.launch {
+                    if (places.cancelMonitor(rule)) location = null else error = true
+                } }) { Text("Cancel message") } },
+                dismissButton = { TextButton(onClick = { location = null }) { Text("Keep") } })
+        }
     }
     val accent = LocalDotPalette.current.deep
     GroupedCard() {
@@ -71,7 +81,7 @@ internal fun ProfileReminders(agentId: String, scheduled: List<ScheduledReminder
         for ((index, rule) in rules.take(limit - times.size).withIndex()) {
             if (times.isNotEmpty() || index > 0) Hairline()
             val command = rule.command
-            val detail = listOfNotNull(command.label(), if (command.repeat) "Every time" else "Once",
+            val detail = if (rule.monitor != null) command.place else listOfNotNull(command.label(), if (command.repeat) "Every time" else "Once",
                 command.after.takeIf { it.isNotBlank() }?.let { "After $it" }).joinToString(" · ")
             ReminderRow(command.task.orEmpty(), detail, true, expanded || !canExpand) { location = rule }
         }

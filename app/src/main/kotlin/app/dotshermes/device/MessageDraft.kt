@@ -1,6 +1,8 @@
 package app.dotshermes.device
 
 import android.content.Context
+import app.dotshermes.places.PlaceTarget
+import app.dotshermes.places.placeKey
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
@@ -16,7 +18,11 @@ import org.json.JSONObject
 
 internal enum class Channel(val label: String) { whatsapp("WhatsApp"), sms("SMS"), email("Email") }
 
-internal data class MessageDraft(val channel: Channel, val recipient: String, val body: String, val subject: String) {
+internal data class MessageDraft(val channel: Channel, val recipient: String, val body: String, val subject: String,
+                                val delivery: String = "draft", val place: String = "", val replaceId: String = "") {
+    val scheduled get() = delivery == "arrive" || delivery == "leave"
+    val sendsSms get() = channel == Channel.sms && delivery != "draft"
+
     companion object {
         private val unsafe = Regex("[\\p{Cc}&&[^\\n\\t]]|[\\u202a-\\u202e\\u2066-\\u2069]")
         fun parse(args: JSONObject): MessageDraft? {
@@ -28,7 +34,15 @@ internal data class MessageDraft(val channel: Channel, val recipient: String, va
                 (subject.isNotEmpty() && channel != Channel.email) || recipient.length > 254 ||
                 subject.any { it.isISOControl() } || recipient.any { it.isISOControl() } ||
                 unsafe.containsMatchIn(body + subject + recipient)) return null
-            return MessageDraft(channel, recipient, body, subject)
+            val delivery = args.optString("delivery", "draft")
+            val place = placeKey(args.optString("place"))
+            val replaceId = args.optString("replace_id")
+            val draft = MessageDraft(channel, recipient, body, subject, delivery, place, replaceId)
+            if (delivery !in setOf("now", "draft", "arrive", "leave") || draft.scheduled != place.isNotEmpty() ||
+                place.length > 40 || place == "here" || unsafe.containsMatchIn(place) || place.any { it.isISOControl() } ||
+                (replaceId.isNotEmpty() && !draft.scheduled) ||
+                (channel == Channel.email && delivery != "draft" && subject.isBlank())) return null
+            return draft
         }
     }
 
@@ -41,7 +55,7 @@ internal data class MessageDraft(val channel: Channel, val recipient: String, va
         }
         val number = value.replace(Regex("[- .()]"), "")
         if (!number.matches(Regex("\\+?[0-9]{3,15}"))) return null
-        if (channel == Channel.sms) return number
+        if (channel == Channel.sms && !sendsSms) return number
         if (number.matches(Regex("\\+[1-9][0-9]{6,14}"))) return number
         if (!country.matches(Regex("[A-Za-z]{2}"))) return null
         return PhoneNumberUtils.formatNumberToE164(number, country.uppercase())
@@ -57,9 +71,9 @@ internal data class MessageDraft(val channel: Channel, val recipient: String, va
         }
     }
 
-    // Only compose intents. No SEND_SMS permission, send API or browser fallback.
+    // A request for a draft can only open the external composer.
     fun composer(to: String): Intent {
-        require(address(to, "") == to)
+        require(delivery == "draft" && address(to, "") == to)
         return when (channel) {
             Channel.whatsapp -> Intent(Intent.ACTION_VIEW, Uri.Builder().scheme("https").authority("wa.me")
                 .appendPath(to.removePrefix("+")).appendQueryParameter("text", body).build())
@@ -94,6 +108,28 @@ internal class DraftReview(
 
     fun cancel() {
         if (pending.compareAndSet(this, null)) result.complete(issue("cancelled"))
+    }
+
+    private var approved: Pair<String, PlaceTarget?>? = null
+
+    fun approveOnce(to: String, target: PlaceTarget?) {
+        if (!pending.compareAndSet(this, null)) return
+        if (!current() || SystemClock.elapsedRealtime() >= deadline || draft.delivery == "draft" ||
+            draft.address(to, "") != to || draft.scheduled != (target != null)) {
+            result.complete(issue("expired"))
+            return
+        }
+        approved = to to target
+        result.complete(JSONObject().put("status", "approved"))
+    }
+
+    suspend fun resolve(context: Context): JSONObject {
+        val answer = ask()
+        if (answer.optString("status") != "approved") return answer
+        val (to, target) = approved ?: return issue("expired")
+        approved = null
+        return runCatching { PhoneSend.approve(context, agent, draft.copy(recipient = to), target) }
+            .getOrElse { issue("unconfirmed") }
     }
 
     fun openOnce(to: String, launch: (Intent) -> Unit) {

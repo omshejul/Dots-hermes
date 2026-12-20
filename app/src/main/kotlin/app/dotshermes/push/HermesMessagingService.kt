@@ -24,6 +24,10 @@ class HermesMessagingService : FirebaseMessagingService() {
         // Le gateway ne pousse qu'app cachée, mais un push peut croiser le retour au premier plan.
         val body = message.data["body"].orEmpty()
         val kind = message.data["kind"].orEmpty()
+        if (kind == "message_proof") {
+            app.dotshermes.device.PhoneSend.receive(message.data)
+            return
+        }
         val id = message.data["id"].orEmpty()
         // L'agent qui écrit (champ `agent`, plugin 1.2+). Pas d'agent sûr (retiré de l'app, ambigu) :
         // rien n'est affiché, plutôt qu'une réponse rapide qui partirait vers l'agent d'à côté.

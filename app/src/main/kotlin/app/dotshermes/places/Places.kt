@@ -8,6 +8,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import app.dotshermes.AppContainer
+import app.dotshermes.device.PhoneSend
+import app.dotshermes.device.MessageDraft
+import kotlinx.coroutines.CompletableDeferred
 import app.dotshermes.push.DueReminder
 import app.dotshermes.push.DueReminders
 import app.dotshermes.R
@@ -29,16 +32,18 @@ internal fun Context.backgroundLocation() = Build.VERSION.SDK_INT < 29 ||
     checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
 
 internal data class Point(val lat: Double, val lng: Double)
-internal data class Rule(val id: String, val command: PlaceCommand, val point: Point, val radius: Float = RADIUS) {
-    fun encode() = JSONObject().put("radius", radius.toDouble()).put("place", command.place).put("leave", command.leave)
+internal data class Rule(val id: String, val command: PlaceCommand, val point: Point, val radius: Float = RADIUS, val monitor: String? = null, val registered: Long = 0L) {
+    fun encode() = JSONObject().put("monitor", monitor).put("registered", registered).put("radius", radius.toDouble()).put("place", command.place).put("leave", command.leave)
         .put("urgent",command.urgent).put("description",command.description).put("checkin",command.checkin).put("after", command.after).put("task", command.task).put("repeat", command.repeat).put("lat", point.lat).put("lng", point.lng).toString()
     companion object {
         fun decode(id: String, data: String) = JSONObject(data).run {
             Rule(id, PlaceCommand(getString("place"), getBoolean("leave"), getString("task"), getBoolean("repeat"), optString("after"),optBoolean("urgent"),optString("description"),optString("checkin")),
-                Point(getDouble("lat"), getDouble("lng")), optDouble("radius", 150.0).toFloat())
+                Point(getDouble("lat"), getDouble("lng")), optDouble("radius", 150.0).toFloat(), opt("monitor") as? String, optLong("registered"))
         }
     }
 }
+
+internal data class PlaceTarget(val point: Point, val replace: Rule?)
 
 internal class Places(private val context: Context) {
     private val store = context.getSharedPreferences("local_places", 0)
@@ -49,20 +54,72 @@ internal class Places(private val context: Context) {
     fun rules() = store.all.mapNotNull { (key, data) ->
         if (key.startsWith("rule:")) Rule.decode(key.substringAfter(':'), data as String) else null
     }
+    fun target(draft: MessageDraft): PlaceTarget? {
+        if (!draft.scheduled || !context.fineLocation() || !context.backgroundLocation() ||
+            !androidx.core.location.LocationManagerCompat.isLocationEnabled(
+                context.getSystemService(android.location.LocationManager::class.java))) return null
+        val point = point(draft.place) ?: return null
+        if (draft.replaceId.isEmpty()) return PlaceTarget(point, null)
+        val replace = rules().singleOrNull {
+            it.id == draft.replaceId && it.monitor == null && !it.command.repeat &&
+                it.command.place == draft.place && it.command.leave == (draft.delivery == "leave") &&
+                it.command.after.isEmpty() && it.point == point
+        } ?: return null
+        return PlaceTarget(point, replace)
+    }
+
+    // A monitor reports both directions at a saved point. No recipient, approval, message
+    // or choice of transition is persisted here or put in a WorkManager job.
+    suspend fun watch(id: String, draft: MessageDraft, agent: String, target: PlaceTarget): Boolean {
+        if (target(draft) != target) return false
+        val rule = Rule(id, PlaceCommand(draft.place, task = "Pending message"), target.point,
+            monitor = agent, registered = System.currentTimeMillis())
+        val registered = CompletableDeferred<Boolean>()
+        register(listOf(rule)) { ok ->
+            val saved = ok && target(draft) == target && store.edit().putString("rule:$id", rule.encode()).commit()
+            if (ok && !saved) remove(id)
+            registered.complete(saved)
+        }
+        return registered.await()
+    }
+
+    fun completeWatch(id: String, target: PlaceTarget): Boolean = synchronized(store) {
+        if (rules().none { it.id == id && it.monitor != null }) return false
+        val old = target.replace ?: return true
+        if (rules().none { it == old && it.monitor == null }) return false
+        return remove(old.id)
+    }
+
+    suspend fun cancelMonitor(rule: Rule): Boolean {
+        val agent = rule.monitor ?: return remove(rule.id)
+        if (!PhoneSend.cancel(context, agent, rule.id)) return false
+        return remove(rule.id)
+    }
+
+    fun clearMonitors(agent: String) {
+        context.getSharedPreferences("messaging_identity", 0).edit().remove(agent).apply()
+        rules().filter { it.monitor == agent }.forEach { remove(it.id) }
+    }
+
     private fun pending() = PendingIntent.getBroadcast(context, 412,
         Intent(context, PlaceReceiver::class.java).setAction("app.dotshermes.PLACE"),
         PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
 
-    fun remove(id: String) {
-        store.edit().remove("rule:$id").remove("entered:$id").remove("fired:$id").commit()
+    fun remove(id: String): Boolean = synchronized(store) {
+        val removed = store.edit().remove("rule:$id").remove("entered:$id").remove("fired:$id").commit()
+        unregister(id)
+        removed
+    }
+
+    private fun unregister(id: String) {
         runCatching { LocationServices.getGeofencingClient(context).removeGeofences(listOf(id)) }
     }
 
     fun add(c: PlaceCommand, point: Point, editId: String = "", done: (Boolean) -> Unit) {
         val rule = if (editId.isNotEmpty()) {
-            if (rules().none { it.id == editId }) return done(false)
+            if (rules().none { it.id == editId && it.monitor == null }) return done(false)
             Rule(editId, c, point)
-        } else rules().firstOrNull { it.command == c && (c.place != "here" || it.point == point) }
+        } else rules().firstOrNull { it.monitor == null && it.command == c && (c.place != "here" || it.point == point) }
             ?: Rule(UUID.randomUUID().toString(), c, point)
         register(listOf(rule)) { ok ->
             val saved = ok && store.edit().putString("rule:${rule.id}", rule.encode()).commit()
@@ -76,13 +133,25 @@ internal class Places(private val context: Context) {
         if (rules.isEmpty()) return done(true)
         if (!context.fineLocation() || !context.backgroundLocation()) return done(false)
         val request = GeofencingRequest.Builder().setInitialTrigger(0)
-        for ((id, c, p, radius) in rules) {
+        var count = 0
+        for ((id, c, p, radius, monitor, registered) in rules) {
+            val remaining = monitor?.let { registered + 25 * 3600_000L - System.currentTimeMillis() }
+            if (remaining != null && remaining <= 0) {
+                remove(id)
+                continue
+            }
+            count++
             val fence = Geofence.Builder().setRequestId(id).setCircularRegion(p.lat, p.lng, radius)
-                .setExpirationDuration(Geofence.NEVER_EXPIRE)
-                .setTransitionTypes(if (c.leave) Geofence.GEOFENCE_TRANSITION_EXIT else Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_DWELL)
+                .setExpirationDuration(remaining ?: Geofence.NEVER_EXPIRE)
+                .setTransitionTypes(when {
+                    monitor != null -> Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_DWELL or Geofence.GEOFENCE_TRANSITION_EXIT
+                    c.leave -> Geofence.GEOFENCE_TRANSITION_EXIT
+                    else -> Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_DWELL
+                })
                 .setLoiteringDelay(120000)
             request.addGeofence(fence.build())
         }
+        if (count == 0) return done(true)
         try {
             LocationServices.getGeofencingClient(context).addGeofences(request.build(), pending())
                 .addOnCompleteListener { done(it.isSuccessful) }
@@ -90,9 +159,21 @@ internal class Places(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun deliver(id: String, transition: Int, now: Long, crossing: Long = now) {
+    fun deliver(id: String, transition: Int, now: Long, crossing: Long = now,
+                trusted: Boolean = true, enqueue: (String, String, Long) -> Unit = { ref, event, at -> ReportCrossing.enqueue(context, ref, event, at) }) {
         val rule = store.getString("rule:$id", null)?.let { Rule.decode(id, it) } ?: return
         val c = rule.command
+        if (rule.monitor != null) {
+            if (!trusted) return
+            val event = when (transition) {
+                Geofence.GEOFENCE_TRANSITION_ENTER -> "enter"
+                Geofence.GEOFENCE_TRANSITION_DWELL -> "dwell"
+                Geofence.GEOFENCE_TRANSITION_EXIT -> "leave"
+                else -> return
+            }
+            enqueue(id, event, crossing)
+            return
+        }
         if (!c.leave && transition == Geofence.GEOFENCE_TRANSITION_ENTER) {
             store.edit().putLong("entered:$id", crossing).apply()
             return
@@ -146,7 +227,10 @@ class PlaceReceiver : BroadcastReceiver() {
         }
         val now = System.currentTimeMillis()
         val crossing = event.triggeringLocation?.time?.takeIf { it in 1..now } ?: now
-        event.triggeringGeofences?.forEach { places.deliver(it.requestId, event.geofenceTransition, now, crossing) }
+        event.triggeringGeofences?.forEach { places.deliver(it.requestId, event.geofenceTransition, now, crossing,
+            event.triggeringLocation?.let { location ->
+                location.time in 1..now && !androidx.core.location.LocationCompat.isMock(location)
+            } == true) }
     }
 }
 

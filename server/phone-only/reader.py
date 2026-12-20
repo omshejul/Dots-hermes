@@ -8,7 +8,7 @@ import sys
 
 HOME = Path.home()
 SOCKET = HOME / ".hermes/menaka-reader.sock"
-DENIED = "Use prepare_message for one draft on the phone. Direct sends are disabled."
+DENIED = "Use prepare_message for one explicit phone approval. Direct CLI sends are disabled."
 GOOGLE = ("calendar,contacts,docs,drive,people,sheets,slides,tasks,time,"
           "gmail.messages.search,gmail.search,gmail.get,gmail.thread.get,gmail.attachment,"
           "gmail.url,gmail.history,gmail.labels.list,gmail.labels.get,gmail.drafts.list,gmail.drafts.get")
@@ -46,6 +46,16 @@ def serve():
     # Never accept an executable, working directory, environment or shell fragment.
     try:
         tool, args = json.loads(sys.stdin.buffer.readline(131072))
+        if tool == "phone_proof" and isinstance(args, dict):
+            runner = HOME / ".local/share/hermes-agent/.venv314/bin/python"
+            job = Path(__file__).with_name("dispatch.py")
+            reply = subprocess.run([runner, "-I", job], input=json.dumps(args).encode(),
+                                   capture_output=True, timeout=48, cwd=HOME)
+            out = reply.stdout.strip()
+            if not out or len(out) > 32768:
+                out = b'{"status":"unknown"}'
+            sys.stdout.buffer.write(json.dumps([0, len(out)]).encode() + b"\n" + out)
+            return
         cmd = command(tool, args)
         result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=150,
                                 cwd=HOME / ".hermes/workspace")

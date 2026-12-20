@@ -705,7 +705,7 @@ class GatewayChatRepository(
             helloSentAt = SystemClock.elapsedRealtime()
             val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken)).put("revision", revision)
             if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
-                hello.put("places", true).put("profile_reminders", true).put("device_info", true).put("drafts", true)
+                hello.put("places", true).put("profile_reminders", true).put("device_info", true).put("drafts", true).put("one_time", true)
             }
             if (lastSeq > 0) {
                 val pending = chats.value.values.flatMap { it.messages }
@@ -813,7 +813,7 @@ class GatewayChatRepository(
         lastDraftTurn = turn
         scope.launch(Dispatchers.Main.immediate) {
             if (!current()) return@launch reply(issue("expired"))
-            reply(DraftReview(localAgent, draft, ::current).ask())
+            reply(DraftReview(localAgent, draft, ::current).resolve(context.applicationContext))
         }
     }
 

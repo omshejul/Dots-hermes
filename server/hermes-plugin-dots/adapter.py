@@ -985,6 +985,7 @@ class DotsAdapter(BasePlatformAdapter):
             return
         if kind == "hello":
             self._clients[ws]["device_info"] = frame.get("device_info") is True and self._clients[ws].get("web") is None
+            self._clients[ws]["one_time"] = frame.get("one_time") is True and self._clients[ws].get("web") is None
             self._clients[ws]["drafts"] = frame.get("drafts") is True and self._clients[ws].get("web") is None
             self._clients[ws]["profile_reminders"] = frame.get("profile_reminders") is True and self._clients[ws].get("web") is None
             self._clients[ws]["places"] = frame.get("places") is True
@@ -1041,6 +1042,9 @@ class DotsAdapter(BasePlatformAdapter):
         elif kind == "dot_update":
             if self._dots.update(str(frame.get("id") or ""), frame.get("dot") or {}):
                 await self._push_dots()
+        elif kind == "phone_proof" and hasattr(self, "places") and self._clients[ws].get("web") is None:
+            self._clients[ws]["foreground"] = False
+            await self.places.phone_proof(frame, ws)
         elif kind == "place_message" and hasattr(self, "places") and self._clients[ws].get("web") is None:
             self._clients[ws]["foreground"] = False
             await self.places.message(frame, ws)

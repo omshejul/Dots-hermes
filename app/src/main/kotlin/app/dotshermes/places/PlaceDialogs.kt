@@ -22,6 +22,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.dotshermes.push.reminderAlertsEnabled
 import com.google.android.gms.location.*
 import com.google.android.gms.tasks.CancellationTokenSource
+import kotlinx.coroutines.launch
 
 internal fun PlaceCommand.label(): String {
     val location = if (place == "here") "here" else place.replaceFirstChar { it.uppercase() }
@@ -224,6 +225,7 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
 internal fun PlacesDialog(close: () -> Unit) {
     val app = LocalContext.current.applicationContext
     val places = remember { Places(app) }
+    val cancelScope = rememberCoroutineScope()
     var rules by remember { mutableStateOf(places.rules()) }
     var names by remember { mutableStateOf(places.names()) }
     var status by remember { mutableStateOf("") }
@@ -263,8 +265,10 @@ internal fun PlacesDialog(close: () -> Unit) {
                 Text("Location reminders", style = MaterialTheme.typography.titleSmall)
                 for (rule in rules) {
                     Text(rule.command.task.orEmpty())
-                    Text(rule.command.label() + " · ${rule.radius.toInt()} m" + (if (rule.command.repeat) " · Every time" else " · Once") + rule.command.after.let { if (it.isBlank()) "" else " · After $it" })
-                    TextButton(onClick = { places.remove(rule.id); rules = places.rules() }) { Text("Cancel reminder") }
+                    if (rule.monitor != null) Text(rule.command.place) else Text(rule.command.label() + " · ${rule.radius.toInt()} m" + (if (rule.command.repeat) " · Every time" else " · Once") + rule.command.after.let { if (it.isBlank()) "" else " · After $it" })
+                    TextButton(onClick = { cancelScope.launch {
+                        if (places.cancelMonitor(rule)) rules = places.rules() else status = "Couldn’t confirm cancellation."
+                    } }) { Text(if (rule.monitor == null) "Cancel reminder" else "Cancel message") }
                 }
                 TextButton(onClick = {
                     places.register(rules) { status = if (it) "Monitoring restored." else "Check precise and background location access." }

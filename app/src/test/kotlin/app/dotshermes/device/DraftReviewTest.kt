@@ -123,4 +123,32 @@ class DraftReviewTest {
             review.openOnce(number) { fail("Opened after cancellation") }
         } finally { review.cancel() }
     }
+
+    @Test fun sendsOnlyAfterTheExactReviewAndCannotApproveTwice() {
+        val review = DraftReview("agent", sms.copy(channel = Channel.whatsapp, delivery = "now")) { true }
+        val job = CoroutineScope(Dispatchers.Unconfined).async { review.ask() }
+        try {
+            rule.setContent { DotsTheme(DotPalettes.Sky, dark = false) { DraftPrompt(review) } }
+            rule.onNodeWithText("To $number").assertIsDisplayed()
+            rule.onNodeWithText(text).assertIsDisplayed()
+            assertFalse(job.isCompleted)
+            rule.onNodeWithText("Send now").assertIsEnabled().performClick()
+            rule.onNodeWithText("Send now").performClick()
+            assertEquals("approved", runBlocking { job.await().getString("status") })
+            assertNull(DraftReview.pending.value)
+        } finally { review.cancel() }
+    }
+
+    @Test fun arrivalNeverFallsBackToImmediateIfPlaceMissing() {
+        val review = DraftReview("agent", sms.copy(channel = Channel.whatsapp, delivery = "arrive", place = "home")) { true }
+        val job = CoroutineScope(Dispatchers.Unconfined).async { review.ask() }
+        try {
+            rule.setContent { DotsTheme(DotPalettes.Sky, dark = true) { DraftPrompt(review) } }
+            rule.onNodeWithText("When you arrive at Home").assertIsDisplayed()
+            rule.onNodeWithText("Approve once").assertIsNotEnabled()
+            rule.onNodeWithText("Send now").assertDoesNotExist()
+            rule.onNodeWithText("Cancel").performClick()
+            assertEquals("cancelled", runBlocking { job.await().getString("error") })
+        } finally { review.cancel() }
+    }
 }

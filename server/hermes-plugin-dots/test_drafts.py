@@ -48,7 +48,7 @@ class DraftTest(IsolatedAsyncioTestCase):
             await self.bridge.start(home)
             try:
                 self.bridge.owner_turn(self.phone, "turn1")
-                result = await asyncio.to_thread(tools.prepare_message, "sms", "Sample")
+                result = await asyncio.to_thread(tools.prepare_message, "sms", "Sample", delivery="draft")
                 self.assertEqual("opened", result["status"])
                 self.assertIn("error", await self.bridge.call(self.request))
                 self.assertFalse(self.bridge.pending)
@@ -86,3 +86,31 @@ class DraftTest(IsolatedAsyncioTestCase):
                                            ("sms", "Hi", "Test"), ("whatsapp", "✓" * 2001, ""), ("other", "Hi", "")):
                 self.assertIn("error", tools.prepare_message(channel, body, subject=subject))
             call.assert_not_called()
+
+    async def test_arrival_is_a_private_approval_not_a_reminder_or_a_send_receipt(self):
+        async def push(frame, target):
+            self.assertEqual("draft_request", frame["type"])
+            self.assertIs(target, self.phone)
+            self.assertEqual("arrive", frame["args"]["delivery"])
+            self.assertEqual("home", frame["args"]["place"])
+            self.assertEqual("old", frame["args"]["replace_id"])
+            self.assertNotIn("proof", frame["args"])
+            self.bridge.receive(target, dict(ref=frame["ref"], type="draft_result", result={"status":"scheduled"}))
+
+        self.adapter._push.side_effect = push
+        self.bridge.owner_turn(self.phone, "turn1")
+        request = dict(self.request, channel="whatsapp", delivery="arrive", place="home", replace_id="old", proof="forged")
+        self.assertIn("error", await self.bridge.call(request))
+        self.adapter._clients[self.phone]["one_time"] = True
+        self.bridge.owner_turn(self.phone, "turn1")
+        self.assertEqual("scheduled", (await self.bridge.call(request))["status"])
+        self.assertIn("error", await self.bridge.call(request))
+        self.adapter._push.assert_awaited_once()
+
+    async def test_messaging_tool_rejects_missing_or_conflicting_conditions(self):
+        with patch.object(tools, "_request") as call:
+            for delivery, place in (("arrive", ""), ("now", "home"), ("daily", "home"), ("draft", "home")):
+                self.assertIn("error", tools.prepare_message("whatsapp", "Reached", delivery=delivery, place=place))
+            call.assert_not_called()
+            tools.prepare_message("whatsapp", "Reached", delivery="arrive", place="home")
+            self.assertEqual("home", call.call_args.args[0]["place"])

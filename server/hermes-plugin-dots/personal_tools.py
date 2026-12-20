@@ -19,18 +19,25 @@ DeviceSection = Literal["status", "usage", "location", "places", "screen"]
 
 @app.tool()
 def prepare_message(channel: Literal["whatsapp", "sms", "email"], body: str,
-                    recipient: str = "", subject: str = "") -> dict:
-    """Prepare one message for Shruti to review and send on her phone, only at her current request.
-    Supply one verified international number (+country code), SMS number or email address.
-    Leave recipient empty to let her pick a contact privately on Android. Subject is email only.
-    The phone asks before opening the composer. Only Shruti can press Send there.
-    This never reports a send or delivery. Do not retry, schedule or use another route."""
+                    recipient: str = "", subject: str = "", delivery: Literal["now","arrive","leave","draft"] = "now",
+                    place: str = "", replace_id: str = "") -> dict:
+    """Request Shruti's approval on her phone for one exact message, only on her current private request.
+    Use a verified international phone number or email, or omit recipient for the contact picker. Include an email subject.
+    For "WhatsApp Om when I get home", propose a short arrival text, delivery=arrive, place=home.
+    For a location send use a saved place. To replace an existing one-off reminder, list it first and pass replace_id.
+    Use draft only to open the external composer. Scheduled means approved for one event in 24h. Submitted is not delivered.
+    Never substitute a reminder, retry or use another route if approval fails or expires."""
+    if (delivery not in ("now","arrive","leave","draft") or len(place) > 40 or
+            ((delivery in ("arrive","leave")) != bool(place.strip())) or (replace_id and not place.strip())):
+        return {"error": "Use a saved place only for an arrival or departure."}
+    if channel == "email" and delivery != "draft" and not subject.strip():
+        return {"error": "Include a subject for email approval."}
     if channel not in ("whatsapp", "sms", "email") or not body.strip() or len(body.encode()) > 6000:
         return {"error": "Choose one channel and a nonempty message up to 6000 UTF-8 bytes."}
     if len(recipient) > 254 or len(subject) > 180 or (subject and channel != "email"):
         return {"error": "Use one address and an optional email subject up to 180 characters."}
     return _request(dict(tool="prepare_message", channel=channel, recipient=recipient.strip(),
-                         subject=subject, body=body))
+                         subject=subject, body=body, delivery=delivery, place=place.strip(), replace_id=replace_id))
 
 
 @app.tool(structured_output=False)
@@ -85,7 +92,7 @@ def location_reminder(action: Literal["list", "save", "add", "edit", "cancel"],
                       place: str = "", task: str = "", transition: Literal["arrive", "leave"] = "arrive",
                       repeat: bool = False, after: str = "", id: str = "", urgent: bool = False, description: str = "",
                    question: str = "", options: list[str] | None = None) -> dict:
-    """When setting a ringing alarm, supply a task-specific question for after Stop and 2-4 short reply options. Use urgent=true only for requested ringing alarms, with task as title and description as detail. For location requests in any language including Hinglish. List saved names and location reminders.
+    """When setting a ringing alarm, supply a task-specific question for after Stop and 2-4 short reply options. Use urgent=true only for requested ringing alarms, with task as title and description as detail. For private reminders in any language including Hinglish. To contact someone else use prepare_message. List saved names and location reminders.
     Save opens phone setup for a named place. Add uses a saved name or 'here' for a temporary point.
     For "text me when I leave work" use add, place work, leave, task "You’ve left work." No need to ask what to say.
     Use task as the exact friendly text sent in Menaka chat. For an unknown place name call add directly:
@@ -120,7 +127,7 @@ def _request(args):
     device = args.get("tool") == "get_device_info"
     try:
         with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(85 if device or args.get("tool") == "prepare_message" else 50)
+            client.settimeout(97 if args.get("tool") == "prepare_message" else 85 if device else 50)
             client.connect(str(HOME / ".hermes/menaka-places.sock"))
             client.sendall(json.dumps(args, ensure_ascii=False).encode() + b"\n")
             with client.makefile("rb") as stream:
