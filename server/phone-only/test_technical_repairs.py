@@ -1,0 +1,188 @@
+import fcntl
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import technical_repairs as broker
+
+THREAD = "mcp:03d17e0f-ae7a-4ad0-b040-000000000001"
+CONSULT = dict(action="consult", component="mcp", operation="read", symptom="timeout")
+REPORT = dict(action="report", code="switch_protocol_mismatch")
+ADVICE = "Verify with a synthetic fixture."
+
+
+class TechnicalRepairs(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.pin = self.root / "technical-repairs.json"
+        self.pin.write_text(json.dumps({"thread_id": THREAD}))
+        self.pin.chmod(0o600)
+        for key, value in (("HOME", self.root), ("CONFIG", self.pin), ("DB", self.root / "repairs.db")):
+            self.mock(patch.object(broker, key, value))
+        self.sleep = self.mock(patch.object(broker.time, "sleep"))
+        self.run = self.mock(patch.object(subprocess, "run", side_effect=self.command))
+        self.info = dict(threadId=THREAD, pendingRequestCount=0, status="completed", archived=False,
+                         settled=False, runtimeMode="full-access", model="synthetic")
+        self.sent, self.messages = [], []
+        self.guard_error = self.send_error = None
+        self.respond = True
+
+    def mock(self, patcher):
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def command(self, cmd, **kwargs):
+        self.assertLessEqual(kwargs["timeout"], 4)
+        self.assertTrue(kwargs["check"] and kwargs["capture_output"])
+        self.assertEqual(kwargs["cwd"], self.root)
+        if cmd == [self.root / ".codex/bin/automation-usage-allowed", "--quiet"]:
+            if self.guard_error:
+                raise self.guard_error
+            return subprocess.CompletedProcess(cmd, 0)
+        prefix = [self.root / ".local/bin/t3", "thread"]
+        if cmd[2] == "show":
+            self.assertEqual(cmd, prefix + ["show", self.info["threadId"], "--messages", "8", "--json"])
+            value = dict(thread=self.info, messages=self.messages)
+        else:
+            self.assertEqual(cmd, prefix + ["send", self.info["threadId"], "-", "--json"])
+            prompt = kwargs["input"].decode()
+            self.sent.append(prompt)
+            run = "run-" + str(len(self.sent))
+            marker = re.search(r"MENAKA-[0-9a-f]{32}\n", prompt)[0]
+            self.messages.append(dict(role="user", runId=run, text=prompt))
+            if self.respond:
+                self.messages.append(dict(role="assistant", runId=run, text=marker + ADVICE))
+            if self.send_error:
+                raise self.send_error
+            value = dict(threadId=self.info["threadId"], projectId="synthetic", runId=run)
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(value).encode())
+
+    def test_consult_then_follow_up_and_no_replay(self):
+        first = broker.handle(CONSULT)
+        self.assertEqual(first["advice"], ADVICE)
+        self.assertEqual(broker.handle(CONSULT), first)
+        self.assertEqual(broker.handle(dict(action="status", id=first["id"])), first)
+        second = dict(action="follow_up", outcome="still_failing", id=first["id"])
+        reply = broker.handle(second)
+        self.assertNotEqual(reply["id"], first["id"])
+        self.assertEqual(broker.handle(second), reply)
+        self.assertEqual(broker.handle(dict(second, outcome="resolved")), {"status": "invalid"})
+        third = dict(action="follow_up", outcome="verified_defect", id=reply["id"])
+        self.assertEqual(broker.handle(third)["advice"], ADVICE)
+        self.assertEqual(len(self.sent), 3)
+        for prompt, request in zip(self.sent, (CONSULT, second, third)):
+            self.assertEqual(json.loads(prompt.split("\n\n")[-1]), request)
+            self.assertIn("automation-usage-allowed --quiet", prompt)
+            self.assertIn("before substantial additional work", prompt)
+            self.assertIn("no authorization", prompt)
+        self.assertEqual(sum(c.args[0][-1] == "--quiet" for c in self.run.call_args_list), 3)
+
+    def test_late_reply_must_match_id_role_thread_and_run(self):
+        self.respond = False
+        pending = broker.handle(CONSULT)
+        self.assertEqual(pending["status"], "pending")
+        self.assertEqual(self.sleep.call_count, 2)
+        status = dict(action="status", id=pending["id"])
+        self.assertEqual(broker.handle(dict(status, action="follow_up", outcome="resolved")), pending)
+        marker = "MENAKA-" + pending["id"] + "\n"
+        valid = dict(role="assistant", runId="run-1", text=marker + ADVICE)
+        self.messages.extend([dict(valid, role="user"), dict(valid, runId="other"), dict(valid, text=ADVICE),
+                              dict(valid, text=marker + "a" * 1001), dict(valid, sourceThreadId="other")])
+        self.assertEqual(broker.handle(status), pending)
+        self.messages.append(valid)
+        self.info["status"] = "running"
+        self.assertEqual(broker.handle(status), pending)
+        self.info["status"] = "completed"
+        self.assertEqual(broker.handle(status), dict(status="answered", id=pending["id"], advice=ADVICE))
+        self.assertEqual(len(self.sent), 1)
+
+    def test_lost_receipt_uses_matching_user_run_and_never_repeats_send(self):
+        self.send_error = subprocess.TimeoutExpired("t3", 4)
+        pending = broker.handle(CONSULT)
+        self.assertEqual(pending["status"], "pending")
+        original = self.messages.pop(0)
+        self.assertEqual(broker.handle(CONSULT), pending)
+        self.messages.insert(0, original)
+        self.assertEqual(broker.handle(dict(action="status", id=pending["id"]))["advice"], ADVICE)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_denied_or_unavailable_guard_is_silent(self):
+        for error in (FileNotFoundError(), subprocess.TimeoutExpired("guard", 4), subprocess.CalledProcessError(1, "guard")):
+            self.guard_error = error
+            for request in (CONSULT, REPORT):
+                self.assertEqual(broker.handle(request), {"status": "skipped"})
+        self.assertEqual(self.run.call_count, 6)
+        self.assertFalse(self.sent)
+
+    def test_follow_up_rechecks_usage_and_cannot_cross_a_repin(self):
+        first = broker.handle(CONSULT)
+        follow = dict(action="follow_up", id=first["id"], outcome="still_failing")
+        self.guard_error = FileNotFoundError()
+        self.assertEqual(broker.handle(follow), {"status": "skipped"})
+        self.pin.write_text(json.dumps(dict(thread_id="mcp:other")))
+        self.assertEqual(broker.handle(follow), {"status": "invalid"})
+        self.assertEqual(broker.handle(dict(action="status", id=first["id"])), {"status": "invalid"})
+        self.assertEqual(len(self.sent), 1)
+
+    def test_busy_pending_and_wrong_threads_never_dispatch(self):
+        for changes in (dict(status="running"), dict(status="waiting"), dict(pendingRequestCount=1),
+                        dict(pendingQuestionRequestIds=["q"]), dict(activeRunId="run"), dict(waitingForInput=True)):
+            with patch.dict(self.info, changes):
+                self.assertEqual(broker.handle(CONSULT), {"status": "busy"})
+        for changes in (dict(archived=True), dict(settled=True), dict(runtimeMode="auto"), dict(readOnly=True)):
+            with patch.dict(self.info, changes), self.assertRaises(ValueError):
+                broker.handle(REPORT)
+        with patch.object(broker, "t3", return_value=dict(thread=dict(self.info, threadId="other"), messages=[])) as t3:
+            with self.assertRaises(ValueError):
+                broker.handle(CONSULT)
+            t3.assert_called_once_with("show", THREAD, "--messages", "8")
+        with self.pin.open() as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX)
+            self.assertEqual(broker.handle(CONSULT), {"status": "busy"})
+        self.assertFalse(self.sent)
+
+    def test_reject_non_technical_or_unbound_input_before_cli(self):
+        for request in (dict(CONSULT, component="private chat"), dict(CONSULT, operation="send"),
+                        dict(CONSULT, symptom="user@example.invalid"), dict(CONSULT, thread_id="other"),
+                        dict(CONSULT, text="example"), dict(REPORT, code="other"), dict(REPORT, executable="t3"),
+                        dict(REPORT, recipient="private"), dict(action="status", id="a" * 32),
+                        dict(action="follow_up", id="a" * 32, outcome="verified_defect"), {}, None):
+            self.assertEqual(broker.handle(request), {"status": "invalid"})
+        self.run.assert_not_called()
+
+    def test_private_pin_required(self):
+        for mode in (0o400, 0o644, 0o660, 0o700):
+            self.pin.chmod(mode)
+            with self.assertRaises(ValueError):
+                broker.handle(CONSULT)
+        self.pin.chmod(0o600)
+        for target in ("--help", "", "other\ncommand", "unescaped%xx", "a/b"):
+            self.pin.write_text(json.dumps(dict(thread_id=target)))
+            with self.assertRaises(ValueError):
+                broker.handle(CONSULT)
+        target = self.pin.rename(self.root / "other")
+        self.pin.symlink_to(target)
+        with self.assertRaises(OSError):
+            broker.handle(CONSULT)
+        self.run.assert_not_called()
+
+    def test_report_private_code_only_with_hourly_limit_and_escaped_pin(self):
+        self.info["threadId"] = "thread:example_id:%3F%2f"
+        self.pin.write_text(json.dumps(dict(thread_id=self.info["threadId"])))
+        with patch.object(broker.time, "time", return_value=1000):
+            broker.handle(REPORT)
+        with patch.object(broker.time, "time", return_value=4599):
+            broker.handle(REPORT)
+        self.assertEqual(len(self.sent), 1)
+        with patch.object(broker.time, "time", return_value=4600):
+            broker.handle(REPORT)
+        self.assertEqual(len(self.sent), 2)
+        self.sleep.assert_not_called()
+        for prompt in self.sent:
+            self.assertEqual(json.loads(prompt.split("\n\n")[-1]), REPORT)

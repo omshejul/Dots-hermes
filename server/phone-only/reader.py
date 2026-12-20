@@ -46,6 +46,15 @@ def serve():
     # Never accept an executable, working directory, environment or shell fragment.
     try:
         tool, args = json.loads(sys.stdin.buffer.readline(131072))
+        if tool == "technical_repair" and isinstance(args, dict):
+            job = Path(__file__).with_name("technical_repairs.py")
+            reply = subprocess.run(["/usr/bin/python3", "-I", job], input=json.dumps(args).encode(),
+                                   capture_output=True, timeout=28, cwd=HOME)
+            out = reply.stdout.strip()
+            if reply.returncode or not out or len(out) > 8192:
+                out = b'{"status":"unavailable"}'
+            sys.stdout.buffer.write(json.dumps([0, len(out)]).encode() + b"\n" + out)
+            return
         if tool == "phone_proof" and isinstance(args, dict):
             runner = HOME / ".local/share/hermes-agent/.venv314/bin/python"
             job = Path(__file__).with_name("dispatch.py")

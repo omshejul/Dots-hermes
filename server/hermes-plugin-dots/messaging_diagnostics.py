@@ -1,15 +1,12 @@
-"""Best-effort protocol diagnostics. Never accept chat or request data."""
+"""Private technical requests and best-effort, code-only protocol evidence."""
 import fcntl
-import hmac
-from http.client import HTTPSConnection
 import json
 import os
 from pathlib import Path
-import stat
+import socket
 from tempfile import NamedTemporaryFile
 from threading import Lock, Thread
 import time
-from urllib.parse import urlsplit
 import uuid
 
 
@@ -39,11 +36,10 @@ def report(code: str) -> None:
 def _worker(code):
     try:
         home = Path.home() / ".hermes"
-        body = _record(home / "messaging-diagnostics", code)
-        if body:
-            _post(home / "messaging-diagnostics.json", body)
+        if _record(home / "messaging-diagnostics", code):
+            technical_request({"action": "report", "code": code})
     except Exception:
-        # Exceptions can contain endpoint, credential or response data.
+        # Never log private diagnostics or interfere with the caller.
         pass
     finally:
         _busy[code].release()
@@ -72,30 +68,25 @@ def _record(folder, code):
         except Exception:
             Path(tmp.name).unlink(missing_ok=True)
             raise
-        return body
+        return True
     finally:
         os.close(directory)
 
 
-def _post(path, body):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as config:
-        info = os.fstat(config.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_size > 8192:
-            return
-        settings = json.loads(config.read(8192))
-    url, secret = settings["url"], settings["secret"]
-    if not isinstance(url, str) or not isinstance(secret, str) or not secret.strip():
-        return
-    target = urlsplit(url)
-    if target.scheme != "https" or not target.hostname or target.username is not None or target.fragment:
-        return
-    signature = hmac.new(secret.encode(), body, "sha256").hexdigest()
-    client = HTTPSConnection(target.hostname, target.port, timeout=3)
+def technical_request(args):
+    """The restricted reader owns the pin, usage check, dispatch and reply matching."""
     try:
-        route = (target.path or "/") + ("?" + target.query if target.query else "")
-        client.request("POST", route, body=body, headers={
-            "User-Agent": "Menaka/1.0", "Content-Type": "application/json",
-            "X-Menaka-Signature": "sha256=" + signature})
-        client.getresponse().close()  # No redirects, retries or response body.
-    finally:
-        client.close()
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(30)
+            conn.connect(str(Path.home() / ".hermes/menaka-reader.sock"))
+            conn.sendall(json.dumps(["technical_repair", args]).encode() + b"\n")
+            with conn.makefile("rb") as stream:
+                code, size = json.loads(stream.readline(128))
+                if code == 0 and type(size) is int and 0 < size <= 8192:
+                    raw = stream.read(size)
+                    reply = json.loads(raw)
+                    if len(raw) == size and isinstance(reply, dict) and "status" in reply:
+                        return {k: reply[k] for k in ("status", "id", "advice") if k in reply}
+    except (OSError, ValueError, TypeError):
+        pass
+    return {"status": "unavailable"}
