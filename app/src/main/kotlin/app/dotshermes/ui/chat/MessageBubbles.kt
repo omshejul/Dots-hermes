@@ -7,6 +7,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
@@ -19,7 +20,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material3.Icon
@@ -58,7 +63,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.runtime.State
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
@@ -74,10 +78,38 @@ import androidx.compose.ui.res.stringResource
 import app.dotshermes.R
 import app.dotshermes.ui.formatTime
 import app.dotshermes.ui.DotAppearance
+import kotlin.math.abs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
+
+/** One offset for the whole chat. Only the return trip is animated. */
+internal class TimestampReveal(private val scope: CoroutineScope, private val width: Float) {
+    private var settling: Job? = null
+    var offset by mutableFloatStateOf(0f)
+        private set
+    val fraction get() = offset / width
+
+    fun dragBy(dx: Float) {
+        settling?.cancel()
+        settling = null
+        // Discard overtravel so the first pixel back moves the timestamps, even after a long pull.
+        offset = (offset - dx).coerceIn(0f, width)
+    }
+
+    fun release() {
+        if (offset == 0f) return
+        settling = scope.launch {
+            animate(offset, 0f, animationSpec = spring(dampingRatio = 1f, stiffness = 800f, visibilityThreshold = 0.5f)) { value, _ ->
+                offset = value
+            }
+        }
+    }
+}
 
 @Composable
-fun MessageRow(
+internal fun MessageRow(
     headerHeightPx: Int,
     row: ChatRow.Bubble,
     onReact: (String) -> Unit,
@@ -92,20 +124,32 @@ fun MessageRow(
     speakerLook: DotAppearance? = null,
     onMenu: (MessageTarget) -> Unit,
     onReply: (String) -> Unit,
-    timeReveal: State<Float>,
-    onPeekTimes: (Boolean) -> Unit,
+    timeReveal: TimestampReveal,
 ) {
     val message = row.message
     val fromUser = message.sender == Sender.User
     val body = (message.content as? MessageContent.Text)?.text
     val latestBody by rememberUpdatedState(body)
     val reply by rememberUpdatedState(onReply)
-    val peek by rememberUpdatedState(onPeekTimes)
-    val showingTimes by remember(timeReveal) { derivedStateOf { timeReveal.value > 0f } }
+    val showingTimes by remember(timeReveal) { derivedStateOf { timeReveal.offset > 0f } }
     val time = formatTime(message.sentAt)
     val receipt = if (row.showReceipt) receiptLabel(message) else null
     val labelStyle = MaterialTheme.typography.labelSmall
     val labelColor = Ink.Primary.copy(alpha = 0.62f)
+    val footer: (@Composable () -> Unit)? = if (!row.showTime && receipt == null) null else {
+        @Composable {
+            val label = when {
+                receipt == null -> time
+                !row.showTime -> receipt
+                else -> "$time · $receipt"
+            }
+            val ink = if (fromUser) LocalDotPalette.current.onBase.copy(alpha = 0.92f) else labelColor
+            Text(label, style = labelStyle, color = ink,
+                modifier = Modifier.padding(top = 2.dp)
+                    .graphicsLayer { alpha = (1f - 2f * timeReveal.fraction).coerceAtLeast(0f) }
+                    .then(if (showingTimes) Modifier.clearAndSetSemantics {} else Modifier))
+        }
+    }
     val haptic = LocalHapticFeedback.current
     val threshold = with(LocalDensity.current) { 60.dp.toPx() }
     var drag by remember(message.id) { mutableFloatStateOf(0f) }
@@ -115,29 +159,25 @@ fun MessageRow(
     var released by remember { mutableFloatStateOf(0f) }
     fun displacement() = if (dragging) drag else released * settle
     val showReply by remember { derivedStateOf { dragging || settle > 0.01f } }
-    val swipe = Modifier.pointerInput(message.id, threshold) {
-        var signalled = false
-        var left: Boolean? = null
-        var peeking = false
-        fun finish(commit: Boolean) {
-            if (peeking) peek(false)
-            peeking = false
-            released = drag
-            drag = 0f
-            if (commit && released >= threshold) latestBody?.let { reply(it) }
-        }
-        try {
-            detectHorizontalDragGestures(
-                onDragStart = { signalled = false; left = null },
-                onDragCancel = { finish(false) },
-                onDragEnd = { finish(true) },
-            ) { change, dx ->
-                change.consume()
-                // Lock the direction until lift-off. Returning from a peek must never quote a message.
-                if (left == null) left = dx < 0f
-                if (left == true) {
-                    if (!peeking) peek(true)
-                    peeking = true
+    val swipe = Modifier.pointerInput(message.id, threshold, timeReveal) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var initial = 0f
+            var vertical = false
+            val start = awaitTouchSlopOrCancellation(down.id) { change, over ->
+                if (abs(over.y) > abs(over.x)) vertical = true
+                if (!vertical && abs(over.x) > abs(over.y)) {
+                    initial = over.x
+                    change.consume()
+                }
+            } ?: return@awaitEachGesture
+
+            // Choose one action per touch. Reversing a peek can never quote the message.
+            val peeking = initial < 0f
+            var signalled = false
+            fun move(dx: Float) {
+                if (peeking) {
+                    timeReveal.dragBy(dx)
                 } else if (latestBody != null) {
                     drag = (drag + dx).coerceIn(0f, threshold * 1.4f)
                     if (!signalled && drag >= threshold) {
@@ -146,8 +186,18 @@ fun MessageRow(
                     }
                 }
             }
-        } finally {
-            if (peeking) peek(false)
+            try {
+                move(initial)
+                val lifted = horizontalDrag(start.id) { change ->
+                    move(change.positionChange().x)
+                    change.consume()
+                }
+                if (lifted && !peeking && drag >= threshold) latestBody?.let { reply(it) }
+            } finally {
+                if (peeking) timeReveal.release()
+                released = drag
+                drag = 0f
+            }
         }
     }
     Box(Modifier.fillMaxWidth().then(swipe)) {
@@ -165,10 +215,10 @@ fun MessageRow(
                 val bubble = measurable.measure(constraints)
                 val space = constraints.maxWidth - bubble.width
                 val x = if (fromUser) space else 0
-                val shift = (76.sp.toPx() - (space - x)).coerceAtLeast(0f)
+                val rightGap = space - x
                 layout(constraints.maxWidth, bubble.height) {
                     bubble.placeWithLayer(x, 0) {
-                        translationX = displacement() - shift * timeReveal.value
+                        translationX = displacement() - (timeReveal.offset - rightGap).coerceAtLeast(0f)
                     }
                 }
             }.padding(top = if ((row.groupedWithPrev || row.afterTools) && speakerLook == null) 4.dp else 12.dp),
@@ -176,33 +226,26 @@ fun MessageRow(
         ) {
             speakerLook?.let { SpeakerHeader(it) }
             when (val content = message.content) {
-                is MessageContent.Text -> TextBubble(headerHeightPx, message, content.text, fromUser, row.groupedWithPrev, row.groupedWithNext, onReact, onMenu)
-                is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f))
-                is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f))
-                is MessageContent.Clarify -> ClarifyCard(content, onClarify, Modifier.fillMaxWidth(0.86f))
-                is MessageContent.Voice -> VoiceBubble(message.id, content, fromUser, playback, onToggleVoice, onSeekVoice)
-                is MessageContent.File -> attachments?.let { FileBubble(message.id, content, fromUser, it) }
-                is MessageContent.Takeover -> TakeoverCard(content, onTakeover, Modifier.fillMaxWidth(0.86f))
-            }
-            if (row.showTime || receipt != null) {
-                val label = when {
-                    receipt == null -> time
-                    !row.showTime -> receipt
-                    else -> "$time · $receipt"
-                }
-                Text(label, style = labelStyle, color = labelColor,
-                    modifier = Modifier.padding(horizontal = 6.dp).padding(top = 2.dp)
-                        .graphicsLayer { alpha = 1f - timeReveal.value }
-                        .then(if (showingTimes) Modifier.clearAndSetSemantics {} else Modifier))
+                is MessageContent.Text -> TextBubble(headerHeightPx, message, content.text, fromUser,
+                    row.groupedWithPrev, row.groupedWithNext, onReact, onMenu, footer)
+                is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f), footer)
+                is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f), footer)
+                is MessageContent.Clarify -> ClarifyCard(content, onClarify, Modifier.fillMaxWidth(0.86f), footer)
+                is MessageContent.Voice -> VoiceBubble(message.id, content, fromUser, playback, onToggleVoice, onSeekVoice, footer)
+                is MessageContent.File -> attachments?.let { FileBubble(message.id, content, fromUser, it, footer) }
+                is MessageContent.Takeover -> TakeoverCard(content, onTakeover, Modifier.fillMaxWidth(0.86f), footer)
             }
         }
         if (showingTimes) {
+            // Keep the start of the timestamp just behind the moving edge, even for a short 24-hour label.
             Column(Modifier.align(Alignment.CenterEnd).graphicsLayer {
-                alpha = timeReveal.value
-                translationX = 76.sp.toPx() * (1f - timeReveal.value)
-            }, horizontalAlignment = Alignment.End) {
+                alpha = (timeReveal.fraction * 1.5f).coerceAtMost(1f)
+                translationX = size.width + 10.dp.toPx() - timeReveal.offset
+            }) {
                 Text(time, style = labelStyle, color = labelColor)
-                if (receipt != null) Text(receipt, style = labelStyle, color = labelColor)
+                // The inline receipt has fully faded out at halfway. Never paint Read twice.
+                if (receipt != null) Text(receipt, style = labelStyle, color = labelColor,
+                    modifier = Modifier.graphicsLayer { alpha = (2f * timeReveal.fraction - 1f).coerceAtLeast(0f) })
             }
         }
     }
@@ -230,6 +273,7 @@ private fun TextBubble(
     groupedWithNext: Boolean,
     onReact: (String) -> Unit,
     onMenu: (MessageTarget) -> Unit,
+    footer: (@Composable () -> Unit)?,
 ) {
     val palette = LocalDotPalette.current
 
@@ -301,6 +345,7 @@ private fun TextBubble(
                         style = MaterialTheme.typography.labelLarge, color = if (fromUser) ink else palette.deep,
                         modifier = Modifier.clickable { pending = !expanded; expanded = !expanded }.padding(top = 10.dp, bottom = 4.dp, end = 12.dp))
                 }
+                footer?.invoke()
             }
         }
         if (reactions.isNotEmpty()) {

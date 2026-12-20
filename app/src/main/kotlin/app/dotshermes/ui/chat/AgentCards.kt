@@ -59,7 +59,7 @@ private fun Modifier.agentCard() = this
 
 /** Travail de fond de l'agent : barre de progression + étapes, mise à jour en direct. */
 @Composable
-fun TaskCard(task: MessageContent.Task, modifier: Modifier = Modifier) {
+fun TaskCard(task: MessageContent.Task, modifier: Modifier = Modifier, footer: (@Composable () -> Unit)? = null) {
     val palette = LocalDotPalette.current
     val progress by animateFloatAsState(task.doneCount / task.steps.size.toFloat(), tween(600), label = "task-progress")
 
@@ -89,6 +89,7 @@ fun TaskCard(task: MessageContent.Task, modifier: Modifier = Modifier) {
             modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
         )
         task.steps.forEach { StepRow(it) }
+        footer?.invoke()
     }
 }
 
@@ -116,7 +117,7 @@ private fun StepRow(step: TaskStep) {
 
 /** Demande de feu vert : l'agent n'agit qu'après réponse, et la carte garde la décision visible. */
 @Composable
-fun ApprovalCard(approval: MessageContent.Approval, onAnswer: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+fun ApprovalCard(approval: MessageContent.Approval, onAnswer: (Boolean) -> Unit, modifier: Modifier = Modifier, footer: (@Composable () -> Unit)? = null) {
     val palette = LocalDotPalette.current
     val pending = approval.status == ApprovalStatus.Pending
 
@@ -156,12 +157,13 @@ fun ApprovalCard(approval: MessageContent.Approval, onAnswer: (Boolean) -> Unit,
                 ApprovalStatus.Declined -> StatusLine(Icons.Rounded.Cancel, stringResource(R.string.approval_declined), Ink.Secondary)
             }
         }
+        footer?.invoke()
     }
 }
 
 /** Question de l'agent (outil `clarify`) : un bouton par choix, ou réponse libre dans le fil. */
 @Composable
-fun ClarifyCard(clarify: MessageContent.Clarify, onAnswer: (String) -> Unit, modifier: Modifier = Modifier) {
+fun ClarifyCard(clarify: MessageContent.Clarify, onAnswer: (String) -> Unit, modifier: Modifier = Modifier, footer: (@Composable () -> Unit)? = null) {
     val palette = LocalDotPalette.current
     Column(modifier.agentCard()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -185,6 +187,7 @@ fun ClarifyCard(clarify: MessageContent.Clarify, onAnswer: (String) -> Unit, mod
                 }
             }
         }
+        footer?.invoke()
     }
 }
 
@@ -199,7 +202,7 @@ private fun StatusLine(icon: ImageVector, label: String, color: Color) {
 
 /** L'agent est bloqué sur une page et attend : un bouton ouvre son écran directement en prise en main. */
 @Composable
-fun TakeoverCard(takeover: MessageContent.Takeover, onTakeover: () -> Unit, modifier: Modifier = Modifier) {
+fun TakeoverCard(takeover: MessageContent.Takeover, onTakeover: () -> Unit, modifier: Modifier = Modifier, footer: (@Composable () -> Unit)? = null) {
     val palette = LocalDotPalette.current
     Column(modifier.agentCard()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -225,5 +228,6 @@ fun TakeoverCard(takeover: MessageContent.Takeover, onTakeover: () -> Unit, modi
         } else {
             StatusLine(Icons.Rounded.CheckCircle, stringResource(R.string.takeover_resumed), Ink.Success)
         }
+        footer?.invoke()
     }
 }

@@ -63,7 +63,13 @@ class AttachmentControls(
  * les autres fichiers prennent la forme d'une carte nom + taille. Un tap ouvre le fichier.
  */
 @Composable
-fun FileBubble(messageId: String, attachment: MessageContent.File, fromUser: Boolean, controls: AttachmentControls) {
+fun FileBubble(
+    messageId: String,
+    attachment: MessageContent.File,
+    fromUser: Boolean,
+    controls: AttachmentControls,
+    footer: (@Composable () -> Unit)? = null,
+) {
     val palette = LocalDotPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -92,17 +98,15 @@ fun FileBubble(messageId: String, attachment: MessageContent.File, fromUser: Boo
         }
     }
 
-    Column(horizontalAlignment = if (fromUser) Alignment.End else Alignment.Start) {
+    val container = if (fromUser) palette.base else Ink.Fill
+    val ink = if (fromUser) palette.onBase else Ink.Primary
+    Column(
+        Modifier.widthIn(max = if (attachment.isImage) 240.dp else 280.dp)
+            .clip(RoundedCornerShape(20.dp)).background(container).clickable(onClick = ::open)
+    ) {
         if (attachment.isImage) {
             val image = preview
-            Box(
-                Modifier
-                    .widthIn(max = 240.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Ink.Fill)
-                    .clickable(onClick = ::open),
-                contentAlignment = Alignment.Center,
-            ) {
+            Box(Modifier.background(Ink.Fill), contentAlignment = Alignment.Center) {
                 if (image != null) {
                     Image(image, attachment.name, Modifier.width(240.dp).aspectRatio(image.width / image.height.toFloat()), contentScale = ContentScale.Crop)
                 } else {
@@ -112,15 +116,8 @@ fun FileBubble(messageId: String, attachment: MessageContent.File, fromUser: Boo
                 }
             }
         } else {
-            val container = if (fromUser) palette.base else Ink.Fill
-            val ink = if (fromUser) palette.onBase else Ink.Primary
             Row(
-                modifier = Modifier
-                    .widthIn(max = 280.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(container)
-                    .clickable(onClick = ::open)
-                    .padding(start = 10.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                modifier = Modifier.padding(start = 10.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -144,13 +141,14 @@ fun FileBubble(messageId: String, attachment: MessageContent.File, fromUser: Boo
                 }
             }
         }
-        if (attachment.caption.isNotBlank()) {
-            Text(
-                attachment.caption,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Ink.Primary,
-                modifier = Modifier.widthIn(max = 280.dp).padding(top = 4.dp, start = 6.dp, end = 6.dp),
-            )
+        if (!attachment.isImage || attachment.caption.isNotBlank() || footer != null) {
+            Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 7.dp)) {
+                if (attachment.caption.isNotBlank()) {
+                    Text(attachment.caption, style = MaterialTheme.typography.bodyMedium, color = ink,
+                        modifier = Modifier.padding(top = 6.dp))
+                }
+                footer?.invoke()
+            }
         }
     }
 }

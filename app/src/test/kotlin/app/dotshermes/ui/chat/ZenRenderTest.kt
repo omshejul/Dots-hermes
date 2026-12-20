@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import app.dotshermes.ui.theme.Ink
 import androidx.compose.runtime.*
@@ -304,33 +305,126 @@ class ZenRenderTest {
                 rule.onNodeWithText(app.getString(R.string.receipt_read)).assertDoesNotExist()
             }
             rule.onNodeWithText(time).assertIsDisplayed()
-            captureView(view, "times-$mode")
-            val bubble = rule.onNodeWithText("See you at the gate")
-            val before = bubble.getUnclippedBoundsInRoot()
-            if (mode) {
-                bubble.performTouchInput { swipeLeft() }
-            } else {
-                bubble.performTouchInput {
-                    down(center)
-                    moveBy(androidx.compose.ui.geometry.Offset(-55f, 0f))
-                }
-                rule.mainClock.advanceTimeBy(1500)
-                rule.onAllNodesWithText(time).assertCountEquals(3)
-                bubble.performTouchInput {
-                    moveBy(androidx.compose.ui.geometry.Offset(105f, 0f))
-                    up()
-                }
+            val outgoing = rule.onNodeWithText("Perfect!")
+            val read = app.getString(R.string.receipt_read)
+            val before = outgoing.getUnclippedBoundsInRoot()
+            fun checkFooter(text: String, label: String) {
+                val pill = rule.onNodeWithText(text).getUnclippedBoundsInRoot()
+                val body = rule.onNodeWithText(text, useUnmergedTree = true).getUnclippedBoundsInRoot()
+                val footer = rule.onNodeWithText(label, useUnmergedTree = true).getUnclippedBoundsInRoot()
+                Assert.assertEquals(body.left, footer.left)
+                Assert.assertTrue(footer.top >= body.bottom && footer.bottom < pill.bottom && footer.left > pill.left)
             }
-            rule.mainClock.advanceTimeBy(300)
+            checkFooter("Perfect!", "$next · $read")
+            checkFooter("I’ll bring the tickets", time)
+            captureView(view, "times-$mode")
+
+            val root = rule.onRoot()
+            val touch = rule.onNodeWithText("See you at the gate").fetchSemanticsNode().boundsInRoot.center
+            fun pull(dx: Float) = root.performTouchInput { moveBy(Offset(dx, 0f)) }
+            fun shift() = (before.left - outgoing.getUnclippedBoundsInRoot().left).value
+            fun checkClosed() {
+                Assert.assertEquals(before, outgoing.getUnclippedBoundsInRoot())
+                rule.onNodeWithText(time).assertIsDisplayed()
+                rule.onNodeWithText("$next · $read").assertIsDisplayed()
+                rule.onNodeWithText(next).assertDoesNotExist()
+                rule.onNodeWithText("Replying to").assertDoesNotExist()
+            }
+
+            root.performTouchInput { down(touch) }
+            pull(-34f)
+            val partial = shift()
+            Assert.assertTrue("expected a partial drag, got $partial", partial in 1f..34f)
+            pull(-20f)
+            Assert.assertEquals(partial + 20f, shift(), 1f)
+            val timestampX = rule.onNodeWithText(next).getUnclippedBoundsInRoot().left
+            captureView(view, "partial-$mode")
+            pull(9f)
+            Assert.assertEquals(partial + 11f, shift(), 1f)
+            Assert.assertEquals(timestampX + 9.dp, rule.onNodeWithText(next).getUnclippedBoundsInRoot().left)
+            pull(-90f)
+            rule.mainClock.advanceTimeBy(1500)
+            val full = shift()
+            Assert.assertTrue(full > partial + 20f)
             rule.onAllNodesWithText(time).assertCountEquals(3)
             rule.onNodeWithText(next).assertIsDisplayed()
-            rule.onNodeWithText(app.getString(R.string.receipt_read)).assertIsDisplayed()
-            rule.onNodeWithText("Replying to").assertDoesNotExist()
+            rule.onNodeWithText(read).assertIsDisplayed()
             captureView(view, "peek-$mode")
-            rule.mainClock.advanceTimeBy(1600)
-            rule.onNodeWithText(time).assertIsDisplayed()
-            Assert.assertEquals(before, bubble.getUnclippedBoundsInRoot())
+            // Reverse a long drag without paying back any extra distance or accidentally replying.
+            pull(12f)
+            Assert.assertEquals(full - 12f, shift(), 1f)
+            pull(180f)
+            checkClosed()
+            root.performTouchInput { up() }
+            checkClosed()
+
+            for (cancelled in listOf(false, true)) {
+                root.performTouchInput { down(touch) }
+                pull(-60f)
+                Assert.assertTrue(shift() > 0f)
+                root.performTouchInput { if (cancelled) cancel() else up() }
+                rule.mainClock.advanceTimeBy(400)
+                checkClosed()
+            }
         }
+    }
+
+    @Test fun timestampsStayWithTheVoiceNoteFileAndCard() {
+        val app = RuntimeEnvironment.getApplication()
+        AppContainer.init(app)
+        val start = Instant.parse("2026-12-20T10:14:00Z")
+        val messages = listOf(
+            ChatMessage("file", Sender.Agent, MessageContent.File("Tickets.pdf", "application/pdf", 1024), start),
+            ChatMessage("task", Sender.Agent, MessageContent.Task("Plan a trip", listOf(TaskStep("Tickets", StepState.Done))),
+                start.plusSeconds(60)),
+            ChatMessage("voice", Sender.User, MessageContent.Voice(5000, emptyList()), start.plusSeconds(120)),
+        )
+        val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = true))
+        lateinit var view: android.view.View
+        rule.setContent {
+            view = LocalView.current
+            DotsTheme(DotAppearance().palette, dark = false) {
+                ChatScreen(state, ConnectionState.Connected("test", 31), DotAppearance(), {}, {_,_->}, {_,_->}, {_,_->}, {},
+                    VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}),
+                    attachments = AttachmentControls({ null }, { _, _ -> }))
+            }
+        }
+        val clock = android.text.format.DateFormat.getTimeFormat(app)
+        val times = messages.map { clock.format(java.util.Date.from(it.sentAt)) }
+        val file = rule.onNodeWithText("Tickets.pdf").getUnclippedBoundsInRoot()
+        val stamp = rule.onNodeWithText(times[0], useUnmergedTree = true).getUnclippedBoundsInRoot()
+        Assert.assertTrue(stamp.left > file.left && stamp.left < file.left + 20.dp && stamp.bottom < file.bottom)
+        rule.onNodeWithText(times[1]).assertIsDisplayed()
+        rule.onNodeWithText("${times[2]} · ${app.getString(R.string.receipt_read)}").assertIsDisplayed()
+        captureView(view, "times-media")
+    }
+
+    @Test fun verticalScrollFromBubbleDoesNotRevealOrReply() {
+        AppContainer.init(RuntimeEnvironment.getApplication())
+        val at = Instant.parse("2026-12-20T10:14:00Z")
+        val messages = (1..40).map { ChatMessage("id$it", Sender.Agent, MessageContent.Text("Note $it"), at) }
+        val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = true))
+        rule.setContent {
+            DotsTheme(DotAppearance().palette) {
+                ChatScreen(state, ConnectionState.Connected("test", 31), DotAppearance(), {}, {_,_->}, {_,_->}, {_,_->}, {},
+                    VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}))
+            }
+        }
+        val bubble = rule.onNodeWithText("Note 34")
+        val start = bubble.fetchSemanticsNode().boundsInRoot.center
+        rule.onRoot().performTouchInput {
+            down(start)
+            moveBy(Offset(-20f, 48f))
+            moveBy(Offset(-36f, 92f))
+        }
+        val moved = bubble.fetchSemanticsNode().boundsInRoot.center
+        Assert.assertTrue(moved.y > start.y + 60f)
+        Assert.assertEquals(start.x, moved.x, 1f)
+        val time = android.text.format.DateFormat.getTimeFormat(RuntimeEnvironment.getApplication())
+            .format(java.util.Date.from(at))
+        Assert.assertTrue(rule.onAllNodesWithText(time).fetchSemanticsNodes().size <= 1)
+        rule.onRoot().performTouchInput { up() }
+        rule.onNodeWithText("Replying to").assertDoesNotExist()
     }
 
     @Test fun coveredChatDoesNotClearNewReplies() {

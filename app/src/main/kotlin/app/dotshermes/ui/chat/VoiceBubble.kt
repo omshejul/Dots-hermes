@@ -67,6 +67,7 @@ fun VoiceBubble(
     playback: Playback,
     onToggle: () -> Unit,
     onSeek: (Float) -> Unit,
+    footer: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalDotPalette.current
     val mine = playback.messageId == messageId
@@ -76,46 +77,44 @@ fun VoiceBubble(
     val remaining = if (mine && playback.durationMs > 0) playback.durationMs - playback.positionMs else voice.durationMs
 
     Column(horizontalAlignment = if (fromUser) Alignment.End else Alignment.Start) {
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(22.dp))
-                .background(container)
-                .padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier.size(36.dp).clip(CircleShape).background(if (fromUser) Color.White.copy(alpha = 0.22f) else Ink.Raised).clickable(onClick = onToggle),
-                contentAlignment = Alignment.Center,
-            ) {
-                AnimatedContent(
-                    targetState = when {
-                        mine && playback.loading -> 2
-                        mine && playback.playing -> 1
-                        else -> 0
-                    },
-                    transitionSpec = { (scaleIn(initialScale = 0.6f) + fadeIn()) togetherWith (scaleOut(targetScale = 0.6f) + fadeOut()) },
-                    label = "voice-button",
-                ) { state ->
-                    when (state) {
-                        2 -> CircularProgressIndicator(Modifier.size(16.dp), color = if (fromUser) ink else palette.base, strokeWidth = 2.dp)
-                        1 -> Icon(Icons.Rounded.Pause, stringResource(R.string.cd_pause), tint = if (fromUser) ink else palette.deep, modifier = Modifier.size(22.dp))
-                        else -> Icon(Icons.Rounded.PlayArrow, stringResource(R.string.cd_play), tint = if (fromUser) ink else palette.deep, modifier = Modifier.size(24.dp))
+        Column(Modifier.clip(RoundedCornerShape(22.dp)).background(container)
+            .padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(36.dp).clip(CircleShape).background(if (fromUser) Color.White.copy(alpha = 0.22f) else Ink.Raised).clickable(onClick = onToggle),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedContent(
+                        targetState = when {
+                            mine && playback.loading -> 2
+                            mine && playback.playing -> 1
+                            else -> 0
+                        },
+                        transitionSpec = { (scaleIn(initialScale = 0.6f) + fadeIn()) togetherWith (scaleOut(targetScale = 0.6f) + fadeOut()) },
+                        label = "voice-button",
+                    ) { state ->
+                        when (state) {
+                            2 -> CircularProgressIndicator(Modifier.size(16.dp), color = if (fromUser) ink else palette.base, strokeWidth = 2.dp)
+                            1 -> Icon(Icons.Rounded.Pause, stringResource(R.string.cd_pause), tint = if (fromUser) ink else palette.deep, modifier = Modifier.size(22.dp))
+                            else -> Icon(Icons.Rounded.PlayArrow, stringResource(R.string.cd_play), tint = if (fromUser) ink else palette.deep, modifier = Modifier.size(24.dp))
+                        }
                     }
                 }
+                Spacer(Modifier.width(10.dp))
+                Waveform(
+                    bars = voice.waveform,
+                    progress = progress,
+                    played = ink,
+                    pending = ink.copy(alpha = 0.38f),
+                    modifier = Modifier
+                        .width(132.dp)
+                        .height(28.dp)
+                        .pointerInput(messageId, mine) { detectTapGestures { if (mine) onSeek(it.x / size.width) else onToggle() } },
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(formatClock(remaining), style = MaterialTheme.typography.labelMedium, color = ink.copy(alpha = 0.85f))
             }
-            Spacer(Modifier.width(10.dp))
-            Waveform(
-                bars = voice.waveform,
-                progress = progress,
-                played = ink,
-                pending = ink.copy(alpha = 0.38f),
-                modifier = Modifier
-                    .width(132.dp)
-                    .height(28.dp)
-                    .pointerInput(messageId, mine) { detectTapGestures { if (mine) onSeek(it.x / size.width) else onToggle() } },
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(formatClock(remaining), style = MaterialTheme.typography.labelMedium, color = ink.copy(alpha = 0.85f))
+            if (footer != null) Box(Modifier.padding(start = 8.dp)) { footer() }
         }
         AnimatedVisibility(visible = !voice.transcript.isNullOrBlank(), enter = expandVertically() + fadeIn()) {
             Text(
