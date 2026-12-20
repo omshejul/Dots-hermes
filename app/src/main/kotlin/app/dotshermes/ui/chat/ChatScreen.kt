@@ -31,7 +31,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -46,6 +48,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -73,14 +77,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.dotshermes.data.model.AgentActivity
 import app.dotshermes.data.model.ConnectionState
@@ -98,7 +105,7 @@ import app.dotshermes.ui.dots.HeroDots
 import androidx.compose.material3.CircularProgressIndicator
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Language
 import app.dotshermes.data.model.ScreenState
@@ -127,8 +134,8 @@ fun AgentActivity.toMood(): DotMood = when (this) {
 }
 
 @Composable
-private fun AgentActivity.statusLabel(): String = when (this) {
-    AgentActivity.Idle, AgentActivity.Reacting -> stringResource(R.string.status_online)
+private fun AgentActivity.statusLabel(): String? = when (this) {
+    AgentActivity.Idle, AgentActivity.Reacting -> null
     AgentActivity.Thinking, AgentActivity.Typing, is AgentActivity.Working -> stringResource(R.string.status_typing)
 }
 
@@ -275,7 +282,8 @@ fun ChatScreen(
         attachmentsOpen = false
     }
 
-    // Hauteur mesurée de l'en-tête flottant : le fil commence juste dessous, puis défile sous son dégradé.
+    val portraitTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 7.dp
+    val headerGlass = rememberGraphicsLayer()
     var headerHeightPx by remember { mutableIntStateOf(0) }
     val headerHeight = with(LocalDensity.current) { headerHeightPx.toDp() }
 
@@ -313,14 +321,13 @@ fun ChatScreen(
     }
 
     Box(Modifier.fillMaxSize().background(Ink.Surface)) {
-        Box(Modifier.fillMaxWidth().height(160.dp).background(Brush.verticalGradient(listOf(palette.light, Ink.Surface))))
         ChatDoodles()
         Box(Modifier.fillMaxSize().imePadding()
             .then(if (menu != null || attachmentsOpen) Modifier.clearAndSetSemantics {} else Modifier)) {
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().underChatHeader(portraitTop, headerHeight, headerGlass),
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerHeight, bottom = composerHeight + 4.dp),
             ) {
                 items(state.rows, key = { it.key }, contentType = { it::class }) { row ->
@@ -359,7 +366,7 @@ fun ChatScreen(
             }
             ChatHeader(
                 state.agentName, state.activity, connection, appearance, onOpenAgent,
-                Modifier.onSizeChanged { headerHeightPx = it.height },
+                portraitTop, headerGlass, Modifier.onSizeChanged { headerHeightPx = it.height },
                 onOpenActivity = onOpenActivity,
                 otherUnread = otherUnread,
                 heroDots = heroDots,
@@ -439,7 +446,7 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                             Text("Replying to", style = MaterialTheme.typography.labelMedium, color = palette.deep)
-                            Text(quote, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            Text(quote, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodyMedium, color = Ink.Primary)
                         }
                         androidx.compose.material3.TextButton(onClick = { reply = null }) { Text("Cancel", color = palette.deep) }
@@ -519,6 +526,8 @@ private fun ChatHeader(
     connection: ConnectionState.Connected?,
     appearance: DotAppearance,
     onOpenAgent: () -> Unit,
+    portraitTop: Dp,
+    glass: GraphicsLayer,
     modifier: Modifier = Modifier,
     onOpenActivity: () -> Unit = {},
     otherUnread: Int = 0,
@@ -530,87 +539,91 @@ private fun ChatHeader(
     otherAgentsUnread: Int = 0,
 ) {
     val palette = LocalDotPalette.current
-    val shadow = with(LocalDensity.current) {
-        Shadow(Color.Black.copy(alpha = if (Ink.dark) 0.95f else 0.24f), Offset(0f, 1.dp.toPx()), 4.dp.toPx())
-    }
-    Column(
-        modifier
-            .fillMaxWidth()
-            // Blanc franc sous la barre d'état, qui s'évanouit vers le bas : les messages passent dessous.
-            .background(Brush.verticalGradient(0f to Ink.Surface, 0.79f to Ink.Surface.copy(alpha = 0.89f), 1f to Ink.Surface.copy(alpha = 0f)))
-            .statusBarsPadding()
-            .padding(top = 0.dp, bottom = 8.dp),
-    ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (!appearance.zenMode) ConnectionPill(connection)
+    val tint = if (Ink.dark) Color(0xC2323237) else Color(0xBDF7F7FA)
+    val switchAgent = if (appearance.zenMode) null else onOpenAgents
+    val switchLabel = stringResource(R.string.cd_switch_agent)
+    Box(modifier.fillMaxWidth().padding(top = portraitTop, start = 14.dp, end = 14.dp)) {
+        if (!appearance.zenMode) {
+            Row(Modifier.fillMaxWidth().height(PortraitSize), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { ConnectionPill(connection) }
+                Spacer(Modifier.width(PortraitSize + 12.dp))
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    val button = Modifier.shadow(2.dp, CircleShape)
+                    CircleIconButton(Icons.Rounded.Insights, stringResource(R.string.activity_title), onOpenActivity, button)
+                    Box {
+                        CircleIconButton(Icons.Rounded.MoreHoriz, stringResource(R.string.cd_my_dots), onOpenAgent, button)
+                        if (otherUnread > 0) {
+                            Box(Modifier.align(Alignment.TopEnd).size(10.dp).background(Ink.Danger, CircleShape).border(1.5.dp, Ink.Surface, CircleShape))
+                        }
+                    }
+                }
+            }
         }
         Column(
+            modifier = Modifier.align(Alignment.TopCenter),
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .clip(RoundedCornerShape(20.dp))
-                .clickable(onClick = onOpenAgent)
-                .padding(horizontal = 12.dp, vertical = 0.dp),
         ) {
-            if (heroDots.size > 1) {
-                HeroDots(heroDots, activeChat, activity.toMood(), 44.dp, onSwitch = onSwitchDot)
-            } else {
-                ClayDot(palette, Modifier.size(44.dp), mood = activity.toMood(), accessory = appearance.accessory, species = appearance.species)
-            }
-            if (appearance.zenMode || onOpenAgents == null) {
-                Text(name, style = MaterialTheme.typography.titleSmall.copy(shadow = shadow), color = Ink.Primary)
-            } else {
-                // Changer d'agent (un autre profil Hermes) : par le nom, à part de la mascotte et du « … »,
-                // qui restent ceux des dots de l'agent affiché.
-                val switchLabel = stringResource(R.string.cd_switch_agent)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(-NameOverlap),
+            ) {
+                val openProfile = Modifier.semantics { contentDescription = name }.clickable(onClick = onOpenAgent)
+                if (heroDots.size > 1) {
+                    HeroDots(heroDots, activeChat, activity.toMood(), PortraitSize, onSwitchDot, openProfile)
+                } else {
+                    ClayDot(
+                        palette,
+                        Modifier.size(PortraitSize).shadow(3.dp, CircleShape)
+                            .background(lerp(palette.base, Color.White, 0.5f))
+                            .then(openProfile),
+                        mood = activity.toMood(), accessory = appearance.accessory, species = appearance.species,
+                    )
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(onClickLabel = switchLabel, onClick = onOpenAgents)
-                        .padding(start = 8.dp, end = 2.dp),
+                        .shadow(3.dp, CircleShape)
+                        .nameGlass(glass, portraitTop, tint, Ink.Surface)
+                        .border(0.5.dp, Color.White.copy(alpha = if (Ink.dark) 0.15f else 0.6f), CircleShape)
+                        .clickable(
+                            onClickLabel = if (switchAgent != null) switchLabel else null,
+                            onClick = switchAgent ?: onOpenAgent,
+                        )
+                        .heightIn(min = 31.dp)
+                        .padding(start = 14.dp, end = 7.dp, top = 3.dp, bottom = 3.dp),
                 ) {
-                    Text(name, style = MaterialTheme.typography.titleSmall.copy(shadow = shadow), color = Ink.Primary)
-                    Icon(Icons.Rounded.ExpandMore, switchLabel, tint = Ink.Secondary, modifier = Modifier.size(18.dp))
-                    if (otherAgentsUnread > 0) {
+                    Text(name, modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelLarge, color = Ink.Primary)
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null,
+                        tint = Ink.Primary.copy(alpha = 0.44f), modifier = Modifier.size(18.dp))
+                    if (switchAgent != null && otherAgentsUnread > 0) {
                         Box(Modifier.size(8.dp).background(Ink.Danger, CircleShape))
                     }
                 }
             }
+            // Keep space for transient status so the scroll endpoints stay put during typing.
             AnimatedContent(
-                // En plein débat, l'en-tête annonce qui a la parole ; le dot de la conversation reste au centre.
                 targetState = when {
                     appearance.zenMode && connection == null -> stringResource(R.string.conn_offline)
                     appearance.zenMode && connection?.online != true -> stringResource(R.string.conn_reconnecting)
                     appearance.zenMode && connection?.demo == true -> stringResource(R.string.conn_demo)
                     else -> speakingName?.let { stringResource(R.string.room_speaking, it) } ?: activity.statusLabel()
                 },
+                modifier = Modifier.padding(vertical = 3.dp).heightIn(min = 18.dp),
                 transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
                 label = "status",
             ) { label ->
-                Text(
+                if (label != null) Text(
                     label,
-                    style = MaterialTheme.typography.labelSmall.copy(shadow = shadow),
-                    color = if (activity == AgentActivity.Idle || activity == AgentActivity.Reacting) Ink.Secondary else palette.deep,
+                    modifier = Modifier.background(Ink.Raised.copy(alpha = 0.95f), CircleShape)
+                        .padding(horizontal = 9.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Ink.Primary,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        if (appearance.zenMode) {
-            Spacer(Modifier.weight(1f))
-        } else Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-            CircleIconButton(Icons.Rounded.Insights, stringResource(R.string.activity_title), onOpenActivity, container = Ink.Raised.copy(alpha = 0.85f))
-            Box {
-                CircleIconButton(Icons.Rounded.MoreHoriz, stringResource(R.string.cd_my_dots), onOpenAgent, container = Ink.Raised.copy(alpha = 0.85f))
-                if (otherUnread > 0) {
-                    Box(Modifier.align(Alignment.TopEnd).size(10.dp).background(Ink.Danger, CircleShape).border(1.5.dp, Ink.Surface, CircleShape))
-                }
-            }
-        }
-    }
     }
 }
 
@@ -639,7 +652,7 @@ private fun ConnectionPill(connection: ConnectionState.Connected?) {
             connection.demo -> stringResource(R.string.conn_demo)
             else -> stringResource(R.string.latency_ms, connection.latencyMs)
         }
-        Text(label, style = MaterialTheme.typography.labelMedium, color = Ink.Primary)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = Ink.Primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
