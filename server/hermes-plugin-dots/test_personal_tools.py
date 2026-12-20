@@ -37,8 +37,21 @@ class PersonalToolsTest(unittest.TestCase):
     def test_only_runtime_tools(self):
         import asyncio
         registered = {t.name: t for t in asyncio.run(tools.app.list_tools())}
-        self.assertEqual(set(registered), {"phone_reminder", "location_reminder", "assess_urgency", "get_device_info", "read_maps_link", "prepare_message"})
+        self.assertEqual(set(registered), {"phone_reminder", "location_reminder", "assess_urgency", "get_device_info", "read_maps_link", "prepare_message", "technical_consult"})
         self.assertTrue(registered["read_maps_link"].annotations.readOnlyHint)
+
+    def test_private_consult_only_forwards_the_selected_fields(self):
+        uid = "b" * 32
+        with patch.object(tools, "technical_request", return_value={"status": "pending", "id": uid}) as request:
+            result = tools.technical_consult("consult", "mcp", "read", "timeout")
+            self.assertEqual(result, {"status": "pending", "id": uid})
+            request.assert_called_once_with(dict(action="consult", component="mcp", operation="read", symptom="timeout"))
+            tools.technical_consult("status", id=uid)
+            request.assert_called_with(dict(action="status", id=uid))
+            tools.technical_consult("follow_up", id=uid, outcome="verified_defect")
+            request.assert_called_with(dict(action="follow_up", id=uid, outcome="verified_defect"))
+            self.assertEqual(tools.technical_consult("report"), {"status": "invalid"})
+            self.assertEqual(request.call_count, 3)
 
     def test_alert(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tools, "HOME", Path(tmp)):

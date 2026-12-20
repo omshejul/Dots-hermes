@@ -1,7 +1,31 @@
+import io
+import json
+from pathlib import Path
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+
+import reader
 from reader import command
 
 class ReaderTest(unittest.TestCase):
+    def test_technical_requests_only_launch_the_isolated_broker(self):
+        args = dict(action="consult", thread_id="ignored", executable="ignored")
+        data = json.dumps(["technical_repair", args]).encode() + b"\n"
+        stdin, stdout = SimpleNamespace(buffer=io.BytesIO(data)), SimpleNamespace(buffer=io.BytesIO())
+        with patch("sys.stdin", stdin), patch("sys.stdout", stdout), patch("subprocess.run") as run:
+            run.return_value = SimpleNamespace(returncode=0, stdout=b'{"status":"invalid"}\n')
+            reader.serve()
+        job = Path(reader.__file__).with_name("technical_repairs.py")
+        run.assert_called_once_with(["/usr/bin/python3", "-I", job], input=json.dumps(args).encode(),
+                                    capture_output=True, timeout=28, cwd=reader.HOME)
+        header, reply = stdout.buffer.getvalue().split(b"\n", 1)
+        self.assertEqual(json.loads(header), [0, len(reply)])
+        self.assertEqual(json.loads(reply), {"status": "invalid"})
+        for tool in ("technical_repair", "t3"):
+            with self.assertRaises(ValueError):
+                command(tool, ["thread", "send", "other", "-"])
+
     def test_cannot_pass_through_credentials_or_change_policy(self):
         for args in (["send", "text"], ["--json", "send", "file"], ["--read-only=false", "send"],
                      ["--store=/tmp", "sync"], ["--account", "other", "history", "backfill"]):
