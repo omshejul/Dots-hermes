@@ -15,7 +15,7 @@ def command(args):
         return None
     if args[0] == "android" and len(args) == 4:
         if re.fullmatch(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,7}", args[2]) and re.fullmatch(r"[1-9][0-9]{0,8}", args[3]):
-            return ["-p", "TemporaryFileSystem=/var/lib/menaka-sign:rw,nosuid,nodev,noexec,size=4M,mode=0700",
+            return ["-p", "TemporaryFileSystem=/var/lib/menaka-sign:rw,nosuid,nodev,noexec,size=448M,mode=0700",
                     "--", "/usr/bin/python3", "-I", TOOLS + "/with_signer.py", *args[1:]]
     if args[0] == "server" and len(args) == 3 and re.fullmatch("[a-f0-9]{40}", args[2]):
         return ["--", "/usr/bin/python3", "-I", TOOLS + "/menaka_server.py", *args[1:]]
