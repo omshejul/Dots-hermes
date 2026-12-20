@@ -37,7 +37,14 @@ import java.io.File
 import java.util.zip.ZipFile
 
 @Composable
-internal fun AttachmentViewer(file: File, name: String, mime: String, external: () -> Unit, close: () -> Unit) {
+internal fun AttachmentViewer(
+    file: File,
+    name: String,
+    mime: String,
+    external: (() -> Unit)? = null,
+    captionBar: (@Composable () -> Unit)? = null,
+    close: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime.ifBlank { "application/octet-stream" })) { uri ->
@@ -49,13 +56,14 @@ internal fun AttachmentViewer(file: File, name: String, mime: String, external: 
         }
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(Ink.Surface).systemBarsPadding()) {
+        Column(Modifier.fillMaxSize().background(Ink.Surface).systemBarsPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(name, Modifier.weight(1f), color = Ink.Primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 TextButton(onClick = close) { Text("Close") }
             }
             val ext = name.substringAfterLast('.', "").lowercase()
             var failed by remember(file) { mutableStateOf(false) }
+            var previewReady by remember(file) { mutableStateOf(false) }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 when {
                     failed -> Text("Preview unavailable", color = Ink.Secondary)
@@ -82,7 +90,11 @@ internal fun AttachmentViewer(file: File, name: String, mime: String, external: 
                                     val result = withContext(Dispatchers.IO) {
                                         runCatching { if (pdf) renderPage(file, page) else requireNotNull(decodePreview(file, 1500)) to 1 }.getOrNull()
                                     }
-                                    if (result == null) failed = true else { count = result.second; value = result.first }
+                                    if (result == null) failed = true else {
+                                        count = result.second
+                                        value = result.first
+                                        previewReady = true
+                                    }
                                 }
                                 var scale by remember { mutableFloatStateOf(1f) }
                                 var offset by remember { mutableStateOf(Offset.Zero) }
@@ -116,10 +128,12 @@ internal fun AttachmentViewer(file: File, name: String, mime: String, external: 
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (captionBar != null) {
+                if (previewReady && !failed) captionBar()
+            } else Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(formatSize(context, file.length()), Modifier.weight(1f), color = Ink.Secondary)
                 TextButton(onClick = { save.launch(name.substringAfterLast('/')) }) { Text("Save") }
-                TextButton(onClick = external) { Text("Open with") }
+                if (external != null) TextButton(onClick = external) { Text("Open with") }
             }
         }
     }

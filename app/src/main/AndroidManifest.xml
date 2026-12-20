@@ -10,7 +10,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <!-- Appairage de l'app web : scan du QR code affiché par le navigateur ; demandée à l'ouverture du scanner. -->
+    <!-- QR scanner and optional camera attachments. Requested only on use. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- Mises à jour depuis les releases GitHub : Android demande l'accord une fois (« sources inconnues »). -->

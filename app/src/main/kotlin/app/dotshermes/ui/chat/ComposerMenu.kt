@@ -57,6 +57,7 @@ internal fun ComposerMenu(
     onSend: (String) -> Unit,
     onAttach: (Uri) -> Unit,
     onAlbum: (List<Uri>) -> Unit,
+    onCamera: (() -> Unit)?,
 ) {
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
         if (it.size == 1) onAttach(it.first()) else if (it.isNotEmpty()) onAlbum(it)
@@ -131,6 +132,7 @@ internal fun ComposerMenu(
                             Text(text, color = Ink.Primary, fontSize = 19.sp, lineHeight = 24.sp, letterSpacing = (-.25).sp)
                         }
                     }
+                    if (onCamera != null) Action(Icons.Outlined.PhotoCamera, stringResource(R.string.attach_camera), onCamera)
                     Action(Icons.Outlined.Photo, "Photos") {
                         photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }

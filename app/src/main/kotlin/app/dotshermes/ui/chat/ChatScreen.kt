@@ -62,6 +62,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -237,6 +238,9 @@ fun ChatScreen(
         }
     }
     var attachmentsOpen by remember(agent, activeChat) { mutableStateOf(false) }
+    // Keep both the camera result and its review scoped to the conversation that opened it.
+    var photo by key(agent, activeChat) { rememberSaveable { mutableStateOf<java.io.File?>(null) } }
+    val takePhoto = key(agent, activeChat) { rememberCameraLauncher { photo = it } }
     var roomSheetOpen by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val timeWidth = with(LocalDensity.current) { 76.sp.toPx() }
@@ -294,6 +298,17 @@ fun ChatScreen(
         attachmentsOpen = false
     }
 
+    fun sendPhoto(file: java.io.File) {
+        if (photo != file) return
+        photo = null
+        if (file.length() == 0L) {
+            Toast.makeText(context, R.string.photo_missing, Toast.LENGTH_SHORT).show()
+            return
+        }
+        attach(context.cameraUri(file))
+        jumpToLatest()
+    }
+
     fun submit(text: String) {
         val outgoing = withReply(text)
         if (outgoing.length > 16000) {
@@ -318,7 +333,7 @@ fun ChatScreen(
     val lifecycle by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val visible = canRead && focused && lifecycle == androidx.lifecycle.Lifecycle.State.RESUMED &&
-        menu == null && !roomSheetOpen && !attachmentsOpen
+        menu == null && !roomSheetOpen && !attachmentsOpen && photo == null
     val currentRows by androidx.compose.runtime.rememberUpdatedState(state.rows)
     LaunchedEffect(visible, agent, activeChat, listState) {
         val id = agent ?: return@LaunchedEffect
@@ -454,30 +469,40 @@ fun ChatScreen(
                         androidx.compose.material3.TextButton(onClick = { reply = null }) { Text("Cancel", color = palette.deep) }
                     }
                 }
-                Composer(
-                    inputFocus = inputFocus,
-                    draft = draft,
-                    onDraftChange = { draft = it },
-                    agentName = state.agentName,
-                    onSend = ::submit,
-                    voice = voice,
-                    phase = phase,
-                    canDictate = activeChat == MAIN_CHAT,
-                    onDiscard = {
-                        if (phase == DictationPhase.Recording || phase == DictationPhase.Finishing) voice.onCancelRecording()
-                        else agent?.let { Dictation.discard(context, it) }
-                    },
-                    onRetry = {
-                        val owner = agent
-                        if (owner != null && audio != null) {
-                            Dictation.queue(context, owner, java.io.File(context.filesDir, "dictation/$audio"))
-                        }
-                    },
-                    room = state.room,
-                    roomBar = {
-                        RoomBar(state.room, state.speakerLooks, state.agentName, onOpen = { roomSheetOpen = true }, onClose = { onSetRoom(emptyList()) })
-                    },
-                )
+                val file = photo
+                val composer: @Composable () -> Unit = {
+                    Composer(
+                        inputFocus = inputFocus,
+                        draft = draft,
+                        onDraftChange = { draft = it },
+                        agentName = state.agentName,
+                        onSend = { if (file == null) submit(it) else sendPhoto(file) },
+                        voice = voice,
+                        phase = if (file == null) phase else DictationPhase.Idle,
+                        canDictate = file == null && activeChat == MAIN_CHAT,
+                        caption = file != null,
+                        onDiscard = {
+                            if (phase == DictationPhase.Recording || phase == DictationPhase.Finishing) voice.onCancelRecording()
+                            else agent?.let { Dictation.discard(context, it) }
+                        },
+                        onRetry = {
+                            val owner = agent
+                            if (owner != null && audio != null) {
+                                Dictation.queue(context, owner, java.io.File(context.filesDir, "dictation/$audio"))
+                            }
+                        },
+                        room = if (file == null) state.room else emptyList(),
+                        roomBar = {
+                            RoomBar(state.room, state.speakerLooks, state.agentName, onOpen = { roomSheetOpen = true }, onClose = { onSetRoom(emptyList()) })
+                        },
+                    )
+                }
+                if (file == null) composer() else {
+                    AttachmentViewer(file, stringResource(R.string.photo_preview), "image/jpeg", captionBar = composer) {
+                        photo = null
+                        file.delete()
+                    }
+                }
             }
         }
         ComposerMenu(
@@ -487,6 +512,7 @@ fun ChatScreen(
             onOpenRoom = if (state.roomCandidates.isNotEmpty()) ({ roomSheetOpen = true }) else null,
             onSend = ::submit,
             onAttach = ::attach,
+            onCamera = takePhoto.takeUnless { phase == DictationPhase.Recording || phase == DictationPhase.Finishing },
             onAlbum = { uris ->
                 val id = agent
                 if (id != null && !uploading && activeChat == MAIN_CHAT) {
@@ -702,6 +728,7 @@ private fun Composer(
     canDictate: Boolean,
     onDiscard: () -> Unit,
     onRetry: () -> Unit,
+    caption: Boolean = false,
     room: List<SubDot> = emptyList(),
     roomBar: @Composable () -> Unit = {},
 ) {
@@ -729,12 +756,12 @@ private fun Composer(
             val gap = 8.dp
             val recording = phase == DictationPhase.Recording || phase == DictationPhase.Finishing
             val canRecord = canDictate && phase == DictationPhase.Idle
-            val canSend = !recording && draft.isNotBlank()
+            val canSend = !recording && (caption || draft.isNotBlank())
             val actionSpace = ComposerButtonSize + gap
             val reveal by animateFloatAsState(if (canSend) 1f else 0f, tween(210), label = "send")
             // Lay out speech at the final draft width. Only the mic and field edge move as Send appears.
             val reserve = if (recording || canSend) actionSpace * (1f - reveal) else 0.dp
-            Spacer(Modifier.width(actionSpace))
+            if (!caption) Spacer(Modifier.width(actionSpace))
             Column(
                 Modifier.weight(1f).shadow(3.dp, RoundedCornerShape(20.dp)).background(Ink.Fill),
             ) {
@@ -750,7 +777,11 @@ private fun Composer(
                         Box {
                             if (draft.isEmpty() && !recording) {
                                 Text(
-                                    if (room.isEmpty()) stringResource(R.string.composer_placeholder, agentName) else stringResource(R.string.room_placeholder),
+                                    when {
+                                        caption -> stringResource(R.string.photo_caption)
+                                        room.isEmpty() -> stringResource(R.string.composer_placeholder, agentName)
+                                        else -> stringResource(R.string.room_placeholder)
+                                    },
                                     style = MaterialTheme.typography.bodyLarge, color = Ink.Secondary,
                                 )
                             }

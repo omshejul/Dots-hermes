@@ -135,6 +135,12 @@
     <string name="chat_file_too_big">Fichier trop lourd (20 Mo maximum)</string>
     <string name="attach_photo">Photo</string>
     <string name="attach_file">Fichier</string>
+    <string name="attach_camera">Appareil photo</string>
+    <string name="photo_preview">Photo</string>
+    <string name="photo_caption">Ajouter une légende</string>
+    <string name="photo_unavailable">Impossible d’ouvrir l’appareil photo. Essaie Photos.</string>
+    <string name="photo_missing">Impossible de lire cette photo. Réessaie.</string>
+    <string name="photo_permission">Autorise l’accès à l’appareil photo dans les réglages pour prendre une photo.</string>
     <string name="day_today">Aujourd\'hui</string>
     <string name="day_yesterday">Hier</string>
     <string name="receipt_sending">Envoi…</string>
@@ -425,7 +431,7 @@
     <string name="web_scan_title">Connecter un navigateur</string>
     <string name="web_scan_hint">Ouvre l\'app web Dots sur ton ordinateur et vise le QR code qu\'elle affiche.</string>
     <string name="web_camera_title">Scanne le QR code de l\'app web</string>
-    <string name="web_camera_rationale">Menaka n\'utilise l\'appareil photo que pour lire le QR code affiché par l\'app web. Rien n\'est enregistré ni envoyé.</string>
+    <string name="web_camera_rationale">Menaka utilise ici l’appareil photo pour lire le QR code affiché par l’app web. Rien n’est enregistré ni envoyé.</string>
     <string name="web_camera_blocked">L\'accès à l\'appareil photo est désactivé pour Menaka. Autorise-le dans les réglages de l\'app pour scanner le QR code.</string>
     <string name="web_camera_allow">Autoriser l\'appareil photo</string>
     <string name="web_camera_settings">Ouvrir les réglages</string>

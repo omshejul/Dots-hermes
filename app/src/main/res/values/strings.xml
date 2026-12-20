@@ -138,6 +138,12 @@
     <string name="chat_file_too_big">File too large (20 MB max)</string>
     <string name="attach_photo">Photo</string>
     <string name="attach_file">File</string>
+    <string name="attach_camera">Camera</string>
+    <string name="photo_preview">Photo</string>
+    <string name="photo_caption">Add a caption</string>
+    <string name="photo_unavailable">Couldn’t open the camera. Try Photos instead.</string>
+    <string name="photo_missing">Couldn’t read that photo. Please try again.</string>
+    <string name="photo_permission">Allow camera access in Settings to take a photo.</string>
     <string name="day_today">Today</string>
     <string name="day_yesterday">Yesterday</string>
     <string name="receipt_sending">Sending…</string>
@@ -424,7 +430,7 @@
     <string name="web_scan_title">Connect a browser</string>
     <string name="web_scan_hint">Open the Dots web app on your computer and point the camera at the QR code it shows.</string>
     <string name="web_camera_title">Scan the web app\'s QR code</string>
-    <string name="web_camera_rationale">Menaka needs the camera only to read the QR code shown by the web app. Nothing is recorded or sent.</string>
+    <string name="web_camera_rationale">Menaka uses the camera here to read the QR code shown by the web app. Nothing is recorded or sent.</string>
     <string name="web_camera_blocked">Camera access is turned off for Menaka. Allow it in the app settings to scan the QR code.</string>
     <string name="web_camera_allow">Allow the camera</string>
     <string name="web_camera_settings">Open settings</string>

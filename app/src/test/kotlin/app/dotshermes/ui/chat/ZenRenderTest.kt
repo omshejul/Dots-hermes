@@ -471,7 +471,7 @@ class ZenRenderTest {
             view = LocalView.current
             DotsTheme(DotAppearance().palette, dark = true) {
                 Box(Modifier.fillMaxSize().background(Ink.Surface).padding(bottom = keyboard)) {
-                    ComposerMenu(open, { open = it }, { selected++ }, null, {}, {}, {})
+                    ComposerMenu(open, { open = it }, { selected++ }, null, {}, {}, {}, {})
                 }
             }
         }
@@ -852,7 +852,7 @@ class ZenRenderTest {
         rule.setContent {
             DotsTheme(DotAppearance().palette) {
                 if (visible.value) AttachmentViewer(file, file.name, "text/plain",
-                    { error("Unexpected external viewer") }, { visible.value = false })
+                    { error("Unexpected external viewer") }, close = { visible.value = false })
             }
         }
         rule.waitUntil(5000) { rule.onAllNodesWithText("Lunch at three").fetchSemanticsNodes().isNotEmpty() }
@@ -907,7 +907,7 @@ class ZenRenderTest {
         val send = rule.onNodeWithContentDescription("Send")
         send.assertDoesNotExist()
         rule.onNodeWithContentDescription("Attachments and settings").performClick()
-        for (button in listOf("Photos","Video","Files","Settings")) rule.onNodeWithText(button).assertIsDisplayed()
+        for (button in listOf("Camera","Photos","Video","Files","Settings")) rule.onNodeWithText(button).assertIsDisplayed()
         captureView(view, "attachments-$compact")
         rule.onNodeWithText("Settings").performClick()
         rule.onNodeWithContentDescription("Attachments and settings").assertIsDisplayed()

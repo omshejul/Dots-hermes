@@ -5,11 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
 import app.dotshermes.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -55,7 +57,13 @@ class Attachments(private val context: Context) {
                 withContext(Dispatchers.Main) { onTooBig() }
                 null
             }
-            else -> ImportedFile(target, name, mime)
+            else -> {
+                // Delete only our own temporary camera output, after the private copy succeeds.
+                if (uri.authority == "${context.packageName}.files" && uri.pathSegments.firstOrNull() == "camera") {
+                    runCatching { resolver.delete(uri, null, null) }
+                }
+                ImportedFile(target, name, mime)
+            }
         }
     }
 
@@ -79,7 +87,18 @@ fun decodePreview(file: File, maxSide: Int = 720): Bitmap? {
     if (bounds.outWidth <= 0) return null
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
-    return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+    val bitmap = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    if (bounds.outMimeType != "image/jpeg") return bitmap
+    // Camera JPEGs commonly carry orientation in metadata instead of rotating pixels.
+    val exif = runCatching { ExifInterface(file) }.getOrNull() ?: return bitmap
+    if (!exif.isFlipped && exif.rotationDegrees == 0) return bitmap
+    val matrix = Matrix().apply {
+        if (exif.isFlipped) postScale(-1f, 1f)
+        postRotate(exif.rotationDegrees.toFloat())
+    }
+    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true).also {
+        if (it !== bitmap) bitmap.recycle()
+    }
 }
 
 /** « 12 kB », « 1.4 MB » / « 12 ko », « 1,4 Mo » : unités et séparateur décimal de la langue du téléphone. */
