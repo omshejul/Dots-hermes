@@ -1,0 +1,16 @@
+<resources>
+    <string name="widget_name">Menaka tasks</string>
+    <string name="widget_loading">Syncing tasks…</string>
+    <string name="widget_add">Add reminder</string>
+    <string name="widget_empty">All caught up</string>
+    <string name="widget_connect">Open Menaka to connect</string>
+    <string name="widget_refresh">Tap to retry sync</string>
+    <string name="widget_today">Today</string>
+    <string name="widget_tomorrow">Tomorrow</string>
+    <string name="widget_overdue">Overdue</string>
+    <string name="widget_undated">No date</string>
+    <string name="widget_complete">Complete %1$s</string>
+    <string name="widget_pending">Syncing %1$s</string>
+    <string name="widget_next">More tasks</string>
+    <string name="widget_previous">Previous tasks</string>
+</resources>

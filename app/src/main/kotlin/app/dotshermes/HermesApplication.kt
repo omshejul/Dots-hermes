@@ -41,6 +41,7 @@ class HermesApplication : Application() {
         if (!foreground) {
             try {
                 LauncherIcon.sync(this, AppContainer.agents.activeAppearance.value.palette.id)
+                app.dotshermes.widget.TaskWidget.render(this)
             } catch (e: RuntimeException) {
                 android.util.Log.w("Menaka", "Launcher update deferred", e)
             }
@@ -49,6 +50,7 @@ class HermesApplication : Application() {
         AppContainer.chatRepository.setForeground(foreground)
         if (foreground) {
             AppContainer.checkOnOpen()
+            app.dotshermes.widget.TaskWidget.refresh(this)
             app.dotshermes.push.ReminderHints.check(this)
         }
     }

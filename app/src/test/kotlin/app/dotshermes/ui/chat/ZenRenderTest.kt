@@ -51,6 +51,36 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ZenRenderTest {
     @get:Rule val rule = createComposeRule()
+    @Test fun widgetPrefillsAtEndWithoutSendingOrOverwriting() {
+        AppContainer.init(RuntimeEnvironment.getApplication())
+        val agents = AppContainer.agents
+        val agent = "widget-test"
+        agents.store.upsert(AgentLink(agent, "wss://localhost", "test"))
+        agents.select(agent)
+        val request = app.dotshermes.push.Notifications.requestedChat
+        request.value = app.dotshermes.push.Notifications.OpenChat(agent, MAIN_CHAT, addReminder = true)
+        var sent = ""
+        rule.setContent {
+            DotsTheme(DotAppearance().palette) {
+                ChatScreen(ChatUiState(), ConnectionState.Connected("test", 31), DotAppearance(), { sent = it },
+                    {_,_->}, {_,_->}, {_,_->}, {}, VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}),
+                    canRead = true)
+            }
+        }
+        val input = rule.onNode(hasSetTextAction())
+        input.assertIsFocused().assertTextEquals("Add reminder ")
+        input.performTextInput("call tomorrow")
+        rule.runOnIdle {
+            Assert.assertNull(request.value)
+            request.value = app.dotshermes.push.Notifications.OpenChat(agent, MAIN_CHAT, addReminder = true)
+        }
+        input.assertTextEquals("Add reminder call tomorrow")
+        Assert.assertEquals("", sent)
+        rule.onNodeWithContentDescription("Send").performClick()
+        Assert.assertEquals("Add reminder call tomorrow", sent)
+        agents.remove(agent)
+    }
+
     @Test fun alarmDraftRequiresSend() {
         lateinit var view: android.view.View
         var closed = false

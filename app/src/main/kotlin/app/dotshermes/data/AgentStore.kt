@@ -1,6 +1,7 @@
 package app.dotshermes.data
 
 import android.content.Context
+import app.dotshermes.widget.TaskWidget
 import app.dotshermes.data.model.GatewayConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -79,8 +80,10 @@ class AgentStore(private val context: Context) {
     fun setActive(id: String) = prefs.edit().putString(KEY_ACTIVE, id).apply()
 
     private fun save(transform: (List<AgentLink>) -> List<AgentLink>) {
+        val previous = TaskWidget.owner(_agents.value)?.config
         _agents.update(transform)
         prefs.edit().putString(KEY_LIST, encode(_agents.value)).apply()
+        if (previous != TaskWidget.owner(_agents.value)?.config) TaskWidget.reset(context)
     }
 
     private fun load(context: Context): List<AgentLink> {

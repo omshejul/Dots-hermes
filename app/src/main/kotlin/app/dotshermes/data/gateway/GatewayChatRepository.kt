@@ -861,6 +861,8 @@ class GatewayChatRepository(
         val body = event.optString("text").ifBlank {
             if (event.optString("kind") == "voice") "Voice message" else event.optString("name")
         }
+        if (GatewayProtocol.chatOf(event) == MAIN_CHAT && config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL)
+            app.dotshermes.widget.TaskWidget.refresh(context)
         receipts.incoming(GatewayProtocol.chatOf(event), event.optLong("seq"), body)
     }
 

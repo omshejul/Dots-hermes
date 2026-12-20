@@ -43,6 +43,15 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.DotsHermes">
 
+        <receiver android:name=".widget.TaskWidget" android:exported="false" android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/task_widget" />
+        </receiver>
+        <service android:name="androidx.core.widget.RemoteViewsCompatService"
+            android:exported="false" android:permission="android.permission.BIND_REMOTEVIEWS" />
+
         <meta-data android:name="com.google.android.geo.API_KEY" android:value="${mapsKey}" />
         <!-- Google Analytics : pas d'identifiant publicitaire ni de personnalisation des annonces ;
              les écrans sont signalés à la main (une seule activité Compose, cf. analytics/Analytics.kt). -->

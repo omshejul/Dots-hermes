@@ -1006,7 +1006,7 @@ class DotsAdapter(BasePlatformAdapter):
         elif kind == "place_message" and hasattr(self, "places") and self._clients[ws].get("web") is None:
             self._clients[ws]["foreground"] = False
             await self.places.message(frame, ws)
-        elif kind in ("personal_check", "personal_send", "reminder_check", "reminder_edit", "reminder_action", "dictate", "album"):
+        elif kind in ("personal_check", "personal_send", "reminder_check", "reminder_edit", "reminder_action", "dictate", "album", "widget_tasks"):
             if self._clients[ws].get("web") is not None or not hasattr(self, "reminders"):
                 return
             self._clients[ws]["foreground"] = False
@@ -1044,6 +1044,10 @@ class DotsAdapter(BasePlatformAdapter):
                 elif kind == "album":
                     from .album import album
                     await album(self, frame)
+                    result["ok"] = True
+                elif kind == "widget_tasks":
+                    from .widget_tasks import sync
+                    result["items"] = await asyncio.to_thread(sync, self.reminders.home, frame.get("complete"))
                     result["ok"] = True
                 elif kind == "reminder_edit":
                     result["ok"] = self.reminders.edit(frame)

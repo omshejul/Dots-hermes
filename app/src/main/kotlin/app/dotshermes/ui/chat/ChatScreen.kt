@@ -248,6 +248,7 @@ fun ChatScreen(
     val requested by app.dotshermes.push.Notifications.requestedChat.collectAsStateWithLifecycle()
     LaunchedEffect(requested, agent, activeChat, state.rows.isEmpty(), canRead) {
         val target = requested ?: return@LaunchedEffect
+        if (target.addReminder) return@LaunchedEffect
         if (canRead && target.agent == agent && target.chat == activeChat && state.rows.isNotEmpty()) {
             menu = null
             attachmentsOpen = false
@@ -334,6 +335,19 @@ fun ChatScreen(
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val visible = canRead && focused && lifecycle == androidx.lifecycle.Lifecycle.State.RESUMED &&
         menu == null && !roomSheetOpen && !attachmentsOpen && photo == null
+    LaunchedEffect(requested, canRead, agent, activeChat, phase, focused, lifecycle, photo) {
+        val target = requested ?: return@LaunchedEffect
+        if (!target.addReminder || target.agent != agent || activeChat != MAIN_CHAT || !canRead ||
+            !focused || lifecycle != androidx.lifecycle.Lifecycle.State.RESUMED || photo != null ||
+            phase != DictationPhase.Idle) return@LaunchedEffect
+        if (!app.dotshermes.push.Notifications.requestedChat.compareAndSet(target, null)) return@LaunchedEffect
+        menu = null
+        attachmentsOpen = false
+        roomSheetOpen = false
+        if (draft.isBlank() && reply == null) draft = "Add reminder "
+        inputFocus.requestFocus()
+        keyboard?.show()
+    }
     val currentRows by androidx.compose.runtime.rememberUpdatedState(state.rows)
     LaunchedEffect(visible, agent, activeChat, listState) {
         val id = agent ?: return@LaunchedEffect

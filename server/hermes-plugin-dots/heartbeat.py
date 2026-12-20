@@ -47,11 +47,17 @@ def label(text):
     return text[:70] if text and "://" not in text and "@" not in text else ""
 
 
-def google(home, *args):
+def google_account(home):
     import tomllib
     conf = tomllib.loads((home / "codex/config.toml").read_text())
     account = conf["mcp_servers"]["menaka_personal"]["env"]["MENAKA_GOOGLE_ACCOUNT"]
-    return read("gog", "--account", account, "--json", "--no-input", "--readonly", *args)
+    if not account or not account.strip():
+        raise ValueError("Missing task account")
+    return account
+
+
+def google(home, *args):
+    return read("gog", "--account", google_account(home), "--json", "--no-input", "--readonly", *args)
 
 
 @lru_cache(maxsize=1)

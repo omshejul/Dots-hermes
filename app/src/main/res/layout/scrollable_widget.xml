@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adapted from Tasks.org. See assets/widget-notices.txt. -->
+<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+  xmlns:tools="http://schemas.android.com/tools"
+  android:id="@+id/widget"
+  android:background="@drawable/widget_shape_root"
+  android:paddingTop="6dp"
+  android:paddingBottom="8dp"
+  android:layout_width="fill_parent"
+  android:layout_height="fill_parent">
+
+  <ListView
+    android:id="@+id/list_view"
+    android:scrollbars="none"
+    android:clipToPadding="true"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:listSelector="@android:color/transparent"
+    android:divider="@null"
+    android:dividerHeight="0dp"/>
+
+  <TextView
+    android:id="@+id/empty_view"
+    android:layout_below="@id/list_view"
+    android:layout_width="match_parent"
+    android:layout_height="fill_parent"
+    android:gravity="center"
+    android:paddingHorizontal="38dp"
+    android:textSize="15sp"
+    android:textColor="#F2F2F7"
+    android:text="@string/widget_loading"/>
+
+  <ImageButton
+    android:id="@+id/widget_button"
+    android:layout_width="44dp"
+    android:layout_height="40dp"
+    android:layout_alignParentEnd="true"
+    android:layout_marginEnd="4dp"
+    android:padding="8dp"
+    android:background="@android:color/transparent"
+    android:src="@drawable/widget_ic_add"
+    android:contentDescription="@string/widget_add"/>
+
+</RelativeLayout>

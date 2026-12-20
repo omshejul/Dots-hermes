@@ -46,7 +46,9 @@ class MainActivity : ComponentActivity() {
             AppContainer.agents.select(agent)
             chat?.let {
                 AppContainer.agents.repo(agent).selectChat(it)
-                Notifications.requestedChat.value = Notifications.OpenChat(agent, it)
+                val fromWidget = intent?.action == app.dotshermes.widget.TaskWidget.ADD &&
+                    it == app.dotshermes.data.model.MAIN_CHAT && app.dotshermes.widget.TaskWidget.owner()?.id == agent
+                Notifications.requestedChat.value = Notifications.OpenChat(agent, it, addReminder = fromWidget)
                 intent?.removeExtra(Notifications.EXTRA_CHAT)
             }
         } else {

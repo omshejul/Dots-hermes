@@ -44,6 +44,8 @@ class HermesMessagingService : FirebaseMessagingService() {
         }
         val seq = message.data["seq"]?.toLongOrNull()
         if (kind == "message" && seq != null && seq > 0) {
+            if (message.data["chat"].orEmpty().ifEmpty { MAIN_CHAT } == MAIN_CHAT)
+                app.dotshermes.widget.TaskWidget.refresh(this)
             AppContainer.agents.repo(agent).receipts.incoming(
                 message.data["chat"].orEmpty().ifEmpty { MAIN_CHAT }, seq, body, message.data["title"].orEmpty())
             return
