@@ -18,7 +18,8 @@ def command(args):
             return ["-p", "TemporaryFileSystem=/var/lib/menaka-sign:rw,nosuid,nodev,noexec,size=448M,mode=0700",
                     "--", "/usr/bin/python3", "-I", TOOLS + "/with_signer.py", *args[1:]]
     if args[0] == "server" and len(args) == 3 and re.fullmatch("[a-f0-9]{40}", args[2]):
-        return ["--", "/usr/bin/python3", "-I", TOOLS + "/menaka_server.py", *args[1:]]
+        return ["-p", "InaccessiblePaths=/etc/menaka-build /etc/menaka-release",
+                "--", "/usr/bin/python3", "-I", TOOLS + "/menaka_server.py", *args[1:]]
     return None
 
 
@@ -32,6 +33,6 @@ if __name__ == "__main__":
             "MemoryMax=4608M", "MemorySwapMax=0", "TasksMax=512", "PrivateTmp=yes",
             "RuntimeMaxSec=2400", "LimitCORE=0", "UMask=0077"]
     sys.exit(subprocess.run(
-        ["/usr/bin/flock", "-w", "600", LOCK, "/usr/bin/systemd-run", "--unit=menaka-pipeline",
+        ["/usr/bin/flock", "-w", "1500", LOCK, "/usr/bin/systemd-run", "--unit=menaka-pipeline",
          "--wait", "--collect", "--quiet", "--pipe", *["--property=" + x for x in opts], *cmd],
         env=ENV, stdin=subprocess.DEVNULL).returncode)

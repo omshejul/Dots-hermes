@@ -1,0 +1,33 @@
+#!/bin/bash
+# Run the entire gateway suite using the VPS Python environments, never the live profile.
+set -euo pipefail
+test "$(id -u)" != 0 || exit 2
+cd "$(git rev-parse --show-toplevel)"
+origin=$(git rev-parse HEAD)
+home="$HOME"
+py="$home/.local/share/hermes-agent/.venv314/bin/python"
+mcp="$home/.hermes/t3-venv/bin/python"
+exec 9</var/lib/menaka-pipeline/build.lock
+flock -x -w 1200 9 || exit 75
+umask 077
+test -z "$(git status --porcelain)" || { echo "Use a clean checkout"; exit 2; }
+tmp=$(mktemp -d "$home/.codex/menaka-test.XXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+git archive "$origin" server | tar xf - -C "$tmp"
+cd "$tmp"
+mv server/hermes-plugin-dots dots
+mkdir home
+export HOME="$tmp/home" HERMES_HOME="$tmp/home/profile" PYTHONDONTWRITEBYTECODE=1
+unset PYTHONPATH
+(cd server/phone-only && /usr/bin/python3 -B -m unittest discover)
+(cd server/release && /usr/bin/python3 -I -B -m unittest discover -s .)
+personal=(test_device_info test_drafts test_personal_tools test_places test_map_links test_steering test_messaging_diagnostics)
+(cd dots && "$mcp" -m unittest "${personal[@]}")
+gateway=()
+for path in dots/test_*.py; do
+    name=$(basename "$path" .py)
+    if [[ " ${personal[*]} test_clear_main " != *" $name "* ]]; then gateway+=("dots.$name"); fi
+done
+PYTHONPATH="$tmp/dots" "$py" -m unittest "${gateway[@]}"
+HERMES_HOME="$tmp/home/clear" "$py" -c 'import sys,types,os,runpy;pkg=types.ModuleType("dots");pkg.__path__=[os.path.abspath("dots")];sys.modules["dots"]=pkg;runpy.run_module("dots.test_clear_main",run_name="__main__")'
+echo "Tested server $origin"
