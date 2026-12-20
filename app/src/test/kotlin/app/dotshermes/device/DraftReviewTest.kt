@@ -139,16 +139,17 @@ class DraftReviewTest {
         } finally { review.cancel() }
     }
 
-    @Test fun arrivalNeverFallsBackToImmediateIfPlaceMissing() {
+    @Test fun scheduledInputNeverShowsAnApprovalDialogOrGrantsConsent() {
         val review = DraftReview("agent", sms.copy(channel = Channel.whatsapp, delivery = "arrive", place = "home")) { true }
         val job = CoroutineScope(Dispatchers.Unconfined).async { review.ask() }
         try {
             rule.setContent { DotsTheme(DotPalettes.Sky, dark = true) { DraftPrompt(review) } }
-            rule.onNodeWithText("When you arrive at Home").assertIsDisplayed()
-            rule.onNodeWithText("Approve once").assertIsNotEnabled()
+            rule.onNodeWithText("Approve once").assertDoesNotExist()
             rule.onNodeWithText("Send now").assertDoesNotExist()
-            rule.onNodeWithText("Cancel").performClick()
-            assertEquals("cancelled", runBlocking { job.await().getString("error") })
+            rule.onNodeWithText("Review WhatsApp").assertDoesNotExist()
+            val input = runBlocking { job.await() }
+            assertEquals(number, input.getString("recipient"))
+            assertFalse(input.has("status"))
         } finally { review.cancel() }
     }
 }

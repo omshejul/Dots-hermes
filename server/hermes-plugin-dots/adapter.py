@@ -980,11 +980,15 @@ class DotsAdapter(BasePlatformAdapter):
         kind = frame.get("type")
         if kind in ("message", "voice", "file", "file_part", "clear_main") and hasattr(self, "morning"):
             await self.morning.yield_to_chat()
+        if kind == "draft_question" and hasattr(self, "places"):
+            await self.places.question(ws, frame)
+            return
         if kind in ("place_result", "device_result", "draft_result") and hasattr(self, "places"):
             self.places.receive(ws, frame)
             return
         if kind == "hello":
             self._clients[ws]["device_info"] = frame.get("device_info") is True and self._clients[ws].get("web") is None
+            self._clients[ws]["chat_consent"] = frame.get("chat_consent") is True and self._clients[ws].get("web") is None
             self._clients[ws]["one_time"] = frame.get("one_time") is True and self._clients[ws].get("web") is None
             self._clients[ws]["drafts"] = frame.get("drafts") is True and self._clients[ws].get("web") is None
             self._clients[ws]["profile_reminders"] = frame.get("profile_reminders") is True and self._clients[ws].get("web") is None
@@ -1309,6 +1313,7 @@ class DotsAdapter(BasePlatformAdapter):
             return
         chat = self._chat_of(frame)
         speakers = self._room_speakers(chat, frame.get("room"))
+        decision = self.places.take_answer(ws, frame) if chat == OWNER and hasattr(self, "places") else None
         event = self._history.add({
             "client_id": client_id,
             "type": "message", "id": uuid.uuid4().hex, "role": "user", "text": text, "ts": _now_ms(), "final": True, "chat": chat,
@@ -1321,6 +1326,10 @@ class DotsAdapter(BasePlatformAdapter):
             response = command(self.reminders.db, text, event["seq"])
         await self._ack(self._history.receipt(client_id), ws)
         await self._push_others(event, ws)
+        if decision is not None:
+            await self._mark_read(event["id"])
+            await self._push(decision, ws)
+            return
         if response is not None:
             # Local command output stays in private chat, outside inference and push previews.
             if event["seq"] > self._history.reset_seq:

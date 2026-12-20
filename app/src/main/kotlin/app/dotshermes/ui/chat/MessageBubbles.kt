@@ -328,7 +328,8 @@ private fun TextBubble(
             val ink = if (fromUser) palette.onBase else Ink.Primary
             val reminder = remember(text, fromUser) { if (fromUser) reminderAttachment(text) else null }
             val body = if (reminder == null) text else text.substringAfter("\n\n")
-            val long = remember(body) { body.length > 360 || body.count { it == '\n' } >= 8 }
+            val literal = message.remoteId?.startsWith("review-") == true
+            val long = !literal && remember(body) { body.length > 360 || body.count { it == '\n' } >= 8 }
             var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
             val top = remember { BringIntoViewRequester() }
             var reveal by remember { mutableStateOf(false) }
@@ -361,7 +362,7 @@ private fun TextBubble(
                     }
                     Text(preview, style = MaterialTheme.typography.bodyLarge, color = ink,
                         maxLines = 8, overflow = TextOverflow.Ellipsis)
-                } else if (fromUser) Text(body, style = MaterialTheme.typography.bodyLarge, color = ink)
+                } else if (fromUser || literal) Text(body, style = MaterialTheme.typography.bodyLarge, color = ink)
                 else MarkdownText(text, ink = ink, link = palette.deep)
                 if (long) {
                     Text(if (expanded) "Show less" else "Read more",

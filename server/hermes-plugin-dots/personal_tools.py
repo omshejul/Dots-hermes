@@ -18,18 +18,27 @@ DeviceSection = Literal["status", "usage", "location", "places", "screen"]
 
 
 @app.tool()
-def prepare_message(channel: Literal["whatsapp", "sms", "email"], body: str,
-                    recipient: str = "", subject: str = "", delivery: Literal["now","arrive","leave","draft"] = "now",
+def prepare_message(channel: Literal["whatsapp", "sms", "email"], body: str = "",
+                    recipient: str = "", subject: str = "", delivery: Literal["now","arrive","leave","draft","switch"] = "now",
                     place: str = "", replace_id: str = "") -> dict:
     """Request Shruti's approval on her phone for one exact message, only on her current private request.
     Use a verified international phone number or email, or omit recipient for the contact picker. Include an email subject.
     For "WhatsApp Om when I get home", propose a short arrival text, delivery=arrive, place=home.
-    For a location send use a saved place. To replace an existing one-off reminder, list it first and pass replace_id.
-    Use draft only to open the external composer. Scheduled means approved for one event in 24h. Submitted is not delivered.
+    For "WhatsApp instead" use delivery=switch and channel=whatsapp. The server supplies the pending
+    message, recipient and trigger. Only pass replace_id if known. Never cancel or recreate a pending send.
+    To replace a one-off private reminder use arrive/leave and its replace_id. Include the place and locality.
+    Menaka asks in chat for scheduled sends. Do not ask twice. Use draft only to open the external composer.
     Never substitute a reminder, retry or use another route if approval fails or expires."""
+    if replace_id and delivery in ("now", "arrive", "leave") and (not place.strip() or not body.strip()):
+        delivery = "switch"
+    if delivery == "switch":
+        if channel not in ("sms", "whatsapp"):
+            return {"error": "Only SMS and WhatsApp can be switched."}
+        return _request(dict(tool="prepare_message", channel=channel, delivery="switch",
+                             replace_id=replace_id, recipient=recipient.strip(), place=place.strip()))
     if (delivery not in ("now","arrive","leave","draft") or len(place) > 40 or
             ((delivery in ("arrive","leave")) != bool(place.strip())) or (replace_id and not place.strip())):
-        return {"error": "Use a saved place only for an arrival or departure."}
+        return {"error": "Include a place for an arrival or departure only."}
     if channel == "email" and delivery != "draft" and not subject.strip():
         return {"error": "Include a subject for email approval."}
     if channel not in ("whatsapp", "sms", "email") or not body.strip() or len(body.encode()) > 6000:
@@ -95,10 +104,10 @@ def location_reminder(action: Literal["list", "save", "add", "edit", "cancel"],
     """When setting a ringing alarm, supply a task-specific question for after Stop and 2-4 short reply options. Use urgent=true only for requested ringing alarms, with task as title and description as detail. For private reminders in any language including Hinglish. To contact someone else use prepare_message. List saved names and location reminders.
     Save opens phone setup for a named place. Add uses a saved name or 'here' for a temporary point.
     For "text me when I leave work" use add, place work, leave, task "You’ve left work." No need to ask what to say.
-    Use task as the exact friendly text sent in Menaka chat. For an unknown place name call add directly:
-    Android will ask for a pin. Ask in chat only if the name or time is ambiguous. Translate ghar to home, office to work. Keep task in user's language.
+    Use task as the exact friendly text sent in Menaka chat. For an unknown place name call add directly.
+    Include the locality she specified. Android resolves the pin or opens the map when unsure. Translate ghar to home, office to work. Keep task in user's language.
     after is a local HH:mm lower bound on the arrival/exit itself. repeat only when explicitly recurring.
-    Edit replaces a rule: list first, pass id and all desired fields. Cancel by id. The phone applies saved-place adds directly and prompts for edits or unknown locations.
+    To edit a rule, list first and pass the id and all desired fields. Cancel by id.
     Only report success for status saved. Never substitute a timed reminder, request GPS data or guess a place."""
     import re
     if after and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", after):

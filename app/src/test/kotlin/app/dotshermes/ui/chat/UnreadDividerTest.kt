@@ -41,6 +41,7 @@ class UnreadDividerTest {
     private var messages by mutableStateOf(emptyList<ChatMessage>())
     private var ready by mutableStateOf(true)
     private var saved = true
+    private var marked: String? = null
     private val at = Instant.parse("2026-12-20T11:42:00Z")
     private fun note(i: Int, text: String = "Reply $i", from: Sender = Sender.Agent) =
         ChatMessage("msg$i",from,MessageContent.Text(text),at.plusSeconds(i.toLong()), seq = i.toLong())
@@ -71,7 +72,7 @@ class UnreadDividerTest {
                     ConnectionState.Connected("fixture", 0), DotAppearance(zenMode = true),
                     {}, {_,_->}, {_,_->}, {_,_->}, {},
                     VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}),
-                    canRead = true, chatLoaded = ready, onQueue = { _, complete -> complete(saved) },
+                    canRead = true, chatLoaded = ready, onQueue = { _, review, complete -> marked = review; complete(saved) },
                 )
             }
         }
@@ -85,6 +86,17 @@ class UnreadDividerTest {
             bitmap.compress(Bitmap.CompressFormat.PNG,100,it)
         }
         return bitmap
+    }
+
+    @Test fun privateConfirmationIsLiteralAndDirectYesMarksOnlyTheDisplayedReview() {
+        val question = "Send “**exact**” to +12025550101 via WhatsApp instead of SMS when you get home?"
+        messages = listOf(note(1,"WhatsApp instead?",Sender.User), note(2, question).copy(remoteId="review-test"))
+        open(2..2)
+        ui.onNodeWithText(question).assertIsDisplayed()
+        ui.mainClock.advanceTimeBy(1100)
+        ui.onNode(hasSetTextAction()).performTextInput("Yes")
+        ui.onNodeWithContentDescription("Send").performClick()
+        ui.runOnIdle { assertEquals("review-test", marked) }
     }
 
     @Test fun dividerStaysAfterReadAndOnlyASavedReplyDismissesIt() {

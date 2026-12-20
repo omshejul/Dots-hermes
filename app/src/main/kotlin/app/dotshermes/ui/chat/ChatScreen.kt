@@ -188,7 +188,7 @@ fun ChatScreen(
     activeChat: String = MAIN_CHAT,
     canRead: Boolean = false,
     chatLoaded: Boolean = true,
-    onQueue: ((String, (Boolean) -> Unit) -> Unit)? = null,
+    onQueue: ((String, String?, (Boolean) -> Unit) -> Unit)? = null,
     chatUnread: Int = 0,
     onSwitchDot: (String) -> Unit = {},
     onSendFile: (uri: Uri, caption: String, onTooBig: () -> Unit, saved: (Boolean) -> Unit) -> Unit = { _, _, _, saved -> saved(false) },
@@ -351,6 +351,18 @@ fun ChatScreen(
         attach(context.cameraUri(file))
     }
 
+    val portraitTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 7.dp
+    val headerGlass = rememberGraphicsLayer()
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val headerHeight = with(LocalDensity.current) { headerHeightPx.toDp() }
+
+    // The viewport extends under both overlays. Only the scroll endpoints need clearance.
+    var composerHeightPx by remember { mutableIntStateOf(0) }
+    val composerHeight = with(LocalDensity.current) { composerHeightPx.toDp() }
+    val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val visible = canRead && focused && lifecycle == androidx.lifecycle.Lifecycle.State.RESUMED &&
+        menu == null && !roomSheetOpen && !attachmentsOpen && photo == null
+
     fun submit(text: String) {
         if (committing || uploading) return
         val outgoing = withReply(text)
@@ -370,24 +382,22 @@ fun ChatScreen(
                 attachmentsOpen = false
             }
         }
-        if (onQueue != null) onQueue(outgoing, ::saved)
+        // Only a visible review answered directly from the private composer can authorize.
+        val layout = listState.layoutInfo
+        val visibleReview = if (visible && chatLoaded && activeChat == MAIN_CHAT && quote == null && widgetRequest == null &&
+            !listState.isScrollInProgress && text == typed && state.room.isEmpty())
+            layout.visibleItemsInfo.firstNotNullOfOrNull { item ->
+                val row = timeline.rows.getOrNull(item.index) as? ChatRow.Bubble
+                val shown = minOf(item.offset + item.size, layout.viewportEndOffset - headerHeightPx) - maxOf(item.offset, 0)
+                row?.message?.remoteId?.takeIf { it.startsWith("review-") && row.key == item.key && shown >= minOf(item.size, threshold) }
+            } else null
+        if (onQueue != null) onQueue(outgoing, visibleReview, ::saved)
         else {
             onSend(outgoing)
             saved(true)
         }
     }
 
-    val portraitTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 7.dp
-    val headerGlass = rememberGraphicsLayer()
-    var headerHeightPx by remember { mutableIntStateOf(0) }
-    val headerHeight = with(LocalDensity.current) { headerHeightPx.toDp() }
-
-    // The viewport extends under both overlays. Only the scroll endpoints need clearance.
-    var composerHeightPx by remember { mutableIntStateOf(0) }
-    val composerHeight = with(LocalDensity.current) { composerHeightPx.toDp() }
-    val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-    val visible = canRead && focused && lifecycle == androidx.lifecycle.Lifecycle.State.RESUMED &&
-        menu == null && !roomSheetOpen && !attachmentsOpen && photo == null
     LaunchedEffect(requested, canRead, agent, activeChat, phase, focused, lifecycle, photo, chatLoaded, committing, uploading) {
         val target = requested ?: return@LaunchedEffect
         if (!target.addReminder && target.reminderKey == null) return@LaunchedEffect

@@ -30,7 +30,8 @@ internal data class MessageDraft(val channel: Channel, val recipient: String, va
             val recipient = args.opt("recipient") as? String ?: return null
             val subject = args.opt("subject") as? String ?: return null
             val body = args.opt("body") as? String ?: return null
-            if (body.isBlank() || body.toByteArray().size > 6000 || subject.length > 180 ||
+            val switching = args.optString("delivery") == "switch" && channel != Channel.email
+            if ((!switching && body.isBlank()) || body.toByteArray().size > 6000 || subject.length > 180 ||
                 (subject.isNotEmpty() && channel != Channel.email) || recipient.length > 254 ||
                 subject.any { it.isISOControl() } || recipient.any { it.isISOControl() } ||
                 unsafe.containsMatchIn(body + subject + recipient)) return null
@@ -38,8 +39,9 @@ internal data class MessageDraft(val channel: Channel, val recipient: String, va
             val place = placeKey(args.optString("place"))
             val replaceId = args.optString("replace_id")
             val draft = MessageDraft(channel, recipient, body, subject, delivery, place, replaceId)
+            if (switching) return draft
             if (delivery !in setOf("now", "draft", "arrive", "leave") || draft.scheduled != place.isNotEmpty() ||
-                place.length > 40 || place == "here" || unsafe.containsMatchIn(place) || place.any { it.isISOControl() } ||
+                place.length > 40 || unsafe.containsMatchIn(place) || place.any { it.isISOControl() } ||
                 (replaceId.isNotEmpty() && !draft.scheduled) ||
                 (channel == Channel.email && delivery != "draft" && subject.isBlank())) return null
             return draft
@@ -110,12 +112,19 @@ internal class DraftReview(
         if (pending.compareAndSet(this, null)) result.complete(issue("cancelled"))
     }
 
+    // OS permission and contact selection only. Neither is permission to send.
+    fun inputs(to: String?, failure: String = "cancelled") {
+        if (!draft.scheduled || !pending.compareAndSet(this, null)) return
+        result.complete(if (to != null && current() && draft.address(to, "") == to)
+            JSONObject().put("recipient", to) else issue(failure))
+    }
+
     private var approved: Pair<String, PlaceTarget?>? = null
 
     fun approveOnce(to: String, target: PlaceTarget?) {
         if (!pending.compareAndSet(this, null)) return
-        if (!current() || SystemClock.elapsedRealtime() >= deadline || draft.delivery == "draft" ||
-            draft.address(to, "") != to || draft.scheduled != (target != null)) {
+        if (!current() || SystemClock.elapsedRealtime() >= deadline || draft.delivery != "now" ||
+            draft.address(to, "") != to || target != null) {
             result.complete(issue("expired"))
             return
         }

@@ -35,14 +35,14 @@ internal fun PlaceCommand.label(): String {
 
 @SuppressLint("MissingPermission")
 @Composable
-internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: (() -> Unit)? = null, close: () -> Unit) {
+internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: (() -> Unit)? = null, chatPoint: Point? = null, close: () -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext
     val places = remember { Places(app) }
     val named = command.place != "here"
     var chosenName by remember { mutableStateOf(command.place) }
     val profileEdit = editId.isNotEmpty() && onSaved == null
-    var pin by remember(editId) { mutableStateOf(if (profileEdit) places.rules().find { it.id == editId }?.point else null) }
+    var pin by remember(editId) { mutableStateOf(if (profileEdit) places.rules().find { it.id == editId }?.point else chatPoint) }
     val saved = pin ?: if (editId.isNotEmpty() && !named) places.rules().find { it.id == editId }?.point else places.point(chosenName)
     var leave by remember { mutableStateOf(command.leave) }
     var urgent by remember { mutableStateOf(command.urgent) }

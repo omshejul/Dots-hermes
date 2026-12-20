@@ -54,12 +54,12 @@ internal object PhoneSend {
 
     // This is a device credential, independent of message approvals. Only the server
     // holds pending messages, conditions and consumption state.
-    private suspend fun exchange(context: Context, agent: String, request: JSONObject): JSONObject? {
+    internal suspend fun exchange(context: Context, agent: String, request: JSONObject): JSONObject? {
         val link = AppContainer.agents.store.get(agent) ?: return null
         if (link.url != BuildConfig.DEFAULT_GATEWAY_URL) return null
         val identity = context.getSharedPreferences("messaging_identity", 0)
         val key = identity.getString(agent, null) ?: run {
-            if (request.optString("action") != "approve") return null
+            if (request.optString("action") !in setOf("approve", "inspect")) return null
             val paired = proof(UUID.randomUUID().toString()) { QuickReply.request(agent, it, 16_000) } ?: return null
             if (link != AppContainer.agents.store.get(agent) || !identity.edit().putString(agent, paired).commit()) return null
             paired
@@ -78,8 +78,9 @@ internal object PhoneSend {
         return JSONObject(answer)
     }
 
-    suspend fun approve(context: Context, agent: String, draft: MessageDraft, target: PlaceTarget?): JSONObject {
-        if (draft.delivery == "draft" || draft.address(draft.recipient, "") != draft.recipient ||
+    suspend fun approve(context: Context, agent: String, draft: MessageDraft, target: PlaceTarget?,
+                        version: String? = null): JSONObject {
+        if (draft.delivery !in setOf("now", "arrive", "leave") || draft.address(draft.recipient, "") != draft.recipient ||
             draft.scheduled != (target != null)) return issue("invalid")
         val sim = if (draft.sendsSms) context.defaultSim() ?: return issue("check_sms_access_and_default_sim") else null
         val places = Places(context)
@@ -87,6 +88,23 @@ internal object PhoneSend {
         val request = JSONObject().put("action", "approve").put("id", id)
             .put("channel", draft.channel.name).put("recipient", draft.recipient).put("subject", draft.subject)
             .put("body", draft.body).put("sim", sim).put("delivery", draft.delivery).put("place", draft.place)
+        if (target != null) {
+            places.accessProblem()?.let { return issue(it) }
+            if (places.target(draft, target.point) != target) return issue("stale")
+        }
+        val old = target?.replace
+        if (old?.monitor != null) {
+            if (old.monitor != agent || version == null) return issue("stale")
+            request.put("id", old.id).put("action", "replace").put("version", version).put("change", id)
+            val answer = runCatching { exchange(context, agent, request) }.getOrNull()
+            if (answer?.optString("status") == "scheduled") return answer
+            if (answer != null) return issue(answer.optString("status", "changed"))
+            // A lost acknowledgement is not permission to write again. Read the committed change ID.
+            val found = inspect(context, agent, listOf(old.id), old.id)
+            return if (found?.optString("change") == id) JSONObject().put("status", "scheduled")
+                   else issue("unconfirmed")
+        }
+        if (version != null) return issue("stale")
         if (target != null && !places.watch(id, draft, agent, target)) return issue("location_not_saved")
         val result = try {
             exchange(context, agent, request)
@@ -102,6 +120,14 @@ internal object PhoneSend {
             return issue("schedule_unconfirmed")
         }
         return JSONObject().put("status", "scheduled")
+    }
+
+    suspend fun inspect(context: Context, agent: String, ids: List<String>, replaceId: String,
+                        recipient: String = "", place: String = "", delivery: String = ""): JSONObject? {
+        val request = JSONObject().put("action", "inspect").put("id", UUID.randomUUID().toString())
+            .put("monitors", org.json.JSONArray(ids)).put("replace_id", replaceId)
+            .put("recipient", recipient).put("place", place).put("delivery", delivery)
+        return exchange(context, agent, request)
     }
 
     suspend fun cancel(context: Context, agent: String, id: String): Boolean {

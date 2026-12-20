@@ -87,25 +87,49 @@ class DraftTest(IsolatedAsyncioTestCase):
                 self.assertIn("error", tools.prepare_message(channel, body, subject=subject))
             call.assert_not_called()
 
-    async def test_arrival_is_a_private_approval_not_a_reminder_or_a_send_receipt(self):
-        async def push(frame, target):
-            self.assertEqual("draft_request", frame["type"])
-            self.assertIs(target, self.phone)
-            self.assertEqual("arrive", frame["args"]["delivery"])
-            self.assertEqual("home", frame["args"]["place"])
-            self.assertEqual("old", frame["args"]["replace_id"])
-            self.assertNotIn("proof", frame["args"])
-            self.bridge.receive(target, dict(ref=frame["ref"], type="draft_result", result={"status":"scheduled"}))
+    async def test_old_phone_cannot_fall_back_to_blocked_dialog(self):
+        request = dict(self.request, channel="whatsapp", delivery="arrive", place="home", replace_id="old")
+        for one_time in (False, True):
+            self.adapter._clients[self.phone]["one_time"] = one_time
+            self.bridge.owner_turn(self.phone, "turn1")
+            self.assertIn("error", await self.bridge.call(request))
+        self.adapter._push.assert_not_awaited()
 
-        self.adapter._push.side_effect = push
-        self.bridge.owner_turn(self.phone, "turn1")
-        request = dict(self.request, channel="whatsapp", delivery="arrive", place="home", replace_id="old", proof="forged")
-        self.assertIn("error", await self.bridge.call(request))
-        self.adapter._clients[self.phone]["one_time"] = True
-        self.bridge.owner_turn(self.phone, "turn1")
-        self.assertEqual("scheduled", (await self.bridge.call(request))["status"])
-        self.assertIn("error", await self.bridge.call(request))
-        self.adapter._push.assert_awaited_once()
+    async def test_channel_switch_tool_needs_no_guessed_text(self):
+        with patch.object(tools, "_request") as call:
+            self.assertIn("error", tools.prepare_message("email", delivery="switch"))
+            call.assert_not_called()
+            tools.prepare_message("whatsapp", delivery="switch")
+            self.assertEqual("switch", call.call_args.args[0]["delivery"])
+            tools.prepare_message("sms", replace_id="old")
+            self.assertEqual("switch", call.call_args.args[0]["delivery"])
+            self.assertEqual("old", call.call_args.args[0]["replace_id"])
+            tools.prepare_message("whatsapp", delivery="arrive", place="home", replace_id="old")
+            self.assertEqual("switch", call.call_args.args[0]["delivery"])
+
+    async def test_protocol_diagnostics_send_only_fixed_codes(self):
+        self.adapter._clients[self.phone].update(one_time=True, chat_consent=True)
+        request = dict(self.request, channel="whatsapp", delivery="arrive", place="home", replace_id="old", proof="bad")
+        for result, expected in [
+            ({"error":"switch_protocol_mismatch", "data":"test"}, "switch_protocol_mismatch"),
+            ({"status":"scheduled"}, "review_protocol_mismatch"), ({"status":"opened"}, "review_protocol_mismatch"),
+            *[({"error": issue}, None) for issue in ("expired","closed","unavailable","location_permission",
+                                                   "cancelled","missing_place","stale","unconfirmed")],
+        ]:
+            def push(frame, target):
+                self.assertIs(target, self.phone)
+                self.assertEqual("old", frame["args"]["replace_id"])
+                self.assertNotIn("proof", frame["args"])
+                self.bridge.receive(target, dict(ref=frame["ref"], type="draft_result", result=result))
+            self.adapter._push.side_effect = push
+            self.bridge.owner_turn(self.phone, "turn1")
+            with patch("messaging_diagnostics.report") as report:
+                outcome = await self.bridge.call(request)
+                self.assertEqual("not_confirmed", outcome["status"])
+                if expected:
+                    report.assert_called_once_with(expected)
+                else:
+                    report.assert_not_called()
 
     async def test_messaging_tool_rejects_missing_or_conflicting_conditions(self):
         with patch.object(tools, "_request") as call:

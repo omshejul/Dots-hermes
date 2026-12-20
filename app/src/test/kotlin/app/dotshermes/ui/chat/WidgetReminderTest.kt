@@ -68,7 +68,7 @@ class WidgetReminderTest {
                     { fail("must use the offline queue") }, {_,_->}, {_,_->}, {_,_->}, {},
                     VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}),
                     canRead = true, chatLoaded = ready, onSetRoom = { privateRoom = it.isEmpty() },
-                    onQueue = { text, saved ->
+                    onQueue = { text, _, saved ->
                         queued.add(text)
                         if (accept) {
                             val msg = ChatMessage("local", Sender.User, MessageContent.Text(text), Instant.now(), Delivery.Sending)

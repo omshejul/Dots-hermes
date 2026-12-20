@@ -71,7 +71,7 @@ internal fun Context.canLocate() = fineLocation() ||
     checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
 @SuppressLint("MissingPermission")
-private suspend fun Context.locate(): Location? = suspendCancellableCoroutine { continuation ->
+internal suspend fun Context.locate(): Location? = suspendCancellableCoroutine { continuation ->
     val cancel = CancellationTokenSource()
     continuation.invokeOnCancellation { cancel.cancel() }
     val request = CurrentLocationRequest.Builder().setPriority(Priority.PRIORITY_HIGH_ACCURACY)
@@ -88,7 +88,7 @@ private suspend fun Context.locate(): Location? = suspendCancellableCoroutine { 
 
 @Suppress("DEPRECATION")
 @Composable
-internal fun MapPicker(initial: String, reminderPin: Point? = null, close: () -> Unit, suggestions: (suspend (String, LatLng?) -> List<PlaceMatch>)? = null, save: (String, Point) -> Unit) {
+internal fun MapPicker(initial: String, reminderPin: Point? = null, close: () -> Unit, chatOnly: Boolean = false, suggestions: (suspend (String, LatLng?) -> List<PlaceMatch>)? = null, save: (String, Point) -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext
     val places = remember { Places(app) }
@@ -263,9 +263,9 @@ internal fun MapPicker(initial: String, reminderPin: Point? = null, close: () ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = close) { Text("Cancel") }
                     val key = placeKey(name)
-                    TextButton(enabled = key.isNotBlank() && (reminderPin != null || key != "here") && pin != null && !editing && !busy && !locating && fix == null,
+                    TextButton(enabled = key.isNotBlank() && (chatOnly || reminderPin != null || key != "here") && (!chatOnly || places.point(key) == null) && pin != null && !editing && !busy && !locating && fix == null,
                         onClick = { pin?.let { save(key, it) } }) {
-                        Text(if (reminderPin != null) "Use this pin" else if (places.point(key) == null) "Save place" else "Replace place")
+                        Text(if (chatOnly || reminderPin != null) "Use this pin" else if (places.point(key) == null) "Save place" else "Replace place")
                     }
                 }
                 if (reminderPin == null && (!editing || initial.isEmpty())) OutlinedTextField(name, { name = it.take(40) }, Modifier.fillMaxWidth(),

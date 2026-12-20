@@ -57,6 +57,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import app.dotshermes.device.DeviceAccess
 import app.dotshermes.device.DraftReview
+import app.dotshermes.device.ChatConsent
+import app.dotshermes.device.PhoneSend
+import app.dotshermes.device.planSchedule
 import app.dotshermes.device.MessageDraft
 import app.dotshermes.device.issue
 import app.dotshermes.push.inUse
@@ -149,6 +152,7 @@ class GatewayChatRepository(
     @Volatile private var pendingDotRef: String? = null
 
     @Volatile private var foreground = true
+    @Volatile private var consent: ChatConsent? = null
     private var lastDraftTurn: String? = null
     private val deviceRequest = Mutex()
 
@@ -345,6 +349,9 @@ class GatewayChatRepository(
 
     override fun send(text: String) = sendTo(_activeChat.value, text)
 
+    internal fun sendTyped(chat: String, text: String, visible: String?, saved: (Boolean) -> Unit) =
+        enqueue(chat, MessageContent.Text(text), saved, visibleReview = visible)
+
     internal fun sendTo(chat: String, text: String, saved: (Boolean) -> Unit = {}) =
         enqueue(chat, MessageContent.Text(text), saved)
 
@@ -366,7 +373,7 @@ class GatewayChatRepository(
     }
 
     private fun enqueue(chat: String, body: MessageContent, saved: (Boolean) -> Unit = {},
-                        album: List<File> = emptyList()) {
+                        album: List<File> = emptyList(), visibleReview: String? = null) {
         val message = userMessage(body)
         val room = chats.value[chat]?.room.orEmpty()
         val owner = config
@@ -384,6 +391,13 @@ class GatewayChatRepository(
                 }
                 return@launch
             }
+            if (visibleReview != null && chat == MAIN_CHAT && room.isEmpty() && body is MessageContent.Text &&
+                shown && foreground && context.inUse() && _activeChat.value == MAIN_CHAT) {
+                val latest = chats.value[chat]?.messages?.lastOrNull()
+                if (latest?.remoteId == visibleReview && latest.sender == Sender.Agent)
+                    consent?.typed(visibleReview, (latest.content as? MessageContent.Text)?.text, body.text, message.id)
+            }
+            if (chat == MAIN_CHAT) consent?.let { if (it.marker(message.id) == null) it.result.complete(false) }
             updateMessages(chat) { it + message }
             scheduleDelivery()
             scope.launch(Dispatchers.Main) { saved(true) }
@@ -424,6 +438,7 @@ class GatewayChatRepository(
                     is MessageContent.Text -> {
                         val frame = JSONObject(GatewayProtocol.message(item.client, body.text, item.chat))
                         frame.put("room", JSONObject(item.json).optJSONArray("room"))
+                        consent?.marker(item.client)?.let { frame.put("review_id", it) }
                         ws.send(frame.toString())
                     }
                     is MessageContent.Voice -> ws.send(GatewayProtocol.voice(item.client, File(body.localPath!!).readBytes(),
@@ -683,6 +698,7 @@ class GatewayChatRepository(
     }
 
     private fun closeSocket() {
+        consent?.result?.complete(false)
         DraftReview.pending.value?.takeIf { it.agent == localAgent }?.cancel()
         reconnectJob?.cancel()
         reconnectJob = null
@@ -705,7 +721,7 @@ class GatewayChatRepository(
             helloSentAt = SystemClock.elapsedRealtime()
             val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken)).put("revision", revision)
             if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
-                hello.put("places", true).put("profile_reminders", true).put("device_info", true).put("drafts", true).put("one_time", true)
+                hello.put("places", true).put("profile_reminders", true).put("device_info", true).put("drafts", true).put("one_time", true).put("chat_consent", true)
             }
             if (lastSeq > 0) {
                 val pending = chats.value.values.flatMap { it.messages }
@@ -721,10 +737,11 @@ class GatewayChatRepository(
             try {
                 val frame = JSONObject(text)
                 if (frame.optString("type") == "device_request") deviceInfo(webSocket, frame)
-                else if (frame.optString("type") == "draft_request") draftReview(webSocket, frame)
                 else scope.launch(serial) {
                     if (webSocket !== socket || retired) return@launch
                     try {
+                        // A fast tool request must see the preceding owner acknowledgement.
+                        if (frame.optString("type") == "draft_request") return@launch draftReview(webSocket, frame)
                         local?.record(frame)
                         handleFrame(frame)
                     } catch (e: Exception) {
@@ -758,6 +775,7 @@ class GatewayChatRepository(
 
     /** Coupure : échec de la première connexion, ou reconnexion avec backoff sans quitter le chat. */
     private fun onDropped(reason: String?, tokenRefused: Boolean = false) {
+        consent?.result?.complete(false)
         DraftReview.pending.value?.takeIf { it.agent == localAgent }?.cancel()
         socket = null
         receiptTimeout?.cancel()
@@ -800,20 +818,45 @@ class GatewayChatRepository(
         }
         val args = frame.optJSONObject("args") ?: return reply(issue("invalid_draft"))
         val turn = args.optString("turn").takeIf { it.isNotBlank() } ?: return reply(issue("invalid_turn"))
-        fun current(): Boolean {
+        fun privateChat(): Boolean {
             val chat = chats.value[MAIN_CHAT] ?: return false
             return socket === origin && config == link && shown && foreground && context.inUse() &&
                 _activeChat.value == MAIN_CHAT && chat.room.isEmpty() &&
-                chat.messages.lastOrNull { it.sender == Sender.User }?.remoteId == turn &&
                 app.dotshermes.AppContainer.agents.activeId.value == localAgent &&
                 app.dotshermes.AppContainer.agents.store.get(localAgent)?.config == link
         }
+        fun current() = privateChat() &&
+            chats.value[MAIN_CHAT]?.messages?.lastOrNull { it.sender == Sender.User }?.remoteId == turn
         if (!current() || lastDraftTurn == turn) return reply(issue("no_current_request"))
         val draft = MessageDraft.parse(args) ?: return reply(issue("invalid_draft"))
         lastDraftTurn = turn
         scope.launch(Dispatchers.Main.immediate) {
             if (!current()) return@launch reply(issue("expired"))
-            reply(DraftReview(localAgent, draft, ::current).resolve(context.applicationContext))
+            if (!draft.scheduled && draft.delivery != "switch") {
+                reply(DraftReview(localAgent, draft, ::current).resolve(context.applicationContext))
+                return@launch
+            }
+            val outcome = runCatching {
+                withTimeoutOrNull(85_000) {
+                    planSchedule(context.applicationContext, localAgent, draft, ::current) { plan ->
+                        val review = ChatConsent(ref, plan.question())
+                        if (consent != null) return@planSchedule issue("busy")
+                        consent = review
+                        try {
+                            if (!origin.send(JSONObject().put("type", "draft_question").put("ref", ref)
+                                    .put("text", review.question).toString())) return@planSchedule issue("unavailable")
+                            val yes = withTimeoutOrNull(65_000) { review.result.await() }
+                                ?: return@planSchedule issue("expired")
+                            if (!yes) return@planSchedule issue("cancelled")
+                            if (!privateChat()) return@planSchedule issue("stale")
+                            PhoneSend.approve(context, localAgent, plan.draft, plan.target, plan.version)
+                        } finally {
+                            if (consent === review) consent = null
+                        }
+                    }
+                } ?: issue("expired")
+            }.getOrElse { issue("unavailable") }
+            reply(outcome)
         }
     }
 
@@ -886,6 +929,9 @@ class GatewayChatRepository(
                 }
                 GatewayProtocol.toMessage(frame)?.let { message ->
                     val chat = GatewayProtocol.chatOf(frame)
+                    if (chat == MAIN_CHAT) consent?.let {
+                        if (message.remoteId != it.id) it.result.complete(false)
+                    }
                     upsert(chat, listOf(message))
                     incomingMessage(frame)
                 }
@@ -943,12 +989,25 @@ class GatewayChatRepository(
                     })
                 }
             }
+            "draft_decision" -> {
+                val chat = chats.value[MAIN_CHAT] ?: return
+                if (_activeChat.value == MAIN_CHAT && foreground && shown && chat.room.isEmpty() && context.inUse()) {
+                    val last = chat.messages.lastOrNull()?.takeIf { it.sender == Sender.User && it.remoteId != null }
+                    consent?.accept(frame, last?.id)
+                }
+            }
             "place_request" -> {
                 val origin = socket ?: return
                 if (config?.url != app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL || !foreground || !shown || _activeChat.value != MAIN_CHAT) return
                 val ref = frame.optString("ref")
-                app.dotshermes.places.PlaceRequest.accept(context, frame.optJSONObject("args") ?: return) { result ->
-                    origin.send(JSONObject().put("type", "place_result").put("ref", ref).put("result", result).toString())
+                val args = frame.optJSONObject("args") ?: return
+                val turn = chats.value[MAIN_CHAT]?.messages?.lastOrNull { it.sender == Sender.User }?.remoteId
+                fun current() = socket === origin && foreground && shown && _activeChat.value == MAIN_CHAT &&
+                    chats.value[MAIN_CHAT]?.messages?.lastOrNull { it.sender == Sender.User }?.remoteId == turn
+                scope.launch(Dispatchers.Main.immediate) {
+                    app.dotshermes.places.PlaceRequest.accept(context, args, ::current) { result ->
+                        origin.send(JSONObject().put("type", "place_result").put("ref", ref).put("result", result).toString())
+                    }
                 }
             }
             "reminder_hint" -> {

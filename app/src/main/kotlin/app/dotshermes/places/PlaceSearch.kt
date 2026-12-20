@@ -48,6 +48,20 @@ internal class PlaceSearch(private val app: Context) {
         return client.fetchPlace(request).await().place.location?.let { Point(it.latitude, it.longitude) }
     }
 
+    suspend fun verified(match: PlaceMatch): PlaceMatch? {
+        val fields = listOf(Place.Field.ID, Place.Field.DISPLAY_NAME, Place.Field.FORMATTED_ADDRESS,
+            Place.Field.LOCATION, Place.Field.TYPES)
+        val request = FetchPlaceRequest.builder(match.id, fields).setSessionToken(session).build()
+        reset()
+        val place = client.fetchPlace(request).await().place
+        if (place.id != match.id || place.placeTypes.orEmpty().none {
+                it in setOf("establishment", "point_of_interest", "premise", "street_address")
+            }) return null
+        val pin = place.location ?: return null
+        return PlaceMatch(place.displayName.orEmpty(), place.formattedAddress.orEmpty(), match.id,
+            Point(pin.latitude, pin.longitude))
+    }
+
     suspend fun addresses(query: String) = withContext(Dispatchers.IO) {
         Geocoder(app).getFromLocationName(query, 5).orEmpty().filter { it.hasLatitude() && it.hasLongitude() }
             .map { PlaceMatch(it.featureName ?: query, it.getAddressLine(0).orEmpty(), point = Point(it.latitude, it.longitude)) }

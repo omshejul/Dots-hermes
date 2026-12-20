@@ -1,6 +1,8 @@
 package app.dotshermes.places
 
 import android.app.Application
+import app.dotshermes.device.MessageDraft
+import app.dotshermes.device.Channel
 import app.dotshermes.device.PhoneSend
 import com.google.android.gms.location.Geofence.*
 import kotlinx.coroutines.runBlocking
@@ -100,5 +102,18 @@ class OneTimeMessageTest {
         val submitted = org.robolectric.Shadows.shadowOf(android.telephony.SmsManager.getSmsManagerForSubscriptionId(1)).lastSentTextMessageParams
         assertEquals("+12025550101", submitted.destinationAddress)
         assertEquals("Reached 🏡", submitted.text)
+    }
+
+    @Test fun switchPendingSmsToWhatsApp() {
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION,
+            android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        org.robolectric.Shadows.shadowOf(app.getSystemService(android.location.LocationManager::class.java))
+            .setLocationEnabled(true)
+        places.save("home", point)
+        save(monitor)
+        val draft = MessageDraft(Channel.whatsapp,
+            "+12025550101", "Arrived", "", "arrive", "home", monitor.id)
+        assertNotNull(places.target(draft.copy(replaceId = "")))
+        assertNotNull("Switch is blocked even with a valid saved place and permissions", places.target(draft))
     }
 }

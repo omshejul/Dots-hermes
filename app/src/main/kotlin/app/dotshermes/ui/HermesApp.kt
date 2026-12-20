@@ -218,7 +218,7 @@ fun HermesApp(
                     connection = connection as? ConnectionState.Connected,
                     appearance = look.appearance,
                     onSend = viewModel::send,
-                    onQueue = { text, complete ->
+                    onQueue = { text, visibleReview, complete ->
                         if (!demo && (connection as? ConnectionState.Connected)?.online != true && activeChat == app.dotshermes.data.model.MAIN_CHAT &&
                             app.dotshermes.places.parsePlaceCommand(text) != null) {
                             placeInput = text
@@ -229,7 +229,7 @@ fun HermesApp(
                         } else {
                             val id = activeAgent
                             if (id != null && paired.any { it.id == id })
-                                AppContainer.agents.repo(id).sendTo(activeChat, text.trim(), complete)
+                                AppContainer.agents.repo(id).sendTyped(activeChat, text.trim(), visibleReview, complete)
                             else complete(false)
                         }
                     },
@@ -285,6 +285,16 @@ fun HermesApp(
         if (showSetup && link != null) key(link.id, link.config) {
             DeviceAccessDialog(link.id, setup = true) { needsSetup = false }
         }
+        val chatPin by app.dotshermes.places.ChatPin.pending.collectAsStateWithLifecycle()
+        chatPin?.let { pin ->
+            key(pin) {
+                if (activeChat == app.dotshermes.data.model.MAIN_CHAT && !agentSheetOpen && !addingAgent && !demo)
+                    app.dotshermes.places.MapPicker(pin.initial, close = { pin.result.complete(null) }, chatOnly = true) { name, point ->
+                        pin.result.complete(app.dotshermes.places.ChatPlace(name, point))
+                    }
+                else LaunchedEffect(pin) { pin.result.complete(null) }
+            }
+        }
         val remotePlace by app.dotshermes.places.PlaceRequest.pending.collectAsStateWithLifecycle()
         remotePlace?.let { request -> key(request) { app.dotshermes.places.PlacePrompt(request) } }
         val screenshot by app.dotshermes.device.ScreenRequest.pending.collectAsStateWithLifecycle()
@@ -304,7 +314,17 @@ fun HermesApp(
         }
         placeInput?.let { input ->
             app.dotshermes.places.parsePlaceCommand(input)?.let { command ->
-                app.dotshermes.places.PlaceDialog(command) { placeInput = null }
+                if (command.task.isNullOrBlank()) app.dotshermes.places.PlaceDialog(command) { placeInput = null }
+                else LaunchedEffect(input) {
+                    val args = org.json.JSONObject().put("action", "add").put("place", command.place)
+                        .put("task", command.task).put("repeat", command.repeat)
+                        .put("transition", if (command.leave) "leave" else "arrive")
+                    app.dotshermes.places.PlaceRequest.accept(context, args, { placeInput == input }) {
+                        placeInput = null
+                        if (it.optString("status") == "saved") android.widget.Toast.makeText(
+                            context, "Reminder set", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
         if (activityOpen) {

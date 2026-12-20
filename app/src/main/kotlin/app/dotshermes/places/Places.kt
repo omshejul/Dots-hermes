@@ -54,29 +54,38 @@ internal class Places(private val context: Context) {
     fun rules() = store.all.mapNotNull { (key, data) ->
         if (key.startsWith("rule:")) Rule.decode(key.substringAfter(':'), data as String) else null
     }
-    fun target(draft: MessageDraft): PlaceTarget? {
-        if (!draft.scheduled || !context.fineLocation() || !context.backgroundLocation() ||
-            !androidx.core.location.LocationManagerCompat.isLocationEnabled(
-                context.getSystemService(android.location.LocationManager::class.java))) return null
-        val point = point(draft.place) ?: return null
-        if (draft.replaceId.isEmpty()) return PlaceTarget(point, null)
+    fun accessProblem(): String? = when {
+        !context.fineLocation() || !context.backgroundLocation() -> "location_permission"
+        !androidx.core.location.LocationManagerCompat.isLocationEnabled(
+            context.getSystemService(android.location.LocationManager::class.java)) -> "location_disabled"
+        else -> null
+    }
+
+    fun target(draft: MessageDraft, resolved: Point? = null): PlaceTarget? {
+        if (!draft.scheduled) return null
+        if (draft.replaceId.isEmpty()) {
+            val saved = point(draft.place)
+            if (resolved != null && saved != null && resolved != saved) return null
+            return PlaceTarget(saved ?: resolved ?: return null, null)
+        }
         val replace = rules().singleOrNull {
-            it.id == draft.replaceId && it.monitor == null && !it.command.repeat &&
-                it.command.place == draft.place && it.command.leave == (draft.delivery == "leave") &&
-                it.command.after.isEmpty() && it.point == point
+            it.id == draft.replaceId && !it.command.repeat && it.command.place == draft.place &&
+                (it.monitor != null || it.command.leave == (draft.delivery == "leave")) && it.command.after.isEmpty()
         } ?: return null
-        return PlaceTarget(point, replace)
+        // Keep the identical fence. A conflicting saved pin needs a new request.
+        if (point(draft.place)?.let { it != replace.point } == true) return null
+        return PlaceTarget(replace.point, replace)
     }
 
     // A monitor reports both directions at a saved point. No recipient, approval, message
     // or choice of transition is persisted here or put in a WorkManager job.
     suspend fun watch(id: String, draft: MessageDraft, agent: String, target: PlaceTarget): Boolean {
-        if (target(draft) != target) return false
+        if (target.replace?.monitor != null || target(draft, target.point) != target || accessProblem() != null) return false
         val rule = Rule(id, PlaceCommand(draft.place, task = "Pending message"), target.point,
             monitor = agent, registered = System.currentTimeMillis())
         val registered = CompletableDeferred<Boolean>()
         register(listOf(rule)) { ok ->
-            val saved = ok && target(draft) == target && store.edit().putString("rule:$id", rule.encode()).commit()
+            val saved = ok && target(draft, target.point) == target && store.edit().putString("rule:$id", rule.encode()).commit()
             if (ok && !saved) remove(id)
             registered.complete(saved)
         }
@@ -119,7 +128,7 @@ internal class Places(private val context: Context) {
         val rule = if (editId.isNotEmpty()) {
             if (rules().none { it.id == editId && it.monitor == null }) return done(false)
             Rule(editId, c, point)
-        } else rules().firstOrNull { it.monitor == null && it.command == c && (c.place != "here" || it.point == point) }
+        } else rules().firstOrNull { it.monitor == null && it.command == c && it.point == point }
             ?: Rule(UUID.randomUUID().toString(), c, point)
         register(listOf(rule)) { ok ->
             val saved = ok && store.edit().putString("rule:${rule.id}", rule.encode()).commit()

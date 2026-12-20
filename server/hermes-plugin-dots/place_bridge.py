@@ -2,20 +2,57 @@
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 import uuid
 import time
+
+
+GUIDANCE = {
+    "missing_place": "Offer to save the named place in Menaka before trying a new request.",
+    "location_permission": "Ask her to allow precise location all the time for Menaka.",
+    "location_disabled": "Ask her to turn on phone location.",
+    "check_sms_access_and_default_sim": "Ask her to allow SMS access and choose a default texting SIM.",
+    "contact_unavailable": "Ask for a single phone number or email address.",
+    "location_not_saved": "Ask her to check phone location access and Google Play services. Nothing scheduled.",
+    "ambiguous": "Ask which pending message she means. Nothing changed.",
+    "closed": "No matching pending send remains. Do not recreate it. Ask for a fresh request only if needed.",
+    "changed": "The pending message changed. Nothing replaced. A fresh request is needed.",
+    "expired": "The question expired. No new approval. Never repeat it automatically.",
+    "cancelled": "Respect the decline. No change. Do not repeat the question.",
+    "superseded": "A new message superseded the question. No change.",
+    "stale": "This request is no longer current. Nothing changed.",
+    "already": "The same message is already scheduled. Do not make a duplicate.",
+    "unavailable": "No change. The phone could not verify the pending message. Do not try another route.",
+}
+ANSWERS = {"yes": True, "yes!": True, "yes.": True, "yes please": True, "no": False, "no.": False, "cancel": False}
+SWITCH = re.compile(r"(?:(?:can|could|would) you )?(?:please )?(?:use |send (?:on |via )?)?"
+                    r"(whatsapp|sms)(?: (?:him|her|it))? instead(?: please)?[?!.]?", re.I)
+
+
+def report_fault(code):
+    try:
+        if __package__:
+            from .messaging_diagnostics import report
+        else:
+            from messaging_diagnostics import report
+        report(code)
+    except Exception:
+        pass  # Diagnostics must never change a message decision.
 
 
 class PlaceBridge:
     def __init__(self, adapter):
         self.adapter = adapter
         self.pending = {}
+        self.review = None
         self.draft_turn = None
 
     def owner_turn(self, ws, event_id):
         client = self.adapter._clients.get(ws, {})
         self.draft_turn = None
+        if self.review and not self.review.get("answered") and not self.review["future"].done():
+            self.review["future"].set_result({"error": "superseded"})
         if event_id and client.get("web") is None and client.get("drafts") and client.get("foreground"):
             self.draft_turn = (ws, event_id, time.monotonic() + 180)
 
@@ -45,6 +82,72 @@ class PlaceBridge:
         if (pair and pair[0] is ws and not pair[1].done() and isinstance(frame.get("result"), dict)
                 and frame.get("type", "place_result") == pair[2]):
             pair[1].set_result(frame["result"])
+
+    def _latest(self, question, before_review=False):
+        # Ignore tool progress, but never answer across an intervening conversation.
+        history = self.adapter._history
+        event = history.get(question)
+        if not event or event["seq"] <= history.reset_seq:
+            return False
+        after = history.after("owner", event["seq"], 64)
+        if len(after) == 64:
+            return False
+        for row in after:
+            if (before_review and row.get("role") == "agent" and row.get("turn") == question
+                    and row["type"] == "message" and not row.get("reminder")):
+                continue  # Same-turn preamble, before the actual confirmation.
+            if row["type"] in ("message", "approval", "clarify"):
+                return False
+        return True
+
+    async def question(self, ws, frame):
+        review = self.review
+        if (not review or ws is not review["ws"] or frame.get("ref") != review["ref"]
+                or review.get("question") or review["future"].done()):
+            return
+        text = frame.get("text")
+        if (not isinstance(text, str) or not 1 <= len(text) <= 9000 or
+                self.adapter._turns.get("owner") != review["turn"] or not self._latest(review["turn"], before_review=True)):
+            review["future"].set_result({"error": "stale"})
+            return
+        question = "review-" + review["ref"]
+        review.update(question=question, text=text, until=time.monotonic() + 70)
+        event = self.adapter._history.add(dict(type="message", role="agent", id=question,
+            chat="owner", final=True, control=True, reminder=True, text=text, ts=int(time.time()*1000)))
+        await self.adapter._push(event)
+
+    def take_answer(self, ws, frame):
+        review = self.review
+        if not review or not review.get("question") or review["future"].done() or review.get("answered"):
+            return None
+        if (ws is not review["ws"] or frame.get("chat") != "owner" or frame.get("room")
+                or not frame.get("client_id") or frame.get("review_id") != review["question"]):
+            return None
+        client = self.adapter._clients.get(ws, {})
+        text = frame.get("text")
+        if (client.get("web") is not None or not client.get("foreground") or not client.get("chat_consent")
+                or self.adapter._turns.get("owner") != review["turn"] or time.monotonic() >= review["until"]
+                or not self._latest(review["question"])
+                or self.adapter._history.get(review["question"])["text"] != review["text"]
+                or not isinstance(text, str) or text.strip().lower() not in ANSWERS):
+            return None
+        review["answered"] = True
+        review["accepted"] = ANSWERS[text.strip().lower()]
+        return dict(type="draft_decision", ref=review["ref"], client_id=frame["client_id"],
+                    yes=ANSWERS[text.strip().lower()])
+
+    def _recover_switch(self, args, turn):
+        # A short channel correction may arrive as a fresh send with a missing monitor ID.
+        # Only classify the actual current owner text. Never infer consent from it.
+        history = getattr(self.adapter, "_history", None)
+        event = history.get(turn) if history else None
+        if not event or event.get("role") != "user" or event.get("chat") != "owner":
+            return args
+        match = SWITCH.fullmatch(event.get("text", "").strip())
+        if match:
+            channel = match.group(1).lower()
+            return dict(args, delivery="switch", channel=channel, place="", recipient="", subject="", body="")
+        return args
 
     async def call(self, args):
         if args.get("tool") == "alarm_notice":
@@ -86,7 +189,11 @@ class PlaceBridge:
                     or client.get("web") is not None or not client.get("drafts") or not client.get("foreground")):
                 return {"error": "No active private phone request. Do not retry."}
             self.draft_turn = None
+            args = self._recover_switch(args, turn)
             delivery = args.get("delivery", "draft")
+            scheduled = delivery in ("arrive", "leave", "switch")
+            if scheduled and not client.get("chat_consent"):
+                return {"error": "Update Menaka for chat approval. No change made. Do not substitute a reminder."}
             if delivery != "draft" and not client.get("one_time"):
                 return {"error": "Update Menaka to approve a one-time send. Nothing scheduled. Do not substitute a reminder."}
             args = {k: args.get(k, "") for k in ("channel", "recipient", "subject", "body", "place", "replace_id")}
@@ -103,12 +210,22 @@ class PlaceBridge:
         future = asyncio.get_running_loop().create_future()
         kind = "draft" if draft else "device" if device else "place"
         self.pending[ref] = ws, future, kind + "_result"
+        if draft and scheduled:
+            review = self.review = dict(ws=ws, turn=turn, ref=ref, future=future)
         try:
             await self.adapter._push({"type": kind + "_request", "ref": ref, "args": args}, ws)
             if draft:
                 result = await asyncio.wait_for(future, 93)
-                if delivery in ("arrive", "leave") and result.get("status") == "scheduled":
-                    return {"status": "scheduled", "instruction": "Approved once for this location event within 24 hours. Not sent yet."}
+                if scheduled:
+                    if result.get("error") == "switch_protocol_mismatch":
+                        report_fault("switch_protocol_mismatch")
+                    if result.get("status") == "scheduled" and review.get("accepted"):
+                        return {"status": "scheduled", "instruction": "Confirmed once by the user in chat. Scheduled, not sent. A switch keeps the original expiry. Acknowledge briefly."}
+                    if result.get("status") in ("opened", "submitted", "scheduled"):
+                        report_fault("review_protocol_mismatch")
+                    reason = result.get("error", "unconfirmed")
+                    return {"status": "not_confirmed", "reason": reason, "instruction": GUIDANCE.get(reason,
+                            "Could not confirm the schedule. Stop. Do not retry, send or substitute a reminder.")}
                 if delivery == "now" and result.get("status") == "submitted":
                     return {"status": "submitted", "instruction": "Submitted once. Recipient delivery unknown."}
                 if delivery == "draft" and result.get("status") == "opened":
@@ -126,6 +243,8 @@ class PlaceBridge:
             return {"status": "unconfirmed", "instruction": "Check Places on the phone. Do not claim success or repeat."}
         finally:
             self.pending.pop(ref, None)
+            if self.review and self.review["ref"] == ref:
+                self.review = None
 
     async def phone_proof(self, frame, ws):
         # Only relay authenticated phone requests and their bound server responses.
