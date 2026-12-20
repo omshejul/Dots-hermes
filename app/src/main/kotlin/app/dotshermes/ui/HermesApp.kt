@@ -61,6 +61,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.dotshermes.update.UpdateState
 import app.dotshermes.ui.update.UpdateDialog
+import app.dotshermes.ui.update.shouldPrompt
 import app.dotshermes.ui.update.updateStatusText
 import kotlinx.coroutines.launch
 
@@ -148,14 +149,19 @@ fun HermesApp(
 
     val updater = AppContainer.updater
     val updateState by updater.state.collectAsStateWithLifecycle()
-    val updateRequired by updater.updateRequired.collectAsStateWithLifecycle()
+    var deferredVersion by rememberSaveable { mutableStateOf<String?>(null) }
+    val showUpdate = updateState.shouldPrompt(deferredVersion, recordingActive)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     // Retour des réglages « sources inconnues » : si l'accord est donné, l'installation reprend seule.
-    LifecycleResumeEffect(updateState) {
-        val waiting = updateState as? UpdateState.NeedsPermission
-        if (waiting != null && updater.canInstall()) scope.launch { updater.install(waiting.release) }
+    val waiting = updateState as? UpdateState.NeedsPermission
+    LifecycleResumeEffect(waiting, recordingActive) {
+        if (waiting != null && !recordingActive && updater.canInstall()) scope.launch { updater.install(waiting.release) }
         onPauseOrDispose { }
+    }
+    val onUpdate: () -> Unit = {
+        deferredVersion = null
+        if (updateState !is UpdateState.Available) scope.launch { updater.check() }
     }
 
     // Statistiques d'usage : l'écran au premier plan (le plus haut des panneaux ouverts).
@@ -189,7 +195,9 @@ fun HermesApp(
                 ChatScreen(
                     chatUnread = unread[activeChat] ?: 0,
                     canRead = !demo && !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen &&
-                        !webPairOpen && !webSessionsOpen && placeInput == null && !updateRequired,
+                        !webPairOpen && !webSessionsOpen && placeInput == null && !showUpdate,
+                    updateState = if (showUpdate || recordingActive) UpdateState.Idle else updateState,
+                    onUpdate = onUpdate,
                     state = chat,
                     connection = connection as? ConnectionState.Connected,
                     appearance = look.appearance,
@@ -344,7 +352,7 @@ fun HermesApp(
                         onPalette = viewModel::setPalette,
                         appVersion = updater.currentVersion,
                         updateStatus = updateStatusText(updateState, updater.enabled),
-                        onUpdateRow = { scope.launch { updater.check() } },
+                        onUpdateRow = onUpdate,
                         onDisconnect = {
                             agentSheetOpen = false
                             viewModel.disconnect()
@@ -384,20 +392,23 @@ fun HermesApp(
         if (webPairOpen) {
             WebPairScreen(webPair, appearance, onClose = { webPairOpen = false })
         }
-        if (!updateRequired && !recordingActive) app.dotshermes.push.DueReminders.Present(appearance)
-        // Let a recording finish before taking over the screen.
-        if (updateRequired && !recordingActive) {
+        if (showUpdate) {
             UpdateDialog(
                 state = updateState,
-                onUpdate = {
-                    scope.launch {
-                        val ready = updater.state.value as? UpdateState.Available
-                        if (ready != null) updater.install(ready.release) else updater.check()
+                onInstall = {
+                    (updateState as? UpdateState.Available)?.let { ready ->
+                        deferredVersion = ready.release.version
+                        scope.launch { updater.install(ready.release) }
                     }
                 },
                 onOpenSettings = { context.startActivity(updater.permissionSettingsIntent()) },
+                onLater = {
+                    deferredVersion = waiting?.release?.version ?: (updateState as? UpdateState.Available)?.release?.version
+                    if (waiting != null) updater.onInstallAborted()
+                },
             )
         }
+        if (!recordingActive) app.dotshermes.push.DueReminders.Present(appearance)
     }
 }
 

@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -103,6 +104,8 @@ import app.dotshermes.ui.dot.ClayDot
 import app.dotshermes.ui.dot.DotMood
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
+import app.dotshermes.ui.update.UpdateCorner
+import app.dotshermes.update.UpdateState
 import app.dotshermes.voice.Playback
 import app.dotshermes.data.model.MAIN_CHAT
 import app.dotshermes.ui.dots.HeroDot
@@ -188,6 +191,8 @@ fun ChatScreen(
     onOpenAgents: (() -> Unit)? = null,
     /** Messages non lus chez les autres agents : pastille à côté du nom. */
     otherAgentsUnread: Int = 0,
+    updateState: UpdateState = UpdateState.Idle,
+    onUpdate: () -> Unit = {},
 ) {
     val palette = LocalDotPalette.current
     val context = LocalContext.current
@@ -216,8 +221,9 @@ fun ChatScreen(
             }
         }
     }
-    LaunchedEffect(draft, activeChat, agent, phase) {
-        if (activeChat == MAIN_CHAT && agent != null && (phase != DictationPhase.Idle || prefs.contains("draft-$agent"))) {
+    val installing = updateState is UpdateState.Installing
+    LaunchedEffect(draft, activeChat, agent, phase, installing) {
+        if (activeChat == MAIN_CHAT && agent != null && (installing || phase != DictationPhase.Idle || prefs.contains("draft-$agent"))) {
             if (draft.isBlank()) prefs.edit().remove("draft-$agent").apply()
             else prefs.edit().putString("draft-$agent", draft).apply()
         }
@@ -395,6 +401,8 @@ fun ChatScreen(
             ChatHeader(
                 state.agentName, state.activity, connection, appearance, onOpenAgent,
                 portraitTop, headerGlass, Modifier.onSizeChanged { headerHeightPx = it.height },
+                updateState = updateState,
+                onUpdate = onUpdate,
                 onOpenActivity = onOpenActivity,
                 otherUnread = otherUnread,
                 heroDots = heroDots,
@@ -541,6 +549,8 @@ private fun ChatHeader(
     portraitTop: Dp,
     glass: GraphicsLayer,
     modifier: Modifier = Modifier,
+    updateState: UpdateState,
+    onUpdate: () -> Unit,
     onOpenActivity: () -> Unit = {},
     otherUnread: Int = 0,
     heroDots: List<HeroDot> = emptyList(),
@@ -554,7 +564,15 @@ private fun ChatHeader(
     val tint = if (Ink.dark) Color(0xC2323237) else Color(0xBDF7F7FA)
     val switchAgent = if (appearance.zenMode) null else onOpenAgents
     val switchLabel = stringResource(R.string.cd_switch_agent)
+    val showCorner = updateState is UpdateState.Downloading || updateState is UpdateState.Available ||
+        (updateState is UpdateState.Failed && updateState.release != null)
     Box(modifier.fillMaxWidth().padding(top = portraitTop, start = 14.dp, end = 14.dp)) {
+        // Keep the activity and profile controls accessible above the pill outside Zen mode.
+        if (showCorner) {
+            UpdateCorner(updateState, onUpdate, Modifier.align(Alignment.TopEnd)
+                .padding(top = if (appearance.zenMode) 7.dp else 50.dp)
+                .widthIn(max = if (appearance.zenMode) 108.dp else 88.dp))
+        }
         if (!appearance.zenMode) {
             Row(Modifier.fillMaxWidth().height(PortraitSize), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { ConnectionPill(connection) }
@@ -572,7 +590,8 @@ private fun ChatHeader(
             }
         }
         Column(
-            modifier = Modifier.align(Alignment.TopCenter),
+            modifier = Modifier.align(Alignment.TopCenter)
+                .padding(horizontal = if (showCorner && !appearance.zenMode) 92.dp else 0.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(

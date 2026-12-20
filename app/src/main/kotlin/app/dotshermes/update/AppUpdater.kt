@@ -58,12 +58,6 @@ class AppUpdater(
 
     private val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
     private val busy = Mutex()
-    private val required = MutableStateFlow(
-        enabled && parseRelease(prefs.getString(KEY_CACHED, "").orEmpty())?.let {
-            isNewer(it.version, currentVersion)
-        } == true
-    )
-    val updateRequired = required.asStateFlow()
 
     /** Hermes a-t-il le droit d'installer des applis (réglage « sources inconnues ») ? */
     fun canInstall(): Boolean = context.packageManager.canRequestPackageInstalls()
@@ -85,19 +79,18 @@ class AppUpdater(
             }
             if (!isNewer(release.version, currentVersion)) {
                 prefs.edit().remove(KEY_CACHED).apply()
-                required.value = false
                 _state.value = UpdateState.UpToDate
                 return null
             }
-            required.value = true
-            prefs.edit().putString(KEY_CACHED, "${release.version} ${release.apkSize} ${release.sha256}").apply()
             withContext(Dispatchers.IO) { download(release) }
+            prefs.edit().putString(KEY_CACHED, "${release.version} ${release.apkSize} ${release.sha256}").apply()
             _state.value = UpdateState.Available(release)
             return release
         } catch (e: IOException) {
             Log.w(TAG, "Update check or download failed", e)
-            val message = if (_state.value is UpdateState.Downloading) R.string.update_error_download else R.string.update_error_check
-            _state.value = UpdateState.Failed(null, context.getString(message))
+            val release = (_state.value as? UpdateState.Downloading)?.release
+            val message = if (release != null) R.string.update_error_download else R.string.update_error_check
+            _state.value = UpdateState.Failed(release, context.getString(message))
             return null
         } finally {
             if (_state.value == UpdateState.Checking || _state.value is UpdateState.Downloading) _state.value = UpdateState.Idle
@@ -112,21 +105,28 @@ class AppUpdater(
         return true
     }
 
-    /** Télécharge, vérifie et installe [release]. */
+    /** Only install the offered file. The system may have evicted it since the prompt appeared. */
     suspend fun install(release: Release) {
         if (!busy.tryLock()) return
         try {
-            if (_state.value is UpdateState.Installing) return
+            val offer = _state.value
+            if (offer != UpdateState.Available(release) && offer != UpdateState.NeedsPermission(release)) return
+            val apk = cached(release)
+            val verified = withContext(Dispatchers.IO) { validApk(apk, release) }
+            // The permission prompt can be dismissed while the file is being checked.
+            if (_state.value != offer) return
+            if (!verified) {
+                _state.value = UpdateState.Failed(release, context.getString(R.string.update_error_checksum))
+                return
+            }
             if (!canInstall()) {
                 _state.value = UpdateState.NeedsPermission(release)
                 return
             }
-            _state.value = UpdateState.Downloading(release, 0f)
-            val apk = withContext(Dispatchers.IO) { download(release) }
             _state.value = UpdateState.Installing(release)
             withContext(Dispatchers.IO) { commit(apk) }
         } catch (e: SecurityException) {
-            onInstallFailed(context.getString(R.string.update_error_install))
+            _state.value = UpdateState.Failed(release, context.getString(R.string.update_error_install))
         } catch (e: IOException) {
             Log.w(TAG, "Mise à jour impossible", e)
             _state.value = UpdateState.Failed(release, e.message ?: context.getString(R.string.update_error_download))
@@ -148,7 +148,11 @@ class AppUpdater(
 
     /** L'utilisateur a fermé la fenêtre de confirmation d'Android : la mise à jour reste proposée. */
     internal fun onInstallAborted() {
-        (_state.value as? UpdateState.Installing)?.let { _state.value = UpdateState.Available(it.release) }
+        when (val state = _state.value) {
+            is UpdateState.Installing -> _state.value = UpdateState.Available(state.release)
+            is UpdateState.NeedsPermission -> _state.value = UpdateState.Available(state.release)
+            else -> Unit
+        }
     }
 
     // -- Réseau et installation -------------------------------------------------------------------
@@ -180,7 +184,6 @@ class AppUpdater(
         client.newCall(request("Menaka-${release.version}.apk")).execute().use { response ->
             if (!response.isSuccessful) throw IOException(context.getString(R.string.update_error_download))
             val body = response.body ?: throw IOException(context.getString(R.string.update_error_download))
-            val total = body.contentLength().takeIf { it > 0 } ?: release.apkSize
             body.byteStream().use { input ->
                 target.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)
@@ -192,7 +195,8 @@ class AppUpdater(
                         output.write(buffer, 0, n)
                         digest.update(buffer, 0, n)
                         done += n
-                        if (total > 0) _state.value = UpdateState.Downloading(release, (done.toFloat() / total).coerceIn(0f, 1f))
+                        val percent = (done * 100 / release.apkSize).toInt()
+                        _state.value = UpdateState.Downloading(release, percent / 100f)
                     }
                 }
             }

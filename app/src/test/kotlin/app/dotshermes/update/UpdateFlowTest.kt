@@ -1,6 +1,8 @@
 package app.dotshermes.update
 
 import android.app.Application
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -41,26 +43,44 @@ class UpdateFlowTest {
                 .code(200).message("OK").body(bytes.toResponseBody()).build()
         }.build()
         val updater = AppUpdater(context, client, enabled = true) { "test" }
-        assertFalse(updater.updateRequired.value)
         val release = Release("99.0.1", apk.size.toLong(), hash)
+        updater.install(release)
+        assertEquals(UpdateState.Idle, updater.state.value)
         assertEquals(release, updater.check())
         assertEquals(UpdateState.Available(release), updater.state.value)
-        assertTrue(updater.updateRequired.value)
-        assertTrue(AppUpdater(context, client, enabled = true) { "test" }.updateRequired.value)
+        updater.install(release.copy(version = "99.0.2"))
+        assertEquals(UpdateState.Available(release), updater.state.value)
         assertEquals(release, updater.check())
         assertEquals(2, checks)
         assertEquals(1, downloads)
         offline = true
-        assertEquals(release, updater.check())
+        val restored = AppUpdater(context, client, enabled = true) { "test" }
+        assertEquals(UpdateState.Idle, restored.state.value)
+        assertEquals(release, restored.check())
         File(context.cacheDir, "updates/Menaka-99.0.1.apk").writeBytes(ByteArray(apk.size))
+        restored.install(release)
+        assertEquals(release, (restored.state.value as UpdateState.Failed).release)
+        assertEquals(1, downloads)
         assertNull(updater.check())
+        assertNull((updater.state.value as UpdateState.Failed).release)
         offline = false
         broken = true
         assertNull(updater.check())
+        assertEquals(release, (updater.state.value as UpdateState.Failed).release)
+        updater.install(release)
         assertTrue(updater.state.value is UpdateState.Failed)
-        assertTrue(updater.updateRequired.value)
         broken = false
         assertEquals(release, updater.check())
+        assertEquals(3, downloads)
+        assertFalse(updater.canInstall())
+        updater.install(release)
+        assertEquals(UpdateState.NeedsPermission(release), updater.state.value)
+        assertNull(updater.check())
+        // Simulate Later while the settings-return check is suspended on IO.
+        val returning = launch(start = CoroutineStart.UNDISPATCHED) { updater.install(release) }
+        updater.onInstallAborted()
+        returning.join()
+        assertEquals(UpdateState.Available(release), updater.state.value)
         assertEquals(3, downloads)
     }
 }

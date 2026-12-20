@@ -31,6 +31,10 @@ import app.dotshermes.ui.dot.DotAccessory
 import app.dotshermes.data.model.*
 import app.dotshermes.ui.*
 import app.dotshermes.ui.theme.DotsTheme
+import app.dotshermes.ui.update.UpdateDialog
+import app.dotshermes.ui.update.shouldPrompt
+import app.dotshermes.update.Release
+import app.dotshermes.update.UpdateState
 import app.dotshermes.voice.*
 import java.io.File
 import java.time.Instant
@@ -500,21 +504,83 @@ class ZenRenderTest {
         Assert.assertEquals(bounds, title.getUnclippedBoundsInRoot())
     }
 
-    @Test fun requiredUpdateHasNoSkipAndCanRetry() {
-        val release = app.dotshermes.update.Release("99.0.1", 5L, "test")
-        val state = mutableStateOf<app.dotshermes.update.UpdateState>(app.dotshermes.update.UpdateState.Available(release))
-        var taps = 0
+    @Test fun updateDownloadLeavesChatUsableAndOnlyVerifiedFileGetsFocus() {
+        AppContainer.init(RuntimeEnvironment.getApplication())
+        val release = Release("99.0.1", 5L, "test")
+        var state by mutableStateOf<UpdateState>(UpdateState.Checking)
+        var recording by mutableStateOf(false)
+        var deferred by mutableStateOf<String?>(null)
+        var sent = ""
+        var installs = 0
+        var settings = 0
+        lateinit var view: android.view.View
         rule.setContent {
+            view = LocalView.current
             DotsTheme(DotAppearance().palette) {
-                app.dotshermes.ui.update.UpdateDialog(state.value, { taps++ }, {})
+                val prompt = state.shouldPrompt(deferred, recording)
+                ChatScreen(ChatUiState(), ConnectionState.Connected("test",31), DotAppearance(), { sent = it },
+                    {_,_->}, {_,_->}, {_,_->}, {}, VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}),
+                    updateState = if (prompt || recording) UpdateState.Idle else state, onUpdate = { deferred = null })
+                if (prompt) UpdateDialog(state, { installs++ }, { settings++ }, { deferred = release.version })
             }
         }
-        rule.onNodeWithText("Later").assertDoesNotExist()
-        rule.onNodeWithText("Update").performClick()
-        rule.runOnIdle { state.value = app.dotshermes.update.UpdateState.Failed(null, "Offline") }
-        rule.onNodeWithText("Retry").performClick()
-        rule.onNodeWithText("Close").assertDoesNotExist()
-        Assert.assertEquals(2, taps)
+        val input = rule.onNode(hasSetTextAction())
+        input.performTextInput("On my way")
+        rule.runOnIdle { state = UpdateState.Downloading(release, 0.64f) }
+        rule.onNode(isDialog()).assertDoesNotExist()
+        rule.onNodeWithContentDescription("Downloading… 64%").assertIsDisplayed().assertHasNoClickAction()
+        input.assertIsFocused().assertTextEquals("On my way")
+        captureView(view, "update-download")
+        rule.onNodeWithContentDescription("Send").performClick()
+        rule.runOnIdle { Assert.assertEquals("On my way", sent); state = UpdateState.Downloading(release, 1f) }
+        rule.onNodeWithText("Install now").assertDoesNotExist()
+        input.performTextInput("A second message")
+        rule.runOnIdle { recording = true; state = UpdateState.Available(release) }
+        rule.onNode(isDialog()).assertDoesNotExist()
+        rule.runOnIdle { recording = false }
+        rule.onNode(isDialog()).assertExists()
+        rule.onNodeWithText("Install now").assertIsDisplayed()
+        captureView(org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView, "update-install")
+        rule.onNodeWithText("Later").performClick()
+        input.assertTextEquals("A second message")
+        rule.runOnIdle { state = UpdateState.Checking }
+        rule.waitForIdle()
+        rule.runOnIdle { state = UpdateState.Available(release) }
+        rule.onNode(isDialog()).assertDoesNotExist()
+        Assert.assertEquals(0, installs)
+        captureView(view, "update-later")
+        rule.onNodeWithText("Install").performClick()
+        rule.onNodeWithText("Install now").performClick()
+        rule.runOnIdle { state = UpdateState.NeedsPermission(release) }
+        rule.onNodeWithText("Open settings").performClick()
+        rule.runOnIdle { Assert.assertEquals(1, installs); Assert.assertEquals(1, settings) }
+        Assert.assertTrue(UpdateState.Available(release.copy(version = "99.0.2")).shouldPrompt(release.version, false))
+    }
+
+    @Test @Config(qualifiers="w320dp-h640dp-mdpi")
+    fun updateRetryFitsUnderRegularHeaderControls() {
+        AppContainer.init(RuntimeEnvironment.getApplication())
+        val release = Release("99.0.1", 5L, "test")
+        var state by mutableStateOf<UpdateState>(UpdateState.Failed(null, "Offline"))
+        var retries = 0
+        lateinit var view: android.view.View
+        val look = DotAppearance(zenMode = false)
+        rule.setContent {
+            view = LocalView.current
+            DotsTheme(look.palette, dark = true) {
+                ChatScreen(ChatUiState(), ConnectionState.Connected("test",31), look, {}, {_,_->}, {_,_->}, {_,_->}, {},
+                    VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}),
+                    updateState = state, onUpdate = { retries++ })
+            }
+        }
+        rule.onNodeWithText("Retry").assertDoesNotExist()
+        rule.runOnIdle { state = UpdateState.Failed(release, "Interrupted") }
+        val retry = rule.onNodeWithText("Retry").assertIsDisplayed()
+        val controls = rule.onNodeWithContentDescription("My dots").assertIsDisplayed()
+        Assert.assertTrue(retry.getUnclippedBoundsInRoot().top >= controls.getUnclippedBoundsInRoot().bottom)
+        captureView(view, "update-retry")
+        retry.performClick()
+        rule.runOnIdle { Assert.assertEquals(1, retries) }
     }
 
     @Test @Config(qualifiers="w320dp-h640dp-mdpi")
