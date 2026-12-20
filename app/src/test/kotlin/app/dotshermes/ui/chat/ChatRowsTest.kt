@@ -35,6 +35,26 @@ class ChatRowsTest {
     }
 
     @Test
+    fun `local midnight splits a group even when both messages are on the same UTC day`() {
+        val india = java.time.ZoneId.of("Asia/Kolkata")
+        val messages = listOf(msg("a", Sender.Agent, 18, 29), msg("b", Sender.Agent, 18, 30))
+        for (zen in listOf(true, false)) {
+            val rows = buildChatRows(messages, AgentActivity.Idle, zone = india, zenMode = zen)
+            assertEquals(listOf("b", "day-${today.plusDays(1)}", "a", "day-$today"), rows.map { it.key })
+            assertTrue(rows.filterIsInstance<ChatRow.Bubble>().none { it.groupedWithPrev || it.groupedWithNext })
+        }
+    }
+
+    @Test
+    fun `a pending message from before midnight can trail the new days replies`() {
+        val messages = listOf(msg("a", Sender.Agent, 23, 57), msg("b", Sender.Agent, 0, 1, today.plusDays(1)),
+            msg("c", Sender.User, 23, 59))
+        val rows = buildChatRows(messages, AgentActivity.Idle, zone, zenMode = true)
+        assertEquals(rows.size, rows.map { it.key }.distinct().size)
+        assertEquals(listOf(today, today.plusDays(1), today), rows.filterIsInstance<ChatRow.Day>().map { it.date })
+    }
+
+    @Test
     fun `close messages from same sender are grouped`() {
         val rows = buildChatRows(
             listOf(msg("a", Sender.Agent, 9, 0), msg("b", Sender.Agent, 9, 1), msg("c", Sender.Agent, 9, 10)),
@@ -122,11 +142,11 @@ class ChatRowsTest {
     }
 
     @Test
-    fun `zen keeps times and receipts without dates or start banners`() {
+    fun `zen keeps a single date above the day without showing the start banner`() {
         val rows = buildChatRows(listOf(msg("u", Sender.User, 9, 0), msg("a", Sender.Agent, 9, 2)),
             AgentActivity.Idle, zone, today, hasOlder = false, zenMode = true)
-        assertEquals(listOf("a", "u"), rows.map { it.key })
-        assertTrue(rows.all { it is ChatRow.Bubble && it.showTime })
+        assertEquals(listOf("a", "u", "day-$today"), rows.map { it.key })
+        assertTrue(rows.filterIsInstance<ChatRow.Bubble>().all { it.showTime })
         assertEquals(listOf("u"), rows.filterIsInstance<ChatRow.Bubble>().filter { it.showReceipt }.map { it.key })
         assertTrue(buildChatRows(emptyList(), AgentActivity.Idle, hasOlder = true, zenMode = true)
             .single() is ChatRow.Older)

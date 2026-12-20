@@ -79,6 +79,7 @@ fun buildChatRows(
     if (hasOlder != null && (!zenMode || hasOlder) && (messages.isNotEmpty() || hasOlder)) rows += ChatRow.Older(hasOlder)
     val lastUserIndex = messages.indexOfLast { it.sender == Sender.User }
     val trail = ToolTrail(tools)
+    val days = mutableSetOf<LocalDate>()
     var openTurn: String? = null
     // Tours joués en salon : là, chaque réponse dit qui parle, y compris celle du dot qui conclut.
     val roomTurns = messages.mapNotNullTo(HashSet()) { m -> m.turn.takeIf { m.speaker != null } }
@@ -93,7 +94,9 @@ fun buildChatRows(
         }
         val day = message.sentAt.atZone(zone).toLocalDate()
         if (previous == null || previous.sentAt.atZone(zone).toLocalDate() != day) {
-            rows += ChatRow.Day(key = "day-$day", date = day, firstAt = message.sentAt)
+            // An offline draft can follow newer server messages from the next day.
+            val key = if (days.add(day)) "day-$day" else "day-$day-${message.id}"
+            rows += ChatRow.Day(key = key, date = day, firstAt = message.sentAt)
         }
         val tools = if (message.sender == Sender.Agent) message.turn?.let { trail.before(it, message.sentAt) } else null
         tools?.let(rows::add)
@@ -114,7 +117,7 @@ fun buildChatRows(
     trail.remaining().forEach(rows::add)
     // En salon, la mascotte de qui parle « écrit » dès qu'il réfléchit : on le regarde prendre la parole.
     if (activity != AgentActivity.Idle && activity != AgentActivity.Reacting) rows += ChatRow.Typing(speaker)
-    return if (zenMode) rows.asReversed().filterNot { it is ChatRow.Day } else rows.asReversed()
+    return rows.asReversed()
 }
 
 /** Outils regroupés par tour et triés : chaque réponse de l'agent « consomme » ceux lancés avant elle. */

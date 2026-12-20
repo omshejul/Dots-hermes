@@ -344,6 +344,64 @@ class ZenRenderTest {
         }
     }
 
+    @Test fun localDayChipsAndLongChatHeader() {
+        val app = RuntimeEnvironment.getApplication()
+        AppContainer.init(app)
+        val today = java.time.LocalDate.now()
+        val zone = java.time.ZoneId.systemDefault()
+        fun note(id: String, day: java.time.LocalDate, minute: Int = 0) =
+            ChatMessage(id, if (minute % 2 == 0) Sender.Agent else Sender.User, MessageContent.Text(id),
+                day.atTime(12, minute).atZone(zone).toInstant())
+        val sample = listOf(note("Found the old sketch", today.minusYears(1)),
+            note("Have you packed yet?", today.minusDays(1)), note("Just finished!", today.minusDays(1), 1),
+            note("See you at the gate", today), note("On my way", today, 1))
+        var messages by mutableStateOf(sample)
+        var dark by mutableStateOf(false)
+        var activity by mutableStateOf<AgentActivity>(AgentActivity.Idle)
+        lateinit var view: android.view.View
+        rule.setContent {
+            view = LocalView.current
+            val look = DotAppearance(zenMode = !dark)
+            val rows = buildChatRows(messages, activity, zenMode = look.zenMode)
+            DotsTheme(look.palette, dark = dark) {
+                ChatScreen(ChatUiState(rows = rows, activity = activity), ConnectionState.Connected("test", 31),
+                    look, {}, {_,_->}, {_,_->}, {_,_->}, {},
+                    VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}))
+            }
+        }
+        for (night in listOf(false, true)) {
+            rule.runOnIdle { dark = night }
+            rule.onNodeWithText("Today").assertIsDisplayed()
+            val yesterday = rule.onNodeWithText("Yesterday").assertIsDisplayed().getUnclippedBoundsInRoot()
+            Assert.assertTrue(yesterday.bottom <= rule.onNodeWithText("Have you packed yet?").getUnclippedBoundsInRoot().top)
+            rule.onNodeWithText(today.minusYears(1).year.toString(), substring = true).assertIsDisplayed()
+            captureView(view, "chat-days-$night")
+        }
+        rule.runOnIdle {
+            dark = false
+            messages = (0..35).map { note("Note $it", today.minusDays(1), it) }
+        }
+        rule.waitForIdle()
+        val locale = app.resources.configuration.locales[0]
+        val day = today.minusDays(1)
+        val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale,
+            if (day.year == today.year) "EEEdMMM" else "yMMMd")
+        val date = day.format(java.time.format.DateTimeFormatter.ofPattern(pattern, locale))
+        rule.onNodeWithText("Note 35").assertIsDisplayed()
+        rule.onNodeWithText(date, ignoreCase = true).assertIsDisplayed()
+        captureView(view, "chat-day-long")
+        rule.runOnIdle { activity = AgentActivity.Typing }
+        rule.onNodeWithText(app.getString(R.string.status_typing)).assertIsDisplayed()
+        rule.onNodeWithText(date, ignoreCase = true).assertDoesNotExist()
+        rule.runOnIdle { activity = AgentActivity.Idle }
+        rule.onNodeWithText(date, ignoreCase = true).assertIsDisplayed()
+        rule.onNodeWithText("Note 0").assertDoesNotExist()
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(messages.size)
+        rule.onNodeWithText("Note 0").assertIsDisplayed()
+        rule.onNodeWithText("Yesterday").assertIsDisplayed()
+        rule.onNodeWithText(date, ignoreCase = true).assertDoesNotExist()
+    }
+
     @Test fun sharedMinuteAndSwipeToSeeEachTime() {
         val app = RuntimeEnvironment.getApplication()
         AppContainer.init(app)

@@ -126,6 +126,7 @@ import app.dotshermes.data.model.ScreenState
 import app.dotshermes.data.model.ToolKind
 import app.dotshermes.voice.RecordingState
 import android.Manifest
+import java.time.ZoneId
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -133,7 +134,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.res.stringResource
 import app.dotshermes.R
+import app.dotshermes.ui.calendarDate
 import app.dotshermes.ui.dayLabel
+import app.dotshermes.ui.rememberToday
 import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.SubDot
 import app.dotshermes.ui.dot.DotSpecies
@@ -253,6 +256,7 @@ fun ChatScreen(
     val unread = remember(agent, activeChat, started) { UnreadSession() }
     val ids = unread.targets(pending)
     val timeline = remember(state.rows, ids) { state.rows.withUnread(ids) }
+    val today = rememberToday()
     val marker = timeline.divider
     val dragging by listState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(timeline.loadBefore, connection?.online, started) {
@@ -446,6 +450,23 @@ fun ChatScreen(
     }
     val reveal = unread.reveal(marker?.first, ready && !needsPosition)
     val currentTimeline by androidx.compose.runtime.rememberUpdatedState(timeline)
+    // The list is measured upwards from the composer. Use the existing status slot
+    // when a whole screen of messages fits between two day separators.
+    val headerDay by remember(listState, headerHeightPx) {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val top = layout.viewportEndOffset - headerHeightPx
+            var message: ChatMessage? = null
+            for (item in layout.visibleItemsInfo) {
+                if (item.offset >= top || item.offset + item.size <= 0) continue
+                val row = currentTimeline.rows.getOrNull(item.index)
+                if (row?.key != item.key) continue
+                if (row is ChatRow.Day && item.offset + item.size / 2 in 0 until top) return@derivedStateOf null
+                if (row is ChatRow.Bubble) message = row.message
+            }
+            message?.sentAt?.atZone(ZoneId.systemDefault())?.toLocalDate()
+        }
+    }
     LaunchedEffect(ready, unread, listState, marker, needsPosition, timeline.loadBefore, ids) {
         if (!ready || receipts == null || needsPosition || timeline.loadBefore != null) return@LaunchedEffect
         androidx.compose.runtime.snapshotFlow {
@@ -499,7 +520,7 @@ fun ChatScreen(
                     Box(movement.fillMaxWidth().then(fade)) {
                         when (row) {
                             is ChatRow.Unread -> UnreadDivider(row.count, reveal)
-                            is ChatRow.Day -> DaySeparator(dayLabel(row))
+                            is ChatRow.Day -> DaySeparator(dayLabel(row.date, today))
                             is ChatRow.Bubble -> MessageRow(
                                 headerHeightPx = headerHeightPx,
                                 row = row,
@@ -538,6 +559,7 @@ fun ChatScreen(
                 activeChat = activeChat,
                 onSwitchDot = onSwitchDot,
                 speakingName = state.speakingName,
+                visibleDay = headerDay?.let { calendarDate(it, today) },
                 onOpenAgents = onOpenAgents,
                 otherAgentsUnread = otherAgentsUnread,
             )
@@ -702,6 +724,7 @@ private fun ChatHeader(
     activeChat: String = MAIN_CHAT,
     onSwitchDot: (String) -> Unit = {},
     speakingName: String? = null,
+    visibleDay: String? = null,
     onOpenAgents: (() -> Unit)? = null,
     otherAgentsUnread: Int = 0,
 ) {
@@ -783,9 +806,11 @@ private fun ChatHeader(
                     appearance.zenMode && connection == null -> stringResource(R.string.conn_offline)
                     appearance.zenMode && connection?.online != true -> stringResource(R.string.conn_reconnecting)
                     appearance.zenMode && connection?.demo == true -> stringResource(R.string.conn_demo)
-                    else -> speakingName?.let { stringResource(R.string.room_speaking, it) } ?: activity.statusLabel()
+                    else -> speakingName?.let { stringResource(R.string.room_speaking, it) } ?: activity.statusLabel() ?: visibleDay
                 },
-                modifier = Modifier.padding(vertical = 3.dp).heightIn(min = 18.dp),
+                modifier = Modifier.padding(vertical = 3.dp).heightIn(
+                    min = with(LocalDensity.current) { MaterialTheme.typography.labelSmall.lineHeight.toDp() + 4.dp },
+                ),
                 transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
                 label = "status",
             ) { label ->
@@ -834,13 +859,17 @@ private fun ConnectionPill(connection: ConnectionState.Connected?) {
 
 @Composable
 private fun DaySeparator(label: String) {
-    Text(
-        text = label,
-        style = MaterialTheme.typography.labelSmall,
-        color = Ink.Secondary,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 4.dp),
-    )
+    Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp), contentAlignment = Alignment.Center) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = Ink.Primary.copy(alpha = 0.82f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.background(Ink.Raised, CircleShape)
+                .border(0.5.dp, Ink.Separator, CircleShape)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+        )
+    }
 }
 
 @Composable
