@@ -29,9 +29,9 @@ if __name__ == "__main__":
         sys.exit("Usage: sudo menaka-release android check|publish VERSION CODE  or  server check|publish SHA")
     os.chdir("/")
     os.umask(0o077)
-    opts = ["CPUQuota=200%", "CPUWeight=25", "IOWeight=20", "Nice=10", "MemoryHigh=4608M",
-            "MemoryMax=5632M", "MemorySwapMax=0", "TasksMax=512", "PrivateTmp=yes",
-            "RuntimeMaxSec=2400", "LimitCORE=0", "UMask=0077"]
+    opts = ["CPUQuota=200%", "CPUWeight=25", "IOWeight=20", "Nice=10", "MemoryHigh=5376M",
+            "MemoryMax=6144M", "MemorySwapMax=0", "TasksMax=512", "PrivateTmp=yes",
+            "RuntimeMaxSec=3600", "LimitCORE=0", "UMask=0077"]
     sys.exit(subprocess.run(
         ["/usr/bin/flock", "-w", "1500", LOCK, "/usr/bin/systemd-run", "--unit=menaka-pipeline",
          "--wait", "--collect", "--quiet", "--pipe", *["--property=" + x for x in opts], *cmd],

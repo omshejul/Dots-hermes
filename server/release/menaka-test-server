@@ -29,5 +29,6 @@ for path in dots/test_*.py; do
     if [[ " ${personal[*]} test_clear_main " != *" $name "* ]]; then gateway+=("dots.$name"); fi
 done
 PYTHONPATH="$tmp/dots" "$py" -m unittest "${gateway[@]}"
-HERMES_HOME="$tmp/home/clear" "$py" -c 'import sys,types,os,runpy;pkg=types.ModuleType("dots");pkg.__path__=[os.path.abspath("dots")];sys.modules["dots"]=pkg;runpy.run_module("dots.test_clear_main",run_name="__main__")'
+clear=$(mktemp -d "$tmp/clear.XXXXXX")
+HERMES_HOME="$clear/profile" "$py" -c 'import sys,types,os,runpy;pkg=types.ModuleType("dots");pkg.__path__=[os.path.abspath("dots")];sys.modules["dots"]=pkg;runpy.run_module("dots.test_clear_main",run_name="__main__")'
 echo "Tested server $origin"
