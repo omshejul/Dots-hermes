@@ -475,4 +475,10 @@
     <string name="draft_picker_failed">Choisissez un autre contact ou précisez le numéro ou l’adresse dans le chat.</string>
     <string name="draft_send_hint">Vérifiez le message dans l’autre application et appuyez sur Envoyer.</string>
     <string name="draft_open">Ouvrir le brouillon</string>
+    <string name="chat_jump_unread">Aller au premier message non lu</string>
+    <string name="chat_jump_latest">Aller au dernier message</string>
+    <plurals name="chat_unread_messages">
+        <item quantity="one">%1$d message non lu</item>
+        <item quantity="other">%1$d messages non lus</item>
+    </plurals>
 </resources>

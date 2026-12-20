@@ -19,6 +19,10 @@ sealed interface ChatRow {
     /** Séparateur de jour : [date] et l'heure du premier message [firstAt], mis en forme à l'affichage (langue du téléphone). */
     data class Day(override val key: String, val date: LocalDate, val firstAt: Instant) : ChatRow
 
+    data class Unread(val first: Long, val count: Int) : ChatRow {
+        override val key = "unread-$first"
+    }
+
     data class Bubble(
         val message: ChatMessage,
         val groupedWithPrev: Boolean,

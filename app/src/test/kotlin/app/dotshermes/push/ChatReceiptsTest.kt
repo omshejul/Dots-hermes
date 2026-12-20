@@ -83,4 +83,31 @@ class ChatReceiptsTest {
         inbox.forget()
         assertTrue(manager.activeNotifications.isEmpty())
     }
+
+    @Test fun deletingOneUnreadDoesNotAcknowledgeEarlierReplies() {
+        val inbox = open()
+        for (seq in 17L..19L) inbox.incoming(MAIN_CHAT,seq,"Reply $seq")
+        inbox.deleteForMe(MAIN_CHAT,18)
+        inbox.incoming(MAIN_CHAT,18,"duplicate")
+        assertEquals(setOf(17L,19L),open().unread.value[MAIN_CHAT])
+        assertEquals(2,manager.activeNotifications.single().notification.number)
+        inbox.deleteForMe(MAIN_CHAT,17)
+        assertEquals(setOf(19L),inbox.unread.value[MAIN_CHAT])
+    }
+
+    @Test fun replayRegistersBeforeRenderingButDoesNotRingForAlreadyReadMessages() {
+        val inbox = open()
+        AppContainer.inForeground = true
+        try {
+            inbox.incoming(MAIN_CHAT,14,"From a reconnect",replay=true)
+            inbox.incoming(MAIN_CHAT,14,"Duplicate")
+            inbox.incoming(MAIN_CHAT,15,"Live")
+            assertEquals(setOf(14L),inbox.unread.value[MAIN_CHAT])
+            assertTrue(manager.activeNotifications.isEmpty())
+            inbox.readThrough(MAIN_CHAT,15)
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1))
+            assertTrue(manager.activeNotifications.isEmpty())
+            assertTrue(inbox.unread.value.isEmpty())
+        } finally { AppContainer.inForeground = false }
+    }
 }

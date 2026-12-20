@@ -479,4 +479,10 @@
     <string name="draft_picker_failed">Choose another contact or ask again with the full number or email.</string>
     <string name="draft_send_hint">You’ll review this in the other app and tap Send yourself.</string>
     <string name="draft_open">Open draft</string>
+    <string name="chat_jump_unread">Jump to unread</string>
+    <string name="chat_jump_latest">Jump to latest</string>
+    <plurals name="chat_unread_messages">
+        <item quantity="one">%1$d unread message</item>
+        <item quantity="other">%1$d unread messages</item>
+    </plurals>
 </resources>

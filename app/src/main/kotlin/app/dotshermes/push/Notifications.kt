@@ -78,7 +78,7 @@ object Notifications {
         else 0x40000000 or ("$agent/$chat".hashCode() and 0x3fffffff)
 
     @android.annotation.SuppressLint("MissingPermission")
-    fun readThrough(context: Context, agent: String, chat: String, seq: Long, remaining: Int) {
+    fun readThrough(context: Context, agent: String, chat: String, seq: Long, remaining: Int, exact: Boolean = false) {
         val manager = context.getSystemService(NotificationManager::class.java)
         val id = conversationId(agent, chat)
         if (remaining == 0) {
@@ -88,7 +88,7 @@ object Notifications {
         val notification = manager.activeNotifications.firstOrNull { it.id == id }?.notification ?: return
         if (!canNotify(context)) return
         val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
-        style?.messages?.removeAll { it.extras.getLong("seq") in 1..seq }
+        style?.messages?.removeAll { it.extras.getLong("seq") in (if (exact) seq..seq else 1..seq) }
         val builder = NotificationCompat.Builder(context, notification).setNumber(remaining).setOnlyAlertOnce(true)
         if (style != null) builder.setStyle(style)
         manager.notify(id, builder.build())

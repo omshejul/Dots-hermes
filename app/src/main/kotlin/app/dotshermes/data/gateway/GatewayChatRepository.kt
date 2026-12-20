@@ -1018,7 +1018,7 @@ class GatewayChatRepository(
         requestedChat?.takeIf { it in known }?.let(::selectChat)
     }
 
-    private fun incomingMessage(event: JSONObject) {
+    private fun incomingMessage(event: JSONObject, replay: Boolean = false) {
         if (event.optString("type") != "message" || event.optString("role") != "agent" ||
             event.has("reminder_group") || event.optBoolean("reminder") || event.optString("kind") == "takeover" ||
             !event.optBoolean("final", true) || GatewayProtocol.speakerOf(event) != null) return
@@ -1027,7 +1027,7 @@ class GatewayChatRepository(
         }
         if (GatewayProtocol.chatOf(event) == MAIN_CHAT && config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL)
             app.dotshermes.widget.TaskWidget.refresh(context)
-        receipts.incoming(GatewayProtocol.chatOf(event), event.optLong("seq"), body)
+        receipts.incoming(GatewayProtocol.chatOf(event), event.optLong("seq"), body, replay = replay)
     }
 
     private fun onWelcome(frame: JSONObject) {
@@ -1042,7 +1042,7 @@ class GatewayChatRepository(
         val history = frame.optJSONArray("history")
         val replayed = if (history == null) emptyList() else List(history.length()) { history.getJSONObject(it) }
         val checkpoint = receipts.checkpoint(frame.optLong("seq"))
-        replayed.filter { it.optLong("seq") > checkpoint }.forEach(::incomingMessage)
+        replayed.filter { it.optLong("seq") > checkpoint }.forEach { incomingMessage(it, replay = true) }
         onDots(GatewayProtocol.toDots(frame.optJSONArray("dots")))
         val confirmed = replayed.filter { it.optString("role") == "user" }.mapNotNull { it.optString("client_id").ifBlank { null } }.toSet()
         if (confirmed.isNotEmpty()) chats.update { all -> all.mapValues { (_, data) ->

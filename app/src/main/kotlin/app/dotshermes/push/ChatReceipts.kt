@@ -5,6 +5,7 @@ import app.dotshermes.AppContainer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /** The socket, reconnect history and FCM can all deliver the same server sequence. */
@@ -16,8 +17,16 @@ internal class ChatReceipts(
     private var removed = false
     private val prefs = context.getSharedPreferences("receipts-$agent", Context.MODE_PRIVATE)
     private fun pending(chat: String) = prefs.getStringSet("pending:$chat", emptySet()).orEmpty()
-    val counts = MutableStateFlow(prefs.all.keys.filter { it.startsWith("pending:") }
-        .map { it.removePrefix("pending:") }.associateWith { pending(it).size })
+    private val sequences = MutableStateFlow(prefs.all.keys.filter { it.startsWith("pending:") }
+        .map { it.removePrefix("pending:") }.associateWith { pending(it).map(String::toLong).toSet() }.filterValues { it.isNotEmpty() })
+    val unread = sequences.asStateFlow()
+    val counts = MutableStateFlow(sequences.value.mapValues { it.value.size })
+
+    private fun publish(chat: String, ids: Set<String>) {
+        sequences.value = if (ids.isEmpty()) sequences.value - chat
+            else sequences.value + (chat to ids.map(String::toLong).toSet())
+        counts.value = sequences.value.mapValues { it.value.size }
+    }
 
     val hidden = MutableStateFlow(prefs.getStringSet("hidden", emptySet()).orEmpty())
 
@@ -27,7 +36,13 @@ internal class ChatReceipts(
         val next = hidden.value + key
         prefs.edit().putStringSet("hidden", next).apply()
         hidden.value = next
-        if (seq.toString() in pending(chat)) readThrough(chat, seq)
+        val previous = pending(chat)
+        if (seq.toString() in previous) {
+            val remaining = previous - seq.toString()
+            prefs.edit().putStringSet("pending:$chat", remaining).apply()
+            publish(chat, remaining)
+            Notifications.readThrough(context, agent, chat, seq, remaining.size, exact = true)
+        }
     }
 
     // A first install must not ring for the entire transcript. Only replay gaps since a prior connection.
@@ -37,23 +52,34 @@ internal class ChatReceipts(
         return previous
     }
 
-    fun incoming(chat: String, seq: Long, body: String, title: String = "") {
+    fun incoming(chat: String, seq: Long, body: String, title: String = "", replay: Boolean = false) {
         if (seq <= 0 || body.isBlank()) return
-        if (AppContainer.inForeground) scope.launch {
-            // Let a focused chat lay out the bubble before deciding whether to alert.
+        if (!AppContainer.inForeground) {
+            if (record(chat, seq)) notifyIfPending(chat, seq, body, title)
+            return
+        }
+        // Capture missed replies before the restored chat can mark them read. For a live message
+        // already on screen, allow the existing read check to suppress both divider and alert.
+        if (replay && !record(chat, seq)) return
+        scope.launch {
             delay(850)
-            deliver(chat, seq, body, title)
-        } else deliver(chat, seq, body, title)
+            if (replay || record(chat, seq)) notifyIfPending(chat, seq, body, title)
+        }
     }
 
-    @Synchronized private fun deliver(chat: String, seq: Long, body: String, title: String) {
-        if (removed || "$chat:$seq" in hidden.value || seq <= prefs.getLong("read:$chat", 0)) return
+    @Synchronized private fun record(chat: String, seq: Long): Boolean {
+        if (removed || "$chat:$seq" in hidden.value || seq <= prefs.getLong("read:$chat", 0)) return false
         val previous = pending(chat)
-        if (seq.toString() in previous) return
+        if (seq.toString() in previous) return false
         val next = previous + seq.toString()
         prefs.edit().putStringSet("pending:$chat", next).apply()
-        counts.value += chat to next.size
-        Notifications.showAgentMessage(context, agent, "message", body.take(1500), chat, title, next.size, seq)
+        publish(chat, next)
+        return true
+    }
+
+    @Synchronized private fun notifyIfPending(chat: String, seq: Long, body: String, title: String) {
+        val ids = sequences.value[chat] ?: return
+        if (seq in ids) Notifications.showAgentMessage(context, agent, "message", body.take(1500), chat, title, ids.size, seq)
     }
 
     @Synchronized fun readThrough(chat: String, seq: Long) {
@@ -63,7 +89,7 @@ internal class ChatReceipts(
         prefs.edit().putLong("read:$chat", seq).apply {
             if (remaining.isEmpty()) remove("pending:$chat") else putStringSet("pending:$chat", remaining)
         }.apply()
-        counts.value = if (remaining.isEmpty()) counts.value - chat else counts.value + (chat to remaining.size)
+        publish(chat, remaining)
         Notifications.readThrough(context, agent, chat, seq, remaining.size)
     }
 
@@ -71,6 +97,7 @@ internal class ChatReceipts(
         removed = true
         counts.value.keys.forEach { Notifications.readThrough(context, agent, it, Long.MAX_VALUE, 0) }
         prefs.edit().clear().apply()
+        sequences.value = emptyMap()
         counts.value = emptyMap()
     }
 }

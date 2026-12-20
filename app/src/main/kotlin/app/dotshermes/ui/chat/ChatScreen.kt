@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -244,14 +245,26 @@ fun ChatScreen(
     var photo by key(agent, activeChat) { rememberSaveable { mutableStateOf<java.io.File?>(null) } }
     val takePhoto = key(agent, activeChat) { rememberCameraLauncher { photo = it } }
     var roomSheetOpen by rememberSaveable { mutableStateOf(false) }
-    val listState = rememberLazyListState()
+    val listState = key(agent, activeChat) { rememberLazyListState() }
+    val lifecycle by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val started = lifecycle.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+    val receipts = remember(agent) { agent?.let { AppContainer.agents.repo(it).receipts } }
+    val pending = key(agent) { receipts?.unread?.collectAsStateWithLifecycle()?.value?.get(activeChat).orEmpty() }
+    val unread = remember(agent, activeChat, started) { UnreadSession() }
+    val ids = unread.targets(pending)
+    val timeline = remember(state.rows, ids) { state.rows.withUnread(ids) }
+    val marker = timeline.divider
+    val dragging by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(timeline.loadBefore, connection?.online, started) {
+        if (started && timeline.loadBefore != null) onLoadOlder()
+    }
     val timeWidth = with(LocalDensity.current) { 76.sp.toPx() }
     val timeReveal = remember(agent, activeChat, timeWidth) { TimestampReveal(scope, timeWidth) }
     val requested by app.dotshermes.push.Notifications.requestedChat.collectAsStateWithLifecycle()
     val widgetRequest = requested?.takeIf {
         it.completion != null && it.agent == agent && it.chat == activeChat && activeChat == MAIN_CHAT
     }
-    LaunchedEffect(requested, agent, activeChat, state.rows.isEmpty(), canRead) {
+    LaunchedEffect(requested, agent, activeChat, state.rows.isEmpty(), canRead, pending.isEmpty()) {
         val target = requested ?: return@LaunchedEffect
         if (target.addReminder || target.reminderKey != null) return@LaunchedEffect
         if (widgetRequest != null) {
@@ -263,8 +276,10 @@ fun ChatScreen(
         if (canRead && target.agent == agent && target.chat == activeChat && state.rows.isNotEmpty()) {
             menu = null
             attachmentsOpen = false
-            listState.scrollToItem(0)
-            app.dotshermes.push.Notifications.requestedChat.compareAndSet(target, null)
+            if (pending.isEmpty()) {
+                listState.scrollToItem(0)
+                app.dotshermes.push.Notifications.requestedChat.compareAndSet(target, null)
+            }
         }
     }
 
@@ -293,11 +308,16 @@ fun ChatScreen(
     fun jumpToLatest() {
         scope.launch { listState.animateScrollToItem(0) }
     }
+    fun sentReply() {
+        unread.dismiss(ids)
+        jumpToLatest()
+    }
     // Capture the old viewport before the reverse list anchors to a new first row.
     val newestKey = state.rows.firstOrNull()?.key
     val follow = remember(newestKey) { atLatest && menu == null && !listState.isScrollInProgress }
     LaunchedEffect(newestKey) {
-        if (follow && menu == null && !listState.isScrollInProgress && widgetRequest == null)
+        if (follow && menu == null && !listState.isScrollInProgress && widgetRequest == null &&
+            pending.isEmpty() && timeline.loadBefore == null)
             listState.animateScrollToItem(0)
     }
 
@@ -314,7 +334,10 @@ fun ChatScreen(
             Toast.makeText(context, R.string.chat_file_too_big, Toast.LENGTH_SHORT).show()
         }) { ok ->
             committing = false
-            if (ok && withReply(draft) == caption) { draft = ""; reply = null }
+            if (ok) {
+                sentReply()
+                if (withReply(draft) == caption) { draft = ""; reply = null }
+            }
         }
     }
 
@@ -326,7 +349,6 @@ fun ChatScreen(
             return
         }
         attach(context.cameraUri(file))
-        jumpToLatest()
     }
 
     fun submit(text: String) {
@@ -342,7 +364,7 @@ fun ChatScreen(
         fun saved(ok: Boolean) {
             committing = false
             if (ok) {
-                jumpToLatest()
+                sentReply()
                 if (reply == quote) reply = null
                 if (draft == typed) draft = ""
                 attachmentsOpen = false
@@ -363,7 +385,6 @@ fun ChatScreen(
     // The viewport extends under both overlays. Only the scroll endpoints need clearance.
     var composerHeightPx by remember { mutableIntStateOf(0) }
     val composerHeight = with(LocalDensity.current) { composerHeightPx.toDp() }
-    val lifecycle by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val visible = canRead && focused && lifecycle == androidx.lifecycle.Lifecycle.State.RESUMED &&
         menu == null && !roomSheetOpen && !attachmentsOpen && photo == null
@@ -391,30 +412,55 @@ fun ChatScreen(
         keyboard?.show()
     }
     val widgetSend = widgetRequest?.let { target ->
-        widgetSendMotion(target, state.rows, listState, composerHeightPx,
+        widgetSendMotion(target, timeline.rows, listState, composerHeightPx,
             ready = visible && chatLoaded && headerHeightPx > 0 && composerHeightPx > 0)
     }
-    val currentRows by androidx.compose.runtime.rememberUpdatedState(state.rows)
-    LaunchedEffect(visible, agent, activeChat, listState) {
-        val id = agent ?: return@LaunchedEffect
-        if (!visible) return@LaunchedEffect
-        val receipts = AppContainer.agents.repo(id).receipts
+    val ready = visible && chatLoaded && headerHeightPx > 0 && composerHeightPx > 0
+    val open = requested?.takeIf {
+        it.agent == agent && it.chat == activeChat && !it.addReminder &&
+            it.reminderKey == null && it.completion == null && pending.isNotEmpty()
+    }
+    val needsPosition = marker != null && marker.first != unread.positioned
+    // A reconnect can prepend a full page in one frame. Read the position before the
+    // list anchors to the last cached bubble, which will no longer be at the bottom.
+    val wasAtLatest = remember(unread, marker?.first) { ready && atLatest && !listState.isScrollInProgress }
+    LaunchedEffect(ready, marker?.first, open, dragging, widgetRequest) {
+        if (!ready || marker == null || (!needsPosition && open == null)) return@LaunchedEffect
+        // Opening a notification takes priority. Never move someone already browsing older messages.
+        if (widgetRequest == null && !dragging && !listState.isScrollInProgress &&
+            (wasAtLatest || atLatest || open != null)) {
+            listState.showUnread(timeline, headerHeightPx, animate = false)
+        }
+        unread.positioned = marker.first
+        if (open != null) app.dotshermes.push.Notifications.requestedChat.compareAndSet(open, null)
+    }
+    val reveal = unread.reveal(marker?.first, ready && !needsPosition)
+    val currentTimeline by androidx.compose.runtime.rememberUpdatedState(timeline)
+    LaunchedEffect(ready, unread, listState, marker, needsPosition, timeline.loadBefore, ids) {
+        if (!ready || receipts == null || needsPosition || timeline.loadBefore != null) return@LaunchedEffect
         androidx.compose.runtime.snapshotFlow {
             val layout = listState.layoutInfo
             // Reverse layout measures from the composer upwards. Ignore both floating overlays.
             val top = layout.viewportEndOffset - headerHeightPx
-            if (listState.isScrollInProgress || headerHeightPx == 0 || composerHeightPx == 0) null
-            else layout.visibleItemsInfo.firstNotNullOfOrNull { item ->
-                val bubble = currentRows.getOrNull(item.index) as? ChatRow.Bubble
+            if (listState.isScrollInProgress) return@snapshotFlow null
+            val divider = layout.visibleItemsInfo.firstOrNull { it.key == marker?.key }
+            val past = marker != null && (divider?.let { it.offset >= top }
+                ?: ((layout.visibleItemsInfo.lastOrNull()?.index ?: -1) < currentTimeline.index))
+            val seq = layout.visibleItemsInfo.firstNotNullOfOrNull { item ->
+                val bubble = currentTimeline.rows.getOrNull(item.index) as? ChatRow.Bubble
                 val shown = minOf(item.offset + item.size, top) - maxOf(item.offset, 0)
                 bubble?.message?.seq?.takeIf {
                     item.key == bubble.key && bubble.message.sender == app.dotshermes.data.model.Sender.Agent &&
                         shown >= minOf(item.size, threshold, top / 2) && shown > 0
                 }
             }
-        }.collectLatest { seq ->
+            seq to past
+        }.collectLatest { position ->
+            val (seq, past) = position ?: return@collectLatest
+            if (past && marker != null && unread.hasSeen(marker.first)) unread.dismiss(ids)
             if (seq != null) {
                 kotlinx.coroutines.delay(300)
+                if (marker != null && seq >= marker.first && !past) unread.hold(ids)
                 receipts.readThrough(activeChat, seq)
             }
         }
@@ -430,14 +476,19 @@ fun ChatScreen(
                 modifier = Modifier.fillMaxSize().underChatHeader(portraitTop, headerHeight, headerGlass),
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerHeight, bottom = composerHeight + 4.dp),
             ) {
-                items(state.rows, key = { it.key }, contentType = { it::class }) { row ->
+                items(timeline.rows, key = { it.key }, contentType = { it::class }) { row ->
                     val lifted = menu?.takeIf { row is ChatRow.Bubble && row.message.id == it.message.id }
                     val fade = if (lifted == null) Modifier else Modifier.graphicsLayer {
                         alpha = 1f - (lifted.lift.value * 3f).coerceAtMost(1f)
                     }
-                    val movement = if (widgetSend?.key == row.key) widgetSend.modifier else Modifier.animateItem()
+                    val movement = when {
+                        widgetSend?.key == row.key -> widgetSend.modifier
+                        row is ChatRow.Unread -> Modifier
+                        else -> Modifier.animateItem()
+                    }
                     Box(movement.fillMaxWidth().then(fade)) {
                         when (row) {
+                            is ChatRow.Unread -> UnreadDivider(row.count, reveal)
                             is ChatRow.Day -> DaySeparator(dayLabel(row))
                             is ChatRow.Bubble -> MessageRow(
                                 headerHeightPx = headerHeightPx,
@@ -491,7 +542,11 @@ fun ChatScreen(
                         androidx.compose.material3.Text(if (chatUnread > 99) "99+" else chatUnread.toString())
                     }
                 }) {
-                    CircleIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", ::jumpToLatest,
+                    val toUnread = marker != null && timeline.index < listState.firstVisibleItemIndex
+                    CircleIconButton(Icons.Rounded.KeyboardArrowDown, stringResource(if (toUnread) R.string.chat_jump_unread else R.string.chat_jump_latest), {
+                        if (toUnread) scope.launch { listState.showUnread(timeline, headerHeightPx, animate = true) }
+                        else jumpToLatest()
+                    },
                         modifier = Modifier.shadow(4.dp, CircleShape), size = 48.dp, container = Ink.Raised)
                 }
             }
@@ -582,6 +637,7 @@ fun ChatScreen(
                     uploading = true
                     scope.launch {
                         if (app.dotshermes.attach.sendAlbum(context, id, uris, caption)) {
+                            sentReply()
                             if (withReply(draft) == caption) { draft = ""; reply = null }
                         } else Toast.makeText(context, "Couldn’t save those photos. Please try again.", Toast.LENGTH_LONG).show()
                         uploading = false
