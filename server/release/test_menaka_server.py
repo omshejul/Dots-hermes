@@ -72,6 +72,7 @@ class Boundaries(Fixture):
 
     def test_health_requires_literal_ok(self):
         connection = self.mock(release.http.client, "HTTPConnection")
+        relay = self.mock(release.socket, "socket")
         response = connection.return_value.getresponse.return_value
         response.status = 200
         for body in (b'{"ok":1}', b'{"ok":false}', b'oops', b'[]'):
@@ -81,7 +82,12 @@ class Boundaries(Fixture):
         response.read.return_value = b'{"ok":true}'
         release.healthy()
         connection.assert_called_with("127.0.0.1", 8787, timeout=2)
+        relay.assert_called_with(release.socket.AF_UNIX, release.socket.SOCK_STREAM)
+        relay.return_value.connect.assert_called_with("/run/shruti-dots.sock")
         connection.return_value.request.assert_called_with("GET", "/dots/health")
+        relay.return_value.connect.side_effect = FileNotFoundError()
+        with self.assertRaisesRegex(RuntimeError, "health check failed"):
+            release.healthy()
 
     def test_idle_requires_running_connected_and_no_work(self):
         self.mock(release.os, "geteuid", return_value=1031)

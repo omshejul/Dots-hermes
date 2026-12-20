@@ -13,6 +13,7 @@ from pathlib import Path
 import pwd
 import re
 import secrets
+import socket
 import stat
 import subprocess
 import sys
@@ -259,6 +260,11 @@ def healthy(attempts=1):
             time.sleep(1)
         conn = http.client.HTTPConnection("127.0.0.1", 8787, timeout=2)
         try:
+            # The gateway lives in its own network namespace. Use the same
+            # host-side relay as Caddy without exposing a public health route.
+            conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            conn.sock.settimeout(conn.timeout)
+            conn.sock.connect("/run/shruti-dots.sock")
             conn.request("GET", "/dots/health")
             response = conn.getresponse()
             if response.status == 200 and json.loads(response.read(4096)).get("ok") is True:
