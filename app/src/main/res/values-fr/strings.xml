@@ -151,6 +151,17 @@
     <string name="cd_my_dots">Mes dots</string>
     <string name="cd_suggestions">Suggestions</string>
     <string name="cd_send">Envoyer</string>
+    <string name="dictation_start">Dicter un message</string>
+    <string name="dictation_continue">Continuer la dictée</string>
+    <string name="dictation_stop">Arrêter et transcrire</string>
+    <string name="dictation_listening">En écoute…</string>
+    <string name="dictation_local">Enregistrement local</string>
+    <string name="dictation_finishing">Finalisation…</string>
+    <string name="dictation_queued">Transcription en attente</string>
+    <string name="dictation_saved">Audio conservé</string>
+    <string name="dictation_discard">Supprimer la dictée</string>
+    <string name="dictation_discard_title">Supprimer cet enregistrement ?</string>
+    <string name="dictation_keep">Conserver</string>
     <string name="cd_record_voice">Enregistrer un vocal</string>
     <string name="cd_cancel_voice">Annuler le vocal</string>
     <string name="cd_send_voice">Envoyer le vocal</string>

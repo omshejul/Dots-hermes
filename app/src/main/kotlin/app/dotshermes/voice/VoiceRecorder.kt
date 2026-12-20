@@ -1,117 +1,104 @@
 package app.dotshermes.voice
 
-import android.content.Context
+import android.annotation.SuppressLint
+import android.media.AudioFormat
+import android.media.AudioRecord
 import android.media.MediaRecorder
-import android.os.Build
-import android.os.SystemClock
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import app.dotshermes.data.AgentLink
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.update
 import java.io.File
-import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.sqrt
 
-/** Vocal terminé : fichier AAC/MP4, durée et enveloppe réduite à [WAVEFORM_BARS] barres (0..1). */
-class RecordedVoice(val file: File, val durationMs: Long, val waveform: List<Float>)
-
-/** État observable pendant l'enregistrement : chrono et niveaux récents pour l'onde en direct. */
-data class RecordingState(val elapsedMs: Long = 0, val levels: List<Float> = emptyList())
+data class RecordingState(
+    val elapsedMs: Long = 0,
+    val levels: List<Float> = emptyList(),
+    val preview: String = "",
+    val offline: Boolean = false,
+    val finishing: Boolean = false,
+    val owner: String? = null,
+)
 
 const val WAVEFORM_BARS = 40
 const val MAX_VOICE_MS = 30 * 60_000L
-private const val MIN_VOICE_MS = 600L
-private const val SAMPLE_EVERY_MS = 60L
+private const val BLOCK_BYTES = BYTES_PER_SECOND / 10
 
-/**
- * Enregistrement au micro. AAC mono 16 kHz à 32 kb/s : assez pour la voix et pour Whisper, ~4 Ko/s,
- * soit un vocal d'une minute bien en dessous de la limite de trame du gateway.
- */
-class VoiceRecorder(private val context: Context, private val scope: CoroutineScope) {
-    private var recorder: MediaRecorder? = null
-    private var file: File? = null
-    private var startedAt = 0L
-    private var sampler: Job? = null
-    private val samples = ArrayList<Float>()
-
+/** A single microphone feeds both the durable local copy and the optional live socket. */
+class VoiceRecorder {
     private val _state = MutableStateFlow<RecordingState?>(null)
-    /** null quand rien n'est en cours. */
-    val state: StateFlow<RecordingState?> = _state.asStateFlow()
+    val state = _state.asStateFlow()
+    @Volatile private var activeSession: String? = null
+    @Volatile private var stopping = false
 
-    fun start(): Boolean {
-        if (recorder != null) return true
-        val dir = File(context.filesDir, "dictation").apply { mkdirs() }
-        val target = File(dir, "${UUID.randomUUID()}.m4a")
-        val media = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
-        return try {
-            media.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-            media.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            media.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            media.setAudioChannels(1)
-            media.setAudioSamplingRate(16_000)
-            media.setAudioEncodingBitRate(32_000)
-            media.setOutputFile(target.path)
-            media.prepare()
-            media.start()
-            recorder = media
-            file = target
-            startedAt = SystemClock.elapsedRealtime()
-            samples.clear()
-            _state.value = RecordingState()
-            sampler = scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) { sample() }
-            true
-        } catch (e: Exception) {
-            media.release()
-            target.delete()
-            false
+    fun stop() { stopping = true }
+
+    @SuppressLint("MissingPermission") // The UI requests RECORD_AUDIO before starting the foreground service.
+    suspend fun record(agent: AgentLink, target: File, onFinishing: () -> Unit = {}): String? {
+        stopping = false
+        _state.value = RecordingState(owner = agent.id)
+        val session = target.name
+        activeSession = session
+        return withContext(Dispatchers.IO) {
+            val channel = AudioFormat.CHANNEL_IN_MONO
+            val encoding = AudioFormat.ENCODING_PCM_16BIT
+            val minBytes = AudioRecord.getMinBufferSize(SAMPLE_RATE, channel, encoding)
+            check(minBytes > 0)
+            val mic = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE, channel,
+                encoding, maxOf(minBytes * 2, BLOCK_BYTES * 6))
+            var live: LiveDictation? = null
+            try {
+                try {
+                    target.outputStream().use { copy ->
+                        mic.startRecording()
+                        check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+                        live = LiveDictation.connect(agent) { text ->
+                            _state.update { if (activeSession == session) it?.copy(preview = text ?: it.preview, offline = text == null) else it }
+                        }
+                        if (live == null) _state.update { it?.copy(offline = true) }
+                        val data = ByteArray(BLOCK_BYTES)
+                        var written = 0L
+                        val limit = MAX_VOICE_MS * BYTES_PER_SECOND / 1000
+                        while (isActive && !stopping && written < limit) {
+                            val n = mic.read(data, 0, minOf(data.size.toLong(), limit - written).toInt())
+                            check(n > 0 && n % 2 == 0)
+                            copy.write(data, 0, n)
+                            written += n
+                            live?.send(data, n)
+                            val level = peakLevel(data, n)
+                            _state.update { it?.copy(elapsedMs = written * 1000 / BYTES_PER_SECOND,
+                                levels = it.levels.takeLast(47) + level) }
+                        }
+                        copy.fd.sync()
+                    }
+                } finally {
+                    mic.release()
+                }
+                ensureActive()
+                _state.update { it?.copy(finishing = true) }
+                onFinishing()
+                live?.finish(target.length())
+            } finally {
+                live?.close()
+            }
         }
     }
 
-    private suspend fun sample() {
-        while (scope.isActive && recorder != null) {
-            // maxAmplitude : crête depuis le dernier appel ; la racine rend les voix calmes visibles.
-            val peak = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
-            samples += sqrt((peak / 32_767f).coerceIn(0f, 1f))
-            val elapsed = SystemClock.elapsedRealtime() - startedAt
-            _state.value = RecordingState(elapsed, samples.takeLast(48))
-            if (elapsed >= MAX_VOICE_MS) return
-            delay(SAMPLE_EVERY_MS)
-        }
-    }
-
-    /** Termine et renvoie le vocal ; null s'il est trop court (appui accidentel) ou en échec. */
-    fun stop(): RecordedVoice? {
-        val media = recorder ?: return null
-        val target = file
-        val duration = SystemClock.elapsedRealtime() - startedAt
-        val ok = runCatching { media.stop() }.isSuccess
-        release()
-        if (!ok || target == null || duration < MIN_VOICE_MS) {
-            target?.delete()
-            return null
-        }
-        return RecordedVoice(target, duration.coerceAtMost(MAX_VOICE_MS), downsample(samples, WAVEFORM_BARS))
-    }
-
-    fun cancel() {
-        runCatching { recorder?.stop() }
-        val target = file
-        release()
-        target?.delete()
-    }
-
-    private fun release() {
-        sampler?.cancel()
-        sampler = null
-        recorder?.release()
-        recorder = null
-        file = null
+    fun reset() {
+        activeSession = null
         _state.value = null
     }
+}
+
+internal fun peakLevel(bytes: ByteArray, count: Int): Float {
+    var peak = 0
+    for (i in 0 until count step 2) {
+        val value = (bytes[i].toInt() and 255) or (bytes[i + 1].toInt() shl 8)
+        peak = maxOf(peak, abs(value))
+    }
+    return sqrt(peak / 32768f)
 }
 
 /** Moyenne par paquets puis normalisation sur la crête : l'onde garde sa forme quelle que soit la durée. */

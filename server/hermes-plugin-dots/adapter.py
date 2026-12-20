@@ -816,6 +816,17 @@ class DotsAdapter(BasePlatformAdapter):
                 return web.json_response({"type": "error", "code": "unauthorized"}, status=401)
         else:
             web_session = self._web_tokens.check(web_token)
+        # Dictation has its own authenticated audio socket. Never join chat broadcasts
+        # or count a recording as the owner reading a conversation.
+        if request.headers.get("X-Menaka-Dictation") == "pcm24":
+            if (web_token is not None or origin is not None or not hasattr(self, "reminders")
+                    or request.headers.get("X-Menaka-Agent") != self._agent_id):
+                return web.Response(status=403)
+            from .dictation import live
+            ws = web.WebSocketResponse(heartbeat=25, max_msg_size=32768, compress=False)
+            await ws.prepare(request)
+            await live(ws)
+            return ws
         ws = web.WebSocketResponse(heartbeat=30.0, max_msg_size=MAX_FILE_BYTES * 4 // 3 + (64 << 10),
                                    protocols=(WEB_SUBPROTOCOL,) if web_token is not None else ())
         await ws.prepare(request)
@@ -970,8 +981,13 @@ class DotsAdapter(BasePlatformAdapter):
                     from .care import deliver
                     result["ok"] = await deliver(self.reminders, frame.get("ticket"))
                 elif kind == "dictate":
-                    from .dictation import transcribe
-                    result["text"] = await transcribe(frame["audio"])
+                    from .dictation import transcribe, transcribe_pcm
+                    if frame.get("format") == "pcm24":
+                        if frame.get("agent_id") != self._agent_id:
+                            raise ValueError("Dictation agent changed")
+                        result["text"] = await transcribe_pcm(frame["audio"])
+                    else:
+                        result["text"] = await transcribe(frame["audio"])
                     result["ok"] = bool(result["text"])
                 elif kind == "album":
                     from .album import album

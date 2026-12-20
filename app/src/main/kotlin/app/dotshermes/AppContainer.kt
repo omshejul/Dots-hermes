@@ -41,7 +41,7 @@ object AppContainer {
     }
     /** Appairage de l'app web par QR code : jetons web des gateways, dépôt chiffré sur le relais. */
     val webPairer: WebPairer by lazy { WebPairer(agents) }
-    val voiceRecorder: VoiceRecorder by lazy { VoiceRecorder(appContext, appScope) }
+    val voiceRecorder: VoiceRecorder by lazy { VoiceRecorder() }
     val voicePlayer: VoicePlayer by lazy { VoicePlayer(appScope) }
     val attachments: Attachments by lazy { Attachments(appContext) }
     fun checkOnOpen() {

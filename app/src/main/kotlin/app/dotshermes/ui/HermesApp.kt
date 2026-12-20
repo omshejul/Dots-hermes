@@ -99,8 +99,9 @@ fun HermesApp(
     val appearance by viewModel.appearance.collectAsStateWithLifecycle()
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val chat by viewModel.chat.collectAsStateWithLifecycle()
-    val recording by viewModel.recording.collectAsStateWithLifecycle()
-    KeepAwakeDuringDictation(recording != null)
+    val recording = viewModel.recording.collectAsStateWithLifecycle()
+    val recordingActive by remember(recording) { androidx.compose.runtime.derivedStateOf { recording.value != null } }
+    KeepAwakeDuringDictation(recordingActive)
     val playback by viewModel.playback.collectAsStateWithLifecycle()
     val screen by viewModel.screen.collectAsStateWithLifecycle()
     val snapshot by viewModel.activitySnapshot.collectAsStateWithLifecycle()
@@ -339,7 +340,7 @@ fun HermesApp(
                         onOpenActivity = { agentSheetOpen = false; activityOpen = true },
                         onZenMode = viewModel::setZenMode,
                         onClear = viewModel::clearMain,
-                        onCleared = { activeAgent?.let { Dictation.discard(context, it) }; agentSheetOpen = false },
+                        onCleared = { activeAgent?.let { Dictation.discard(context, it, clearChat = true) }; agentSheetOpen = false },
                         onPalette = viewModel::setPalette,
                         appVersion = updater.currentVersion,
                         updateStatus = updateStatusText(updateState, updater.enabled),
@@ -383,9 +384,9 @@ fun HermesApp(
         if (webPairOpen) {
             WebPairScreen(webPair, appearance, onClose = { webPairOpen = false })
         }
-        if (!updateRequired && recording == null) app.dotshermes.push.DueReminders.Present(appearance)
+        if (!updateRequired && !recordingActive) app.dotshermes.push.DueReminders.Present(appearance)
         // Let a recording finish before taking over the screen.
-        if (updateRequired && recording == null) {
+        if (updateRequired && !recordingActive) {
             UpdateDialog(
                 state = updateState,
                 onUpdate = {

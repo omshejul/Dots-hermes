@@ -81,7 +81,7 @@ class HeaderGlassTest {
                 val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = zen),
                     messageCount = messages.size)
                 ChatScreen(state, ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->}, {_,_->},
-                    { profile++ }, VoiceControls(null, Playback(), { true }, {}, {}, {}, {_,_->}),
+                    { profile++ }, VoiceControls(mutableStateOf(null), Playback(), { true }, {}, {}, {}, {_,_->}),
                     onOpenAgents = { switch++ })
             }
         }

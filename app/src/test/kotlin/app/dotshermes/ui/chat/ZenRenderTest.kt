@@ -287,7 +287,7 @@ class ZenRenderTest {
             val look = DotAppearance(zenMode = zen)
             DotsTheme(look.palette, dark = zen) {
                 ChatScreen(state, ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->}, {_,_->}, {},
-                    VoiceControls(null, Playback(), {true}, {}, {}, {}, {_,_->}))
+                    VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}))
             }
         }
         for (mode in listOf(true, false)) {
@@ -348,7 +348,7 @@ class ZenRenderTest {
         rule.setContent {
             DotsTheme(DotAppearance().palette) {
                 ChatScreen(state, ConnectionState.Connected("test", 31), DotAppearance(), {}, {_,_->}, {_,_->}, {_,_->}, {},
-                    VoiceControls(null, Playback(), {true}, {}, {}, {}, {_,_->}), canRead = canRead)
+                    VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}), canRead = canRead)
             }
         }
         rule.mainClock.advanceTimeBy(1100)
@@ -430,7 +430,7 @@ class ZenRenderTest {
                     messageCount = messages.size)
                 Box(Modifier.padding(bottom = keyboardHeight.value)) {
                     ChatScreen(state, ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->}, {_,_->}, {},
-                        VoiceControls(null, Playback(), {true}, {}, {}, {}, {_,_->}))
+                        VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}))
                 }
             }
         }
@@ -531,7 +531,7 @@ class ZenRenderTest {
             CompositionLocalProvider(LocalDensity provides Density(1f, 1.3f)) {
                 DotsTheme(DotAppearance().palette, dark = false) {
                     ChatScreen(state, ConnectionState.Connected("test",31), DotAppearance(), {}, {_,v->reaction=v}, {_,_->}, {_,_->}, {},
-                        VoiceControls(null, Playback(), {true}, {}, {}, {}, {_,_->}))
+                        VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}))
                 }
             }
         }
@@ -576,7 +576,7 @@ class ZenRenderTest {
             view = LocalView.current
             DotsTheme(DotAppearance().palette, dark = true) {
                 ChatScreen(state, ConnectionState.Connected("test",31), DotAppearance(), {sent = it}, {_,_->}, {_,_->}, {_,_->}, {},
-                    VoiceControls(null, Playback(), {true}, {}, {}, {}, {_,_->}))
+                    VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}))
             }
         }
         rule.onNode(hasSetTextAction()).performTextInput("Draft")
@@ -712,7 +712,11 @@ class ZenRenderTest {
     }
 
     private fun render(compact: Boolean) {
-        AppContainer.init(RuntimeEnvironment.getApplication())
+        val app = RuntimeEnvironment.getApplication()
+        AppContainer.init(app)
+        val agent = "test-dictation"
+        AppContainer.agents.store.upsert(AgentLink(agent, "wss://localhost", "test", "remote"))
+        AppContainer.agents.select(agent)
         val messages = listOf("Remind me to call mum after lunch", "I’ll remind you at 2:30 ❤️", "Actually make it 3")
             .mapIndexed { i, text -> ChatMessage("id$i", if (i==1) Sender.Agent else Sender.User, MessageContent.Text(text), Instant.now()) }
         val activity = AgentActivity.Thinking
@@ -724,7 +728,7 @@ class ZenRenderTest {
             CompositionLocalProvider(LocalDensity provides Density(1f,if (compact) 1.35f else 1f)) {
                 DotsTheme(DotAppearance().palette, compact) {
                     ChatScreen(state, ConnectionState.Connected("test",31),DotAppearance(),{},{_,_->},{_,_->},{_,_->},{},
-                        VoiceControls(recording.value,Playback(),{true},{},{},{},{_,_->}))
+                        VoiceControls(recording,Playback(),{true},{},{},{},{_,_->}))
                 }
             }
         }
@@ -742,9 +746,49 @@ class ZenRenderTest {
         rule.onNodeWithContentDescription("Attachments and settings").assertIsDisplayed()
         rule.runOnIdle { recording.value=RecordingState(7500,List(40){ (it%7)/7f }) }
         capture("record")
-        rule.runOnIdle { recording.value = null }
-        rule.onNode(hasSetTextAction()).performTextInput("Can you call me tomorrow morning?")
+        val preview = "pick up the birthday cake on my way home"
+        val editor = rule.onNode(hasSetTextAction())
+        rule.runOnIdle { recording.value = recording.value!!.copy(preview = preview) }
+        rule.onNodeWithText(preview).assertIsDisplayed()
+        editor.assertTextEquals("")
+        capture("live")
+        editor.performTextInput("Remind me to")
+        rule.onNodeWithContentDescription("Discard recording").performClick()
+        rule.onNodeWithText("Keep").performClick()
+        rule.onNodeWithText(preview).assertIsDisplayed()
+        editor.assertTextEquals("Remind me to")
+        rule.runOnIdle { recording.value = recording.value!!.copy(offline = true) }
+        rule.onNodeWithContentDescription("Recording locally").assertIsDisplayed()
+        capture("local")
+        val file = File.createTempFile("voice-", ".pcm", app.cacheDir)
+        val prefs = Dictation.prefs(app)
+        rule.runOnIdle {
+            prefs.edit().putString("audio-$agent", file.name).apply()
+            recording.value = recording.value!!.copy(finishing = true)
+        }
+        rule.onNodeWithText("Finishing…").assertIsDisplayed()
+        capture("finishing")
+        rule.runOnIdle {
+            recording.value = null
+            Dictation.change()
+        }
+        rule.onNodeWithText("Transcription pending").assertIsDisplayed()
+        capture("queued")
+        rule.runOnIdle { Dictation.complete(app, agent, file, null) }
+        rule.onNodeWithText("Retry").assertIsDisplayed()
+        Assert.assertTrue(file.exists())
+        editor.assertTextEquals("Remind me to")
+        capture("saved")
+        rule.runOnIdle {
+            val final = "pick up the birthday cake on my way home."
+            Dictation.complete(app, agent, file, final)
+            Dictation.complete(app, agent, file, final)
+            Dictation.change()
+        }
         rule.onNodeWithContentDescription("Continue dictating").assertIsDisplayed()
+        editor.assertTextEquals("Remind me to pick up the birthday cake on my way home.")
+        Assert.assertFalse(file.exists())
+        Assert.assertFalse(prefs.contains("text-$agent"))
         capture("draft")
     }
 }

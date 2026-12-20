@@ -154,6 +154,17 @@
     <string name="cd_my_dots">My dots</string>
     <string name="cd_suggestions">Suggestions</string>
     <string name="cd_send">Send</string>
+    <string name="dictation_start">Dictate a message</string>
+    <string name="dictation_continue">Continue dictating</string>
+    <string name="dictation_stop">Stop and transcribe</string>
+    <string name="dictation_listening">Listening…</string>
+    <string name="dictation_local">Recording locally</string>
+    <string name="dictation_finishing">Finishing…</string>
+    <string name="dictation_queued">Transcription pending</string>
+    <string name="dictation_saved">Audio saved</string>
+    <string name="dictation_discard">Discard recording</string>
+    <string name="dictation_discard_title">Discard this recording?</string>
+    <string name="dictation_keep">Keep</string>
     <string name="cd_record_voice">Record a voice message</string>
     <string name="cd_cancel_voice">Cancel voice message</string>
     <string name="cd_send_voice">Send voice message</string>

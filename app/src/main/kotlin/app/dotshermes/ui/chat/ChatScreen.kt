@@ -2,6 +2,7 @@ package app.dotshermes.ui.chat
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -71,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -87,6 +89,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -116,7 +120,6 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.res.stringResource
@@ -142,7 +145,7 @@ private fun AgentActivity.statusLabel(): String? = when (this) {
 
 /** Micro et lecteur : état et actions, regroupés pour ne pas alourdir la signature de l'écran. */
 class VoiceControls(
-    val recording: RecordingState?,
+    val recording: androidx.compose.runtime.State<RecordingState?>,
     val playback: Playback,
     val onStartRecording: () -> Boolean,
     val onSendRecording: () -> Unit,
@@ -199,19 +202,29 @@ fun ChatScreen(
     var draft by rememberSaveable(agent, activeChat) {
         mutableStateOf(if (activeChat == MAIN_CHAT) prefs.getString("draft-$agent", "").orEmpty() else "")
     }
-    LaunchedEffect(draft, activeChat, agent) {
-        if (activeChat == MAIN_CHAT && agent != null && prefs.contains("draft-$agent")) {
+    val audio = remember(revision, agent) { prefs.getString("audio-$agent", null) }
+    val phase by remember(voice.recording, audio, revision, agent, activeChat) {
+        derivedStateOf {
+            val live = voice.recording.value?.takeIf { it.owner == null || it.owner == agent }
+            when {
+                activeChat != MAIN_CHAT -> DictationPhase.Idle
+                live?.finishing == true -> DictationPhase.Finishing
+                live != null -> DictationPhase.Recording
+                audio == null -> DictationPhase.Idle
+                prefs.getBoolean("failed-$agent", false) -> DictationPhase.Failed
+                else -> DictationPhase.Queued
+            }
+        }
+    }
+    LaunchedEffect(draft, activeChat, agent, phase) {
+        if (activeChat == MAIN_CHAT && agent != null && (phase != DictationPhase.Idle || prefs.contains("draft-$agent"))) {
             if (draft.isBlank()) prefs.edit().remove("draft-$agent").apply()
             else prefs.edit().putString("draft-$agent", draft).apply()
         }
     }
-    val audio = remember(revision, agent) { prefs.getString("audio-$agent", null) }
     LaunchedEffect(revision, agent, activeChat) {
         if (activeChat == MAIN_CHAT && agent != null) {
-            prefs.getString("text-$agent", null)?.let {
-                draft = listOf(draft, it).filter(String::isNotBlank).joinToString(" ")
-                prefs.edit().putString("draft-$agent", draft).remove("text-$agent").apply()
-            }
+            draft = Dictation.takeDraft(context, agent!!, draft)
         }
     }
     var attachmentsOpen by remember(agent, activeChat) { mutableStateOf(false) }
@@ -252,7 +265,7 @@ fun ChatScreen(
         val text = source.lineSequence().joinToString(" ") { it.trim() }.trim()
         reply = if (text.length > 240) text.take(240) + "…" else text
         attachmentsOpen = false
-        if (voice.recording == null) {
+        if (phase != DictationPhase.Recording) {
             inputFocus.requestFocus()
             keyboard?.show()
         }
@@ -424,32 +437,6 @@ fun ChatScreen(
                     .padding(top = 8.dp),
             ) {
                 if (uploading) Text("Sending photos…", Modifier.padding(12.dp), color = Ink.Secondary)
-                if (audio != null && agent != null) {
-                    val id = agent!!
-                    val failed = prefs.getBoolean("failed-$agent", false)
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)
-                        .clip(RoundedCornerShape(18.dp)).background(Ink.Fill).padding(horizontal = 14.dp, vertical = 6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (!failed) {
-                                androidx.compose.material3.CircularProgressIndicator(Modifier.size(16.dp), color = palette.deep, strokeWidth = 2.dp)
-                                Spacer(Modifier.width(10.dp))
-                            }
-                            Text(if (failed) "Couldn’t transcribe" else "Waiting for transcript…",
-                                Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = Ink.Primary)
-                            if (!failed) androidx.compose.material3.TextButton(onClick = { Dictation.discard(context, id) }) {
-                                Text("Discard", color = palette.deep)
-                            }
-                        }
-                        if (failed) Row {
-                            androidx.compose.material3.TextButton(onClick = {
-                                Dictation.queue(context, id, java.io.File(context.filesDir, "dictation/$audio"))
-                            }) { Text("Retry", color = palette.deep) }
-                            androidx.compose.material3.TextButton(onClick = { Dictation.discard(context, id) }) {
-                                Text("Discard", color = Ink.Secondary)
-                            }
-                        }
-                    }
-                }
                 AnimatedContent(
                     targetState = reply,
                     transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(100)) },
@@ -474,6 +461,18 @@ fun ChatScreen(
                     agentName = state.agentName,
                     onSend = ::submit,
                     voice = voice,
+                    phase = phase,
+                    canDictate = activeChat == MAIN_CHAT,
+                    onDiscard = {
+                        if (phase == DictationPhase.Recording || phase == DictationPhase.Finishing) voice.onCancelRecording()
+                        else agent?.let { Dictation.discard(context, it) }
+                    },
+                    onRetry = {
+                        val owner = agent
+                        if (owner != null && audio != null) {
+                            Dictation.queue(context, owner, java.io.File(context.filesDir, "dictation/$audio"))
+                        }
+                    },
                     room = state.room,
                     roomBar = {
                         RoomBar(state.room, state.speakerLooks, state.agentName, onOpen = { roomSheetOpen = true }, onClose = { onSetRoom(emptyList()) })
@@ -481,30 +480,28 @@ fun ChatScreen(
                 )
             }
         }
-        if (voice.recording == null) {
-            ComposerMenu(
-                expanded = attachmentsOpen,
-                onExpandedChange = { attachmentsOpen = it },
-                zenSettings = if (appearance.zenMode) onOpenAgent else null,
-                onOpenRoom = if (state.roomCandidates.isNotEmpty()) ({ roomSheetOpen = true }) else null,
-                onSend = ::submit,
-                onAttach = ::attach,
-                onAlbum = { uris ->
-                    val id = agent
-                    if (id != null && !uploading && activeChat == MAIN_CHAT) {
-                        val caption = withReply(draft)
-                        attachmentsOpen = false
-                        uploading = true
-                        scope.launch {
-                            if (app.dotshermes.attach.sendAlbum(context, id, uris, caption)) {
-                                if (withReply(draft) == caption) { draft = ""; reply = null }
-                            } else Toast.makeText(context, "Couldn’t confirm delivery. Check the chat before retrying.", Toast.LENGTH_LONG).show()
-                            uploading = false
-                        }
+        ComposerMenu(
+            expanded = attachmentsOpen,
+            onExpandedChange = { attachmentsOpen = it },
+            zenSettings = if (appearance.zenMode) onOpenAgent else null,
+            onOpenRoom = if (state.roomCandidates.isNotEmpty()) ({ roomSheetOpen = true }) else null,
+            onSend = ::submit,
+            onAttach = ::attach,
+            onAlbum = { uris ->
+                val id = agent
+                if (id != null && !uploading && activeChat == MAIN_CHAT) {
+                    val caption = withReply(draft)
+                    attachmentsOpen = false
+                    uploading = true
+                    scope.launch {
+                        if (app.dotshermes.attach.sendAlbum(context, id, uris, caption)) {
+                            if (withReply(draft) == caption) { draft = ""; reply = null }
+                        } else Toast.makeText(context, "Couldn’t confirm delivery. Check the chat before retrying.", Toast.LENGTH_LONG).show()
+                        uploading = false
                     }
-                },
-            )
-        }
+                }
+            },
+        )
         menu?.let { target ->
             val owner = agent
             val seq = target.message.seq
@@ -690,6 +687,10 @@ private fun Composer(
     agentName: String,
     onSend: (String) -> Unit,
     voice: VoiceControls,
+    phase: DictationPhase,
+    canDictate: Boolean,
+    onDiscard: () -> Unit,
+    onRetry: () -> Unit,
     room: List<SubDot> = emptyList(),
     roomBar: @Composable () -> Unit = {},
 ) {
@@ -710,67 +711,92 @@ private fun Composer(
         AnimatedVisibility(visible = room.isNotEmpty(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             roomBar()
         }
-        // Pendant l'enregistrement, la barre de vocal remplace le champ de saisie.
-        voice.recording?.let { recording ->
-            RecordingBar(recording, onCancel = voice.onCancelRecording, onSend = voice.onSendRecording)
-            return@Column
-        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            // The plus surface sits above the composer, outside its measured height.
             Spacer(Modifier.width(ComposerButtonSize + 8.dp))
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 40.dp)
-                    .shadow(3.dp, RoundedCornerShape(20.dp))
-                    .background(Ink.Fill)
-                    .padding(start = 16.dp, end = 4.dp),
-                verticalAlignment = Alignment.Bottom,
+            Column(
+                Modifier.weight(1f).shadow(3.dp, RoundedCornerShape(20.dp)).background(Ink.Fill),
             ) {
-                Box(Modifier.weight(1f).padding(vertical = 9.dp)) {
-                    if (draft.isEmpty()) {
-                        Text(
-                            if (room.isEmpty()) stringResource(R.string.composer_placeholder, agentName) else stringResource(R.string.room_placeholder),
-                            style = MaterialTheme.typography.bodyLarge, color = Ink.Secondary,
-                        )
-                    }
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = onDraftChange,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink.Primary),
-                        cursorBrush = SolidColor(palette.base),
-                        maxLines = 6,
-                        modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
-                    )
-                }
-                if (draft.isNotBlank()) {
-                    Box(Modifier.padding(bottom = 4.dp).size(32.dp).clip(CircleShape).clickable(onClick = ::startRecording),
-                        contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Mic, "Continue dictating", tint = palette.deep, modifier = Modifier.size(21.dp))
-                    }
-                }
-                Box(Modifier.padding(bottom = 4.dp).size(32.dp), contentAlignment = Alignment.Center) {
-                    AnimatedContent(
-                        targetState = draft.isNotBlank(),
-                        transitionSpec = { (scaleIn(initialScale = 0.6f) + fadeIn()) togetherWith (scaleOut(targetScale = 0.6f) + fadeOut()) },
-                        label = "send-or-mic",
-                    ) { canSend ->
-                        if (canSend) {
-                            Box(
-                                Modifier.size(32.dp).clip(CircleShape).background(palette.base).clickable { onSend(draft) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.cd_send), tint = palette.onBase, modifier = Modifier.size(18.dp))
+                DictationHeader(phase, voice.recording, onDiscard, onRetry)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = 16.dp, end = 4.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    val recording = phase == DictationPhase.Recording || phase == DictationPhase.Finishing
+                    Column(Modifier.weight(1f).animateContentSize(tween(180), alignment = Alignment.BottomStart)
+                        .padding(vertical = 9.dp)) {
+                        Box {
+                            if (draft.isEmpty() && !recording) {
+                                Text(
+                                    if (room.isEmpty()) stringResource(R.string.composer_placeholder, agentName) else stringResource(R.string.room_placeholder),
+                                    style = MaterialTheme.typography.bodyLarge, color = Ink.Secondary,
+                                )
                             }
-                        } else {
+                            // Preserve IME composition when typing. Move the caret after a newly inserted transcript.
+                            var edit by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
+                            val value = if (edit.text == draft) edit else TextFieldValue(draft, TextRange(draft.length))
+                            SideEffect { edit = value }
+                            BasicTextField(
+                                value = value,
+                                onValueChange = { edit = it; onDraftChange(it.text) },
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink.Primary),
+                                cursorBrush = SolidColor(palette.base),
+                                maxLines = if (recording) 2 else 6,
+                                modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
+                            )
+                            if (recording && draft.isEmpty()) LivePreview(voice.recording)
+                        }
+                        if (recording && draft.isNotEmpty()) LivePreview(voice.recording)
+                    }
+                    val canContinue = canDictate && draft.isNotBlank() && phase == DictationPhase.Idle
+                    AnimatedVisibility(
+                        visible = canContinue,
+                        enter = fadeIn(tween(150, 55)) + scaleIn(tween(175, 45), initialScale = .7f),
+                        exit = fadeOut(tween(95)) + scaleOut(tween(110), targetScale = .7f),
+                    ) {
+                        Box(Modifier.padding(bottom = 4.dp).size(32.dp).clip(CircleShape)
+                            .clickable(enabled = canContinue, onClick = ::startRecording),
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Mic, stringResource(R.string.dictation_continue), tint = palette.deep, modifier = Modifier.size(21.dp))
+                        }
+                    }
+                    val action = when {
+                        phase == DictationPhase.Recording -> ComposerAction.Stop
+                        phase == DictationPhase.Finishing -> ComposerAction.None
+                        draft.isNotBlank() -> ComposerAction.Send
+                        canDictate && phase == DictationPhase.Idle -> ComposerAction.Mic
+                        else -> ComposerAction.None
+                    }
+                    AnimatedContent(
+                        targetState = action,
+                        modifier = Modifier.padding(bottom = 4.dp).size(32.dp),
+                        transitionSpec = {
+                            (scaleIn(tween(200, 55), initialScale = .68f) + fadeIn(tween(155, 55))) togetherWith
+                                (scaleOut(tween(115), targetScale = .72f) + fadeOut(tween(95)))
+                        },
+                        label = "composer-action",
+                    ) { target ->
+                        if (target != ComposerAction.None) {
+                            val filled = target != ComposerAction.Mic
                             Box(
-                                Modifier.size(32.dp).clip(CircleShape).clickable(onClick = ::startRecording),
+                                Modifier.size(32.dp).clip(CircleShape)
+                                    .background(if (filled) palette.base else Color.Transparent)
+                                    .clickable(enabled = target == action, role = androidx.compose.ui.semantics.Role.Button) {
+                                        when (target) {
+                                            ComposerAction.Stop -> voice.onSendRecording()
+                                            ComposerAction.Send -> onSend(draft)
+                                            else -> startRecording()
+                                        }
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.Mic, "Dictate a message", tint = palette.deep, modifier = Modifier.size(22.dp))
+                                when (target) {
+                                    ComposerAction.Stop -> Icon(Icons.Rounded.Stop, stringResource(R.string.dictation_stop), tint = palette.onBase, modifier = Modifier.size(21.dp))
+                                    ComposerAction.Send -> Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.cd_send), tint = palette.onBase, modifier = Modifier.size(18.dp))
+                                    else -> Icon(Icons.Rounded.Mic, stringResource(R.string.dictation_start), tint = palette.deep, modifier = Modifier.size(22.dp))
+                                }
                             }
                         }
                     }
@@ -780,42 +806,7 @@ private fun Composer(
     }
 }
 
-/** Enregistrement en cours : corbeille, point rouge et chrono, onde en direct, envoi. */
-@Composable
-private fun RecordingBar(recording: RecordingState, onCancel: () -> Unit, onSend: () -> Unit) {
-    val palette = LocalDotPalette.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CircleIconButton(icon = Icons.Rounded.DeleteOutline, contentDescription = stringResource(R.string.cd_cancel_voice), onClick = onCancel, size = 40.dp)
-        Spacer(Modifier.width(8.dp))
-        Row(
-            modifier = Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(20.dp)).background(Ink.Fill).padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RecordingDot()
-            Spacer(Modifier.width(8.dp))
-            Text(formatClock(recording.elapsedMs), style = MaterialTheme.typography.labelLarge, color = Ink.Primary)
-            Spacer(Modifier.width(12.dp))
-            // Les derniers niveaux défilent de droite à gauche, la barre la plus récente au bord.
-            Waveform(
-                bars = List((48 - recording.levels.size).coerceAtLeast(0)) { 0.06f } + recording.levels,
-                progress = 1f,
-                played = palette.base,
-                pending = palette.base,
-                modifier = Modifier.weight(1f).height(24.dp),
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Box(
-            Modifier.size(40.dp).clip(CircleShape).background(palette.base).clickable(onClick = onSend),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Rounded.Stop, "Stop and transcribe", tint = palette.onBase, modifier = Modifier.size(20.dp))
-        }
-    }
-}
+private enum class ComposerAction { Mic, Stop, Send, None }
 
 /** Pastille flottante tant que l'agent navigue : un tap ouvre son écran en direct. */
 @Composable
