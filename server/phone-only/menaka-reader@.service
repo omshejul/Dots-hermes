@@ -1,0 +1,9 @@
+[Unit]
+Description=Run one restricted Menaka query
+[Service]
+ExecStart=/usr/local/lib/menaka-phone/reader.py
+StandardInput=socket
+StandardOutput=socket
+NoNewPrivileges=yes
+UMask=0077
+RuntimeMaxSec=165

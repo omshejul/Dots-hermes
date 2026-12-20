@@ -949,11 +949,12 @@ class DotsAdapter(BasePlatformAdapter):
         kind = frame.get("type")
         if kind in ("message", "voice", "file", "file_part", "clear_main") and hasattr(self, "morning"):
             await self.morning.yield_to_chat()
-        if kind in ("place_result", "device_result") and hasattr(self, "places"):
+        if kind in ("place_result", "device_result", "draft_result") and hasattr(self, "places"):
             self.places.receive(ws, frame)
             return
         if kind == "hello":
             self._clients[ws]["device_info"] = frame.get("device_info") is True and self._clients[ws].get("web") is None
+            self._clients[ws]["drafts"] = frame.get("drafts") is True and self._clients[ws].get("web") is None
             self._clients[ws]["profile_reminders"] = frame.get("profile_reminders") is True and self._clients[ws].get("web") is None
             self._clients[ws]["places"] = frame.get("places") is True
             self._clients[ws]["foreground"] = bool(frame.get("foreground", True))
@@ -1269,6 +1270,8 @@ class DotsAdapter(BasePlatformAdapter):
                 await self._push(self._history.add(dict(type="message", id=uuid.uuid4().hex, role="agent",
                     chat=OWNER, text=response, ts=_now_ms(), final=True, control=True, reminder=True)))
             return
+        if chat == OWNER and hasattr(self, "places"):
+            self.places.owner_turn(ws, event["id"] if not speakers and not frame.get("room") else None)
         # A new message replaces a debate still running in this conversation.
         await self._cancel_room(chat, stop_host=False)
         if speakers:
@@ -1450,6 +1453,8 @@ class DotsAdapter(BasePlatformAdapter):
         await self._ack({"type": "ack", "client_id": client_id, "id": event_id, "seq": event["seq"], "ts": event["ts"]}, ws)
         await self._push_others(event, ws)
         self._voice_turns.add(event_id)
+        if chat == OWNER and hasattr(self, "places"):
+            self.places.owner_turn(ws, event_id)
         await self.handle_message(MessageEvent(
             text="", message_type=MessageType.VOICE, source=self._source(chat, event_id), message_id=event_id,
             media_urls=[str(path)], media_types=[mime], raw_message={"type": "voice"},

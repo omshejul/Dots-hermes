@@ -1,0 +1,11 @@
+[Unit]
+Description=Menaka linked account queries
+[Socket]
+ListenStream=%h/.hermes/menaka-reader.sock
+Accept=yes
+SocketMode=0600
+RemoveOnStop=yes
+TriggerLimitIntervalSec=30
+TriggerLimitBurst=500
+[Install]
+WantedBy=sockets.target

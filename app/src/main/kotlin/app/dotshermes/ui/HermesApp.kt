@@ -273,6 +273,15 @@ fun HermesApp(
         val remotePlace by app.dotshermes.places.PlaceRequest.pending.collectAsStateWithLifecycle()
         remotePlace?.let { request -> key(request) { app.dotshermes.places.PlacePrompt(request) } }
         val screenshot by app.dotshermes.device.ScreenRequest.pending.collectAsStateWithLifecycle()
+        val draft by app.dotshermes.device.DraftReview.pending.collectAsStateWithLifecycle()
+        draft?.let { request ->
+            if (request.agent == activeAgent && activeChat == app.dotshermes.data.model.MAIN_CHAT &&
+                (connection as? ConnectionState.Connected)?.online == true && !demo && !addingAgent &&
+                !agentSheetOpen && !activityOpen && !screenOpen && !showSetup && !showUpdate &&
+                screenshot == null && remotePlace == null && !agentMenuOpen && !webPairOpen && !webSessionsOpen) {
+                key(request) { app.dotshermes.device.DraftPrompt(request) }
+            } else LaunchedEffect(request) { request.cancel() }
+        }
         screenshot?.let { request ->
             if (request.agent == activeAgent && activeChat == app.dotshermes.data.model.MAIN_CHAT && connection is ConnectionState.Connected && !demo) {
                 key(request) { app.dotshermes.device.ScreenshotPrompt(request) }

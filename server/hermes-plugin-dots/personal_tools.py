@@ -17,6 +17,22 @@ HOME = Path.home()
 DeviceSection = Literal["status", "usage", "location", "places", "screen"]
 
 
+@app.tool()
+def prepare_message(channel: Literal["whatsapp", "sms", "email"], body: str,
+                    recipient: str = "", subject: str = "") -> dict:
+    """Prepare one message for Shruti to review and send on her phone, only at her current request.
+    Supply one verified international number (+country code), SMS number or email address.
+    Leave recipient empty to let her pick a contact privately on Android. Subject is email only.
+    The phone asks before opening the composer. Only Shruti can press Send there.
+    This never reports a send or delivery. Do not retry, schedule or use another route."""
+    if channel not in ("whatsapp", "sms", "email") or not body.strip() or len(body.encode()) > 6000:
+        return {"error": "Choose one channel and a nonempty message up to 6000 UTF-8 bytes."}
+    if len(recipient) > 254 or len(subject) > 180 or (subject and channel != "email"):
+        return {"error": "Use one address and an optional email subject up to 180 characters."}
+    return _request(dict(tool="prepare_message", channel=channel, recipient=recipient.strip(),
+                         subject=subject, body=body))
+
+
 @app.tool(structured_output=False)
 def get_device_info(sections: list[DeviceSection] | None = None):
     """Read a fresh snapshot from Shruti's paired Android phone. Request only relevant sections.
@@ -104,15 +120,17 @@ def _request(args):
     device = args.get("tool") == "get_device_info"
     try:
         with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(85 if device else 50)
+            client.settimeout(85 if device or args.get("tool") == "prepare_message" else 50)
             client.connect(str(HOME / ".hermes/menaka-places.sock"))
-            client.sendall(json.dumps(args).encode() + b"\n")
+            client.sendall(json.dumps(args, ensure_ascii=False).encode() + b"\n")
             with client.makefile("rb") as stream:
                 result = json.loads(stream.readline(1_600_000))
                 if not isinstance(result, dict):
                     raise ValueError
                 return result
     except (OSError, ValueError):
+        if args.get("tool") == "prepare_message":
+            return {"error": "Phone unavailable or timed out. No send confirmed. Do not retry."}
         if device:
             return {"error": "Phone unavailable. No current device data."}
         return {"status": "unconfirmed", "instruction": "Check current status before retrying."}

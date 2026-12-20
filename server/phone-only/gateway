@@ -1,0 +1,14 @@
+#!/bin/sh
+# Scope this view to the personal gateway and its descendants. Other VPS users,
+# projects, and the existing WhatsApp maintenance timer keep their own sessions.
+set -eu
+here=/usr/local/lib/menaka-phone
+unset GOG_ACCESS_TOKEN GOG_KEYRING_PASSWORD DBUS_SESSION_BUS_ADDRESS
+exec /usr/local/lib/shruti-codex/bwrap --die-with-parent --unshare-pid --bind / / \
+    --dev /dev --proc /proc --tmpfs "/run/user/$(id -u)" \
+    --tmpfs "$HOME/.local/state/wacli" \
+    --bind "$HOME/.local/state/wacli/media" "$HOME/.local/state/wacli/media" \
+    --tmpfs "$HOME/.config/gogcli" --tmpfs "$HOME/.local/share/gogcli" \
+    --ro-bind "$here/reader.py" "$HOME/.local/bin/wacli" \
+    --ro-bind "$here/reader.py" "$HOME/.local/bin/gog" \
+    -- "$@"

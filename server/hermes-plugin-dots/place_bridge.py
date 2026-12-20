@@ -10,6 +10,13 @@ class PlaceBridge:
     def __init__(self, adapter):
         self.adapter = adapter
         self.pending = {}
+        self.draft_turn = None
+
+    def owner_turn(self, ws, event_id):
+        client = self.adapter._clients.get(ws, {})
+        self.draft_turn = None
+        if event_id and client.get("web") is None and client.get("drafts") and client.get("foreground"):
+            self.draft_turn = (ws, event_id, time.monotonic() + 180)
 
     async def start(self, home):
         path = home / "menaka-places.sock"
@@ -25,6 +32,8 @@ class PlaceBridge:
                 future.set_result({"error": "Phone disconnected."})
 
     def disconnected(self, ws):
+        if self.draft_turn and self.draft_turn[0] is ws:
+            self.draft_turn = None
         for owner, future, _ in self.pending.values():
             if owner is ws and not future.done():
                 future.set_result({"error": "Phone disconnected."})
@@ -64,22 +73,45 @@ class PlaceBridge:
         if args.get("tool") == "heartbeat":
             return self.adapter.heartbeat_schedule.context(args["situation"])
         device = args.get("tool") == "get_device_info"
-        phones = [ws for ws, c in self.adapter._clients.items()
-                  if c.get("web") is None and not ws.closed and
-                  (c.get("device_info") if device else c.get("places") and c.get("foreground"))]
-        if len(phones) != 1:
-            return {"error": "Open the updated Menaka chat on one phone and retry."}
-        ws = phones[0]
+        draft = args.get("tool") == "prepare_message"
+        if draft:
+            # Only the phone that initiated this private turn can see a draft.
+            # Consume before awaiting I/O. No replay on timeout, decline, or reconnect.
+            if not self.draft_turn:
+                return {"error": "A fresh request in the updated Android chat is required. Do not retry."}
+            ws, turn, until = self.draft_turn
+            client = self.adapter._clients.get(ws, {})
+            if (self.adapter._turns.get("owner") != turn or time.monotonic() >= until or ws.closed
+                    or client.get("web") is not None or not client.get("drafts") or not client.get("foreground")):
+                return {"error": "No active private phone request. Do not retry."}
+            self.draft_turn = None
+            args = {k: args.get(k, "") for k in ("channel", "recipient", "subject", "body")}
+            args["turn"] = turn
+        else:
+            phones = [ws for ws, c in self.adapter._clients.items()
+                      if c.get("web") is None and not ws.closed and
+                      (c.get("device_info") if device else c.get("places") and c.get("foreground"))]
+            if len(phones) != 1:
+                return {"error": "Open the updated Menaka chat on one phone and retry."}
+            ws = phones[0]
         ref = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
-        kind = "device" if device else "place"
+        kind = "draft" if draft else "device" if device else "place"
         self.pending[ref] = ws, future, kind + "_result"
         try:
             await self.adapter._push({"type": kind + "_request", "ref": ref, "args": args}, ws)
+            if draft:
+                result = await asyncio.wait_for(future, 78)
+                if result.get("status") == "opened":
+                    return {"status": "opened", "instruction": "Draft opened. Only Shruti can send it in the app. Delivery unknown."}
+                return {"status": "not_confirmed", "reason": result.get("error", "cancelled"),
+                        "instruction": "No send confirmed. Stop here. Do not retry or switch tools."}
             if device:
                 return await asyncio.wait_for(future, 80 if "screen" in args["sections"] else 22)
             return await asyncio.wait_for(future, 6 if args["action"] == "list" else 45)
         except asyncio.TimeoutError:
+            if draft:
+                return {"error": "Draft expired. No send confirmed. Do not retry."}
             if device:
                 return {"error": "Phone request expired. No current device data."}
             return {"status": "unconfirmed", "instruction": "Check Places on the phone. Do not claim success or repeat."}

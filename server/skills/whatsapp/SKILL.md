@@ -1,6 +1,6 @@
 ---
 name: whatsapp
-description: Read, search, summarize or send WhatsApp messages for Shruti with wacli. Recover stale or failed reads, including groups, links and voice notes.
+description: Read and recover WhatsApp history with wacli. Prepare a private Android draft when Shruti asks to message someone.
 ---
 
 # WhatsApp for Shruti
@@ -38,4 +38,5 @@ For voice notes in any Indian language, including mixed English, use `sarvam-tra
 
 ## Sending
 
-Send only when Shruti explicitly asks. Verify the intended chat JID. Clarify ambiguous recipients and verify her own number with `wacli --read-only --json auth status` under `.data.phone` for messages to herself. Use `wacli --json send text --to "$recipient" --message "$message"` with the verified JID or phone number. Drafts stay unsent. Distinguish acceptance from delivery. Never retry an uncertain send automatically. For “notify me” use the Notify skill.
+Only Shruti can press Send in WhatsApp. In Menaka, use `prepare_message` with channel `whatsapp` for one current request. Use a verified +country-code phone number for one person, or omit the recipient for her to pick privately. Never guess, convert a group or LID into a phone number, or use the CLI to send. For “draft a reply”, show the wording in chat.
+A draft opening is not a send receipt. Stop after a cancellation, failure or timeout. Each new message needs a fresh request and its own Send tap. Do not schedule, retry or delegate a send.

@@ -473,4 +473,10 @@
     <color name="ic_launcher_grape">#FF8E6BFF</color>
     <color name="ic_launcher_lime">#FF9AD83A</color>
     <color name="ic_launcher_sun">#FFFFC531</color>
+    <string name="draft_review">Review %1$s</string>
+    <string name="draft_to">To %1$s</string>
+    <string name="draft_contact">Choose a contact</string>
+    <string name="draft_picker_failed">Choose another contact or ask again with the full number or email.</string>
+    <string name="draft_send_hint">You’ll review this in the other app and tap Send yourself.</string>
+    <string name="draft_open">Open draft</string>
 </resources>

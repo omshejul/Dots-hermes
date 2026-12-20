@@ -57,6 +57,8 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import app.dotshermes.device.DeviceAccess
+import app.dotshermes.device.DraftReview
+import app.dotshermes.device.MessageDraft
 import app.dotshermes.device.issue
 import app.dotshermes.push.inUse
 import kotlinx.coroutines.sync.Mutex
@@ -148,6 +150,7 @@ class GatewayChatRepository(
     @Volatile private var pendingDotRef: String? = null
 
     @Volatile private var foreground = true
+    private var lastDraftTurn: String? = null
     private val deviceRequest = Mutex()
 
     /** Cet agent est celui affiché (voir [setShown]). */
@@ -539,6 +542,7 @@ class GatewayChatRepository(
     }
 
     private fun closeSocket() {
+        DraftReview.pending.value?.takeIf { it.agent == localAgent }?.cancel()
         reconnectJob?.cancel()
         reconnectJob = null
         socket?.close(1000, null)
@@ -554,7 +558,7 @@ class GatewayChatRepository(
             helloSentAt = SystemClock.elapsedRealtime()
             val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken))
             if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
-                hello.put("places", true).put("profile_reminders", true).put("device_info", true)
+                hello.put("places", true).put("profile_reminders", true).put("device_info", true).put("drafts", true)
             }
             if (lastSeq > 0) {
                 val pending = chats.value.values.flatMap { it.messages }
@@ -570,6 +574,7 @@ class GatewayChatRepository(
             try {
                 val frame = JSONObject(text)
                 if (frame.optString("type") == "device_request") deviceInfo(webSocket, frame)
+                else if (frame.optString("type") == "draft_request") draftReview(webSocket, frame)
                 else handleFrame(frame)
             } catch (e: JSONException) {
                 Log.w(TAG, "Trame illisible", e)
@@ -597,6 +602,7 @@ class GatewayChatRepository(
 
     /** Coupure : échec de la première connexion, ou reconnexion avec backoff sans quitter le chat. */
     private fun onDropped(reason: String?, tokenRefused: Boolean = false) {
+        DraftReview.pending.value?.takeIf { it.agent == localAgent }?.cancel()
         socket = null
         firstOutcome?.let { pending ->
             pending.complete(reason ?: context.getString(R.string.gateway_error_closed))
@@ -628,6 +634,33 @@ class GatewayChatRepository(
     /** Le plugin envoie ses libellés d'outils en français : on les remplace par ceux de l'app, traduits. */
     private fun tool(event: JSONObject): ToolCall? =
         GatewayProtocol.toTool(event) { name -> toolLabel(name)?.let(context::getString) }
+
+    private fun draftReview(origin: WebSocket, frame: JSONObject) {
+        val link = config ?: return
+        if (link.url != app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) return
+        val ref = frame.optString("ref").takeIf { it.matches(Regex("[0-9a-f]{32}")) } ?: return
+        fun reply(result: JSONObject) {
+            if (socket === origin) origin.send(JSONObject().put("type", "draft_result")
+                .put("ref", ref).put("result", result).toString())
+        }
+        val args = frame.optJSONObject("args") ?: return reply(issue("invalid_draft"))
+        val turn = args.optString("turn").takeIf { it.isNotBlank() } ?: return reply(issue("invalid_turn"))
+        fun current(): Boolean {
+            val chat = chats.value[MAIN_CHAT] ?: return false
+            return socket === origin && config == link && shown && foreground && context.inUse() &&
+                _activeChat.value == MAIN_CHAT && chat.room.isEmpty() &&
+                chat.messages.lastOrNull { it.sender == Sender.User }?.remoteId == turn &&
+                app.dotshermes.AppContainer.agents.activeId.value == localAgent &&
+                app.dotshermes.AppContainer.agents.store.get(localAgent)?.config == link
+        }
+        if (!current() || lastDraftTurn == turn) return reply(issue("no_current_request"))
+        val draft = MessageDraft.parse(args) ?: return reply(issue("invalid_draft"))
+        lastDraftTurn = turn
+        scope.launch(Dispatchers.Main.immediate) {
+            if (!current()) return@launch reply(issue("expired"))
+            reply(DraftReview(localAgent, draft, ::current).ask())
+        }
+    }
 
     private fun deviceInfo(origin: WebSocket, frame: JSONObject) {
         val link = config ?: return

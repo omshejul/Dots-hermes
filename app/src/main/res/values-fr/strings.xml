@@ -469,4 +469,10 @@
     <string name="web_revoke">Révoquer</string>
     <string name="web_revoke_title">Révoquer ce navigateur ?</string>
     <string name="web_revoke_text">« %1$s » sera aussitôt déconnecté de %2$s. Il lui faudra un nouveau QR code pour revenir.</string>
+    <string name="draft_review">Vérifier le message (%1$s)</string>
+    <string name="draft_to">À %1$s</string>
+    <string name="draft_contact">Choisir un contact</string>
+    <string name="draft_picker_failed">Choisissez un autre contact ou précisez le numéro ou l’adresse dans le chat.</string>
+    <string name="draft_send_hint">Vérifiez le message dans l’autre application et appuyez sur Envoyer.</string>
+    <string name="draft_open">Ouvrir le brouillon</string>
 </resources>
