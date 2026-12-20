@@ -270,6 +270,50 @@ class ZenRenderTest {
         rule.onNodeWithText("Save").assertIsNotEnabled()
     }
 
+    @Test fun reactionsStayAtBottomRightClearOfReceiptsAndTheNextBubble() {
+        val app = RuntimeEnvironment.getApplication()
+        AppContainer.init(app)
+        val read = app.getString(R.string.receipt_read)
+        val start = Instant.parse("2026-12-20T10:14:00Z")
+        val messages = listOf(
+            ChatMessage("a", Sender.Agent, MessageContent.Text("See you at the gate"), start,
+                reactions = mapOf(Sender.User to "👍")),
+            ChatMessage("b", Sender.Agent, MessageContent.Text("Bring the tickets"), start.plusSeconds(5)),
+            ChatMessage("c", Sender.User, MessageContent.Text("OK"), start.plusSeconds(60),
+                reactions = mapOf(Sender.User to "❤️", Sender.Agent to "🎉")),
+        )
+        lateinit var view: android.view.View
+        var large by mutableStateOf(false)
+        rule.setContent {
+            view = LocalView.current
+            val look = DotAppearance(zenMode = large)
+            val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = large))
+            CompositionLocalProvider(LocalDensity provides Density(1f, if (large) 1.5f else 1f)) {
+                DotsTheme(look.palette, dark = large) {
+                    ChatScreen(state, ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->}, {_,_->}, {},
+                        VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}))
+                }
+            }
+        }
+        fun bounds(text: String) = rule.onNodeWithText(text).assertIsDisplayed().getUnclippedBoundsInRoot()
+        fun checkCorner(text: String, lastEmoji: String) {
+            val bubble = bounds(text)
+            val emoji = bounds(lastEmoji)
+            Assert.assertTrue(emoji.right in (bubble.right - 10.dp)..bubble.right)
+            Assert.assertTrue(emoji.top < bubble.bottom && emoji.bottom > bubble.bottom)
+        }
+        for (scaled in listOf(false, true)) {
+            rule.runOnIdle { large = scaled }
+            rule.mainClock.advanceTimeBy(1000)
+            checkCorner("See you at the gate", "👍")
+            checkCorner("OK", "🎉")
+            Assert.assertTrue(bounds("👍").bottom < bounds("Bring the tickets").top)
+            val receipt = rule.onNodeWithText(read, substring = true, useUnmergedTree = true).getUnclippedBoundsInRoot()
+            Assert.assertTrue(bounds("❤️").top > receipt.bottom)
+            captureView(view, "reactions-$scaled")
+        }
+    }
+
     @Test fun sharedMinuteAndSwipeToSeeEachTime() {
         val app = RuntimeEnvironment.getApplication()
         AppContainer.init(app)

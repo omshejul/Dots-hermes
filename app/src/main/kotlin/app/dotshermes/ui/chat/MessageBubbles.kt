@@ -40,7 +40,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -54,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -297,10 +297,13 @@ private fun TextBubble(
     var bounds by remember { mutableStateOf(Rect.Zero) }
     fun openMenu() = onMenu(MessageTarget(message, text, bounds))
 
-    Box {
+    // Overlap only the bubble's bottom padding. Reserve the rest of the badge's measured height.
+    Column(
+        horizontalAlignment = AbsoluteAlignment.Right,
+        verticalArrangement = Arrangement.spacedBy((-7).dp),
+    ) {
         Box(
             modifier = Modifier
-                .padding(top = if (reactions.isNotEmpty()) 16.dp else 0.dp)
                 .widthIn(max = bubbleMaxWidth)
                 .clip(shape)
                 .background(if (fromUser) palette.base else Ink.AgentBubble)
@@ -348,28 +351,19 @@ private fun TextBubble(
                 footer?.invoke()
             }
         }
-        if (reactions.isNotEmpty()) {
-            // Comme dans Dots : la réaction mord sur le coin supérieur, côté opposé à l'alignement.
-            ReactionBadge(
-                emojis = reactions,
-                modifier = Modifier
-                    .align(if (fromUser) Alignment.TopStart else Alignment.TopEnd)
-                    .offset(x = if (fromUser) (-8).dp else 8.dp),
-            )
-        }
-
+        if (reactions.isNotEmpty()) ReactionBadge(reactions)
     }
 }
 
 @Composable
-private fun ReactionBadge(emojis: List<String>, modifier: Modifier = Modifier) {
+private fun ReactionBadge(emojis: List<String>) {
     val pop = remember { Animatable(0.4f) }
     LaunchedEffect(emojis) {
         pop.snapTo(0.4f)
         pop.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 420f))
     }
     Row(
-        modifier = modifier
+        modifier = Modifier
             .graphicsLayer { scaleX = pop.value; scaleY = pop.value }
             .shadow(4.dp, CircleShape)
             .clip(CircleShape)
