@@ -75,7 +75,8 @@ class MessagingDiagnostics(unittest.TestCase):
         self.connect.assert_called_once_with("receiver.invalid", 8443, timeout=3)
         signature = hmac.digest(SECRET.encode(), body, "sha256").hex()
         self.client.request.assert_called_once_with("POST", "/events", body=body, headers={
-            "Content-Type": "application/json", "X-Menaka-Signature": "sha256=" + signature})
+            "User-Agent": "Menaka/1.0", "Content-Type": "application/json",
+            "X-Menaka-Signature": "sha256=" + signature})
         self.client.getresponse.return_value.read.assert_not_called()
         self.client.close.assert_called_once()
 

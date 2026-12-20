@@ -94,7 +94,8 @@ def _post(path, body):
     try:
         route = (target.path or "/") + ("?" + target.query if target.query else "")
         client.request("POST", route, body=body, headers={
-            "Content-Type": "application/json", "X-Menaka-Signature": "sha256=" + signature})
+            "User-Agent": "Menaka/1.0", "Content-Type": "application/json",
+            "X-Menaka-Signature": "sha256=" + signature})
         client.getresponse().close()  # No redirects, retries or response body.
     finally:
         client.close()
