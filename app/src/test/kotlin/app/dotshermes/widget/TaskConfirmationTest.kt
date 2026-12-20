@@ -26,7 +26,7 @@ class TaskConfirmationTest {
     private fun show() {
         rule.setContent {
             DotsTheme(DotPalettes.Sky, dark = true) {
-                ConfirmTask(task, { closed = true }) { sent++; true }
+                ConfirmTask(task, { closed = true }) { sent++ }
             }
         }
         rule.onNodeWithText(task.title).assertIsDisplayed()
@@ -49,16 +49,12 @@ class TaskConfirmationTest {
         rule.runOnIdle { assertTrue(closed); assertEquals(0, sent) }
     }
 
-    @Test fun showsAnimatedCheckAndDisablesRepeatBeforeClosing() {
+    @Test fun confirmationHandsOffImmediatelyAndOnlyOnce() {
         show()
         rule.mainClock.autoAdvance = false
         rule.onNodeWithText("Mark done").performClick()
-        rule.mainClock.advanceTimeBy(180)
-        rule.onNodeWithText("Done").assertIsDisplayed()
-        rule.onNodeWithText("Mark done").assertIsNotEnabled()
+        rule.onNodeWithText("Mark done").performClick()
         assertEquals(1, sent)
-        assertFalse(closed)
-        rule.mainClock.advanceTimeBy(500)
         assertTrue(closed)
     }
 }

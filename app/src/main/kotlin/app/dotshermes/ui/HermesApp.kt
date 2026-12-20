@@ -205,6 +205,8 @@ fun HermesApp(
         ) { inChat ->
             if (inChat) {
                 ChatScreen(
+                    chatLoaded = transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
+                        !transition.isRunning && connection is ConnectionState.Connected,
                     chatUnread = unread[activeChat] ?: 0,
                     canRead = !demo && !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen &&
                         !webPairOpen && !webSessionsOpen && placeInput == null && !showUpdate && !showSetup,

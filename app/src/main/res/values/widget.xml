@@ -14,7 +14,6 @@
     <string name="widget_hide">Hide %1$s</string>
     <string name="widget_question">Mark as done?</string>
     <string name="widget_confirm">Mark done</string>
-    <string name="widget_done">Done</string>
     <string name="widget_changed">That task changed. Check the list again.</string>
     <string name="widget_unsent">Couldn’t tell Menaka. Tap the task to try again.</string>
     <string name="widget_next">More tasks</string>

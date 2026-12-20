@@ -40,7 +40,10 @@ object Notifications {
     /** Fil de l'agent historique : le même identifiant qu'avant le multi-agents. */
     private const val PRIMARY_CONVERSATION_ID = 1
     const val KEY_REPLY = "reply_text"
-    internal data class OpenChat(val agent: String, val chat: String, val at: Long = android.os.SystemClock.elapsedRealtimeNanos(), val addReminder: Boolean = false)
+    internal data class OpenChat(
+        val agent: String, val chat: String, val at: Long = android.os.SystemClock.elapsedRealtimeNanos(),
+        val addReminder: Boolean = false, val completion: app.dotshermes.widget.WidgetDelivery? = null,
+    )
     internal val requestedChat = kotlinx.coroutines.flow.MutableStateFlow<OpenChat?>(null)
     const val EXTRA_CHAT = "chat"
     const val EXTRA_AGENT = "agent"

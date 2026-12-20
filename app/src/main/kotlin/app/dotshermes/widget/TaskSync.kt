@@ -24,7 +24,14 @@ class TaskSync(context: Context, params: WorkerParameters) : CoroutineWorker(con
         val key = inputData.getString("complete")
         if (key != null) {
             val task = prefs.cachedTasks().singleOrNull { it.key == key && it.queued } ?: return Result.success()
-            val sent = request { QuickReply.sendToOwner(owner.id, task.message(), task.messageId) } == true
+            val delivery = TaskWidget.delivery?.takeIf { it.clientId == task.messageId }
+            if (runAttemptCount == 0) delivery?.awaitChat()
+            if (TaskWidget.owner()?.config != owner.config) return Result.success()
+            val sent = request {
+                QuickReply.sendToOwner(owner.id, task.message(), task.messageId) { remoteId ->
+                    delivery?.remoteId?.value = remoteId
+                }
+            } == true
             if (!sent && runAttemptCount < 3) return Result.retry()
             synchronized(TaskWidget) {
                 if (TaskWidget.owner()?.config != owner.config) return Result.success()
@@ -32,6 +39,7 @@ class TaskSync(context: Context, params: WorkerParameters) : CoroutineWorker(con
                 if (!sent) TaskWidget.render(context)
             }
             if (!sent) withContext(Dispatchers.Main) {
+                delivery?.remoteId?.value = ""
                 Toast.makeText(context, R.string.widget_unsent, Toast.LENGTH_SHORT).show()
             }
             return Result.success()

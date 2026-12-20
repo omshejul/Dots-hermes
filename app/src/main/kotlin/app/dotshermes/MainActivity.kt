@@ -29,6 +29,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import app.dotshermes.ui.HermesApp
+import app.dotshermes.widget.TaskWidget
 
 class MainActivity : ComponentActivity() {
 
@@ -46,9 +47,11 @@ class MainActivity : ComponentActivity() {
             AppContainer.agents.select(agent)
             chat?.let {
                 AppContainer.agents.repo(agent).selectChat(it)
-                val fromWidget = intent?.action == app.dotshermes.widget.TaskWidget.ADD &&
-                    it == app.dotshermes.data.model.MAIN_CHAT && app.dotshermes.widget.TaskWidget.owner()?.id == agent
-                Notifications.requestedChat.value = Notifications.OpenChat(agent, it, addReminder = fromWidget)
+                val ownerChat = it == app.dotshermes.data.model.MAIN_CHAT && TaskWidget.owner()?.id == agent
+                Notifications.requestedChat.value = Notifications.OpenChat(agent, it,
+                    addReminder = ownerChat && intent?.action == TaskWidget.ADD,
+                    completion = if (ownerChat && intent?.action == TaskWidget.DONE)
+                        TaskWidget.delivery?.openOnce(intent.getStringExtra(TaskWidget.DELIVERY_ID)) else null)
                 intent?.removeExtra(Notifications.EXTRA_CHAT)
             }
         } else {

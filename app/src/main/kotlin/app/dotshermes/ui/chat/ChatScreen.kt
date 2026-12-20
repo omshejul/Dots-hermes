@@ -185,6 +185,7 @@ fun ChatScreen(
     heroDots: List<HeroDot> = emptyList(),
     activeChat: String = MAIN_CHAT,
     canRead: Boolean = false,
+    chatLoaded: Boolean = true,
     chatUnread: Int = 0,
     onSwitchDot: (String) -> Unit = {},
     onSendFile: (uri: Uri, caption: String, onTooBig: () -> Unit) -> Unit = { _, _, _ -> },
@@ -246,9 +247,18 @@ fun ChatScreen(
     val timeWidth = with(LocalDensity.current) { 76.sp.toPx() }
     val timeReveal = remember(agent, activeChat, timeWidth) { TimestampReveal(scope, timeWidth) }
     val requested by app.dotshermes.push.Notifications.requestedChat.collectAsStateWithLifecycle()
+    val widgetRequest = requested?.takeIf {
+        it.completion != null && it.agent == agent && it.chat == activeChat && activeChat == MAIN_CHAT
+    }
     LaunchedEffect(requested, agent, activeChat, state.rows.isEmpty(), canRead) {
         val target = requested ?: return@LaunchedEffect
         if (target.addReminder) return@LaunchedEffect
+        if (widgetRequest != null) {
+            menu = null
+            attachmentsOpen = false
+            roomSheetOpen = false
+            return@LaunchedEffect
+        }
         if (canRead && target.agent == agent && target.chat == activeChat && state.rows.isNotEmpty()) {
             menu = null
             attachmentsOpen = false
@@ -286,7 +296,8 @@ fun ChatScreen(
     val newestKey = state.rows.firstOrNull()?.key
     val follow = remember(newestKey) { atLatest && menu == null && !listState.isScrollInProgress }
     LaunchedEffect(newestKey) {
-        if (follow && menu == null && !listState.isScrollInProgress) listState.animateScrollToItem(0)
+        if (follow && menu == null && !listState.isScrollInProgress && widgetRequest == null)
+            listState.animateScrollToItem(0)
     }
 
     // Seul le sur-message le plus récent porte l'aperçu de l'écran : c'est lui qui correspond au navigateur actuel.
@@ -348,6 +359,10 @@ fun ChatScreen(
         inputFocus.requestFocus()
         keyboard?.show()
     }
+    val widgetSend = widgetRequest?.let { target ->
+        widgetSendMotion(target, state.rows, listState, composerHeightPx,
+            ready = visible && chatLoaded && headerHeightPx > 0 && composerHeightPx > 0)
+    }
     val currentRows by androidx.compose.runtime.rememberUpdatedState(state.rows)
     LaunchedEffect(visible, agent, activeChat, listState) {
         val id = agent ?: return@LaunchedEffect
@@ -389,7 +404,8 @@ fun ChatScreen(
                     val fade = if (lifted == null) Modifier else Modifier.graphicsLayer {
                         alpha = 1f - (lifted.lift.value * 3f).coerceAtMost(1f)
                     }
-                    Box(Modifier.animateItem().fillMaxWidth().then(fade)) {
+                    val movement = if (widgetSend?.key == row.key) widgetSend.modifier else Modifier.animateItem()
+                    Box(movement.fillMaxWidth().then(fade)) {
                         when (row) {
                             is ChatRow.Day -> DaySeparator(dayLabel(row))
                             is ChatRow.Bubble -> MessageRow(

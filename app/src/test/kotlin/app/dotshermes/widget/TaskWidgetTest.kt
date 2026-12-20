@@ -168,6 +168,19 @@ class TaskWidgetTest {
         assertTrue(TaskWidget.snapshot(context).isEmpty())
     }
 
+    @Test fun confirmedTapOpensOwnerWithoutAPrefillAndTheAnimationCannotReplay() {
+        val intent = TaskWidget.doneIntent(context, owner)
+        assertEquals(TaskWidget.DONE, intent.action)
+        assertEquals(app.dotshermes.MainActivity::class.java.name, intent.component!!.className)
+        assertEquals(owner.id, intent.getStringExtra(Notifications.EXTRA_AGENT))
+        assertEquals(MAIN_CHAT, intent.getStringExtra(Notifications.EXTRA_CHAT))
+        assertFalse(intent.hasExtra("text"))
+        val delivery = WidgetDelivery("confirmed-id")
+        assertNull(delivery.openOnce("stale-id"))
+        assertSame(delivery, delivery.openOnce("confirmed-id"))
+        assertNull(delivery.openOnce("confirmed-id"))
+    }
+
     @Test fun plusOpensOnlyTheOwnersMainChat() {
         val intent = TaskWidget.addIntent(context, owner)
         assertEquals(TaskWidget.ADD, intent.action)

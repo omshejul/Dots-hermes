@@ -41,6 +41,10 @@ class TaskWidget : AppWidgetProvider() {
 
     companion object {
         const val ADD = "app.dotshermes.widget.ADD_REMINDER"
+        const val DONE = "app.dotshermes.widget.DONE"
+        const val DELIVERY_ID = "widget_delivery_id"
+        @Volatile internal var delivery: WidgetDelivery? = null
+            private set
         private const val ACTION = "app.dotshermes.widget.TASK"
         internal fun prefs(context: Context) = context.getSharedPreferences("task_widget", 0)
         internal fun owner(agents: List<AgentLink> = AppContainer.agents.store.agents.value) =
@@ -59,6 +63,7 @@ class TaskWidget : AppWidgetProvider() {
             if (task.checked || task !in rows) return false
             val checked = task.copy(checkedAt = System.currentTimeMillis(), queued = true)
             prefs.edit().saveTasks(rows.map { if (it == task) checked else it }).apply()
+            delivery = WidgetDelivery(checked.messageId)
             TaskSync.enqueue(context, task.key)
             render(context)
             return true
@@ -77,6 +82,7 @@ class TaskWidget : AppWidgetProvider() {
         }
 
         @Synchronized fun reset(context: Context) {
+            delivery = null
             prefs(context).edit().clear().apply()
             render(context)
             refresh(context)
@@ -92,6 +98,9 @@ class TaskWidget : AppWidgetProvider() {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 if (agent != null) putExtra(Notifications.EXTRA_AGENT, agent.id).putExtra(Notifications.EXTRA_CHAT, MAIN_CHAT)
             }
+
+        internal fun doneIntent(context: Context, agent: AgentLink) =
+            addIntent(context, agent).setAction(DONE).putExtra(DELIVERY_ID, delivery?.clientId)
 
         internal fun template(context: Context) = PendingIntent.getActivity(context, 0,
             Intent(context, TaskConfirmationActivity::class.java).setAction(ACTION)

@@ -14,13 +14,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import app.dotshermes.AppContainer
 import app.dotshermes.R
 import app.dotshermes.ui.theme.DotsTheme
 import app.dotshermes.ui.theme.ThemeMode
-import kotlinx.coroutines.delay
 
 // The launcher supplies only the version key. Never send a title supplied by an intent.
 class TaskConfirmationActivity : ComponentActivity() {
@@ -52,8 +50,8 @@ class TaskConfirmationActivity : ComponentActivity() {
             DotsTheme(look.palette, dark) {
                 ConfirmTask(task, close = { finish() }) {
                     val ok = TaskWidget.owner()?.config == owner.config && TaskWidget.confirm(this, task)
-                    if (!ok) Toast.makeText(this, R.string.widget_changed, Toast.LENGTH_SHORT).show()
-                    ok
+                    if (ok) startActivity(TaskWidget.doneIntent(this, owner))
+                    else Toast.makeText(this, R.string.widget_changed, Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -61,21 +59,15 @@ class TaskConfirmationActivity : ComponentActivity() {
 }
 
 @Composable
-internal fun ConfirmTask(task: Task, close: () -> Unit, confirm: () -> Boolean) {
+internal fun ConfirmTask(task: Task, close: () -> Unit, confirm: () -> Unit) {
     var done by remember(task) { mutableStateOf(false) }
-    if (done) LaunchedEffect(Unit) {
-        delay(420)
-        close()
-    }
     AlertDialog(
         onDismissRequest = close,
         containerColor = MaterialTheme.colorScheme.surface,
-        icon = { Checkbox(checked = done, onCheckedChange = null) },
-        title = { Text(stringResource(if (done) R.string.widget_done else R.string.widget_question)) },
+        title = { Text(stringResource(R.string.widget_question)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(task.title, style = MaterialTheme.typography.bodyLarge,
-                    textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None)
+                Text(task.title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
                 task.dueLabel?.let { Text(it, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall) }
             }
         },
@@ -83,8 +75,9 @@ internal fun ConfirmTask(task: Task, close: () -> Unit, confirm: () -> Boolean) 
         confirmButton = {
             Button(enabled = !done, onClick = {
                 if (!done) {
-                    done = confirm()
-                    if (!done) close()
+                    done = true
+                    confirm()
+                    close()
                 }
             }) { Text(stringResource(R.string.widget_confirm)) }
         }
