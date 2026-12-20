@@ -787,6 +787,8 @@ class ZenRenderTest {
         rule.onNodeWithText("Accessory").assertDoesNotExist()
         rule.onNodeWithText("Reminders").assertIsDisplayed()
         rule.onNodeWithText("Zen mode").assertIsDisplayed()
+        rule.onNodeWithText("Personal check-ins").assertDoesNotExist()
+        rule.onNodeWithText("Start fresh").assertDoesNotExist()
         rule.onNodeWithText("Clear conversation").assertIsDisplayed()
         captureView(view, "settings")
         rule.onNodeWithText("Places").performClick()

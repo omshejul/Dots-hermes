@@ -85,7 +85,7 @@ fun AgentSettings(
     onName: (String) -> Unit,
     onOpenActivity: () -> Unit,
     onZenMode: (Boolean) -> Unit,
-    onClear: suspend (Boolean) -> String,
+    onClear: suspend () -> String,
     onCleared: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onPalette: (DotPalette) -> Unit,
@@ -131,22 +131,6 @@ fun AgentSettings(
                     androidx.compose.material3.Switch(checked = appearance.zenMode, onCheckedChange = onZenMode)
                 }
                 Hairline()
-                val prefs = LocalContext.current.getSharedPreferences("reminders", 0)
-                var personal by remember { mutableStateOf(app.dotshermes.push.PersonalCheck.enabled(prefs)) }
-                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Personal check-ins", color = Ink.Primary)
-                        Spacer(Modifier.height(3.dp))
-                        Text("With unlock detection on, let Menaka know when your phone stays unlocked. She may check in about a routine or a late night.",
-                            style = MaterialTheme.typography.bodySmall, color = Ink.Secondary)
-                    }
-                    androidx.compose.material3.Switch(checked = personal, onCheckedChange = {
-                        personal = it
-                        prefs.edit().putBoolean("personal", it).apply()
-                        if (!it) app.dotshermes.push.PersonalCheck.cancel()
-                    })
-                }
-                Hairline()
                 var placesOpen by remember { mutableStateOf(false) }
                 LinkRow("Places") { placesOpen = true }
                 if (placesOpen) app.dotshermes.places.PlacesDialog { placesOpen = false }
@@ -162,30 +146,26 @@ fun AgentSettings(
             if (connected?.demo == false) {
                 SectionLabel("Main chat")
                 GroupedCard {
-                    var choice by remember { mutableStateOf<Boolean?>(null) }
+                    var confirming by remember { mutableStateOf(false) }
                     var busy by remember { mutableStateOf(false) }
                     var error by remember { mutableStateOf<String?>(null) }
                     val scope = rememberCoroutineScope()
-                    LinkRow("Clear conversation") { choice = false }
-                    Hairline()
-                    LinkRow("Start fresh") { choice = true }
+                    val title = "Clear conversation"
+                    LinkRow(title) { confirming = true }
                     error?.let { Text(it, Modifier.padding(16.dp), color = Ink.Secondary) }
-                    choice?.let { fresh ->
-                        val title = if (fresh) "Start fresh" else "Clear conversation"
+                    if (confirming) {
                         AlertDialog(
-                            onDismissRequest = { if (!busy) choice = null },
+                            onDismissRequest = { if (!busy) confirming = false },
                             title = { Text("$title?") },
-                            text = { Text(if (fresh)
-                                "Delete the main chat and Menaka’s saved memories and reminders? Shared T3 memory and other chats will stay. This can’t be undone."
-                            else "Delete the main chat on all connected devices? Menaka will keep her saved memories. This can’t be undone.") },
-                            dismissButton = { TextButton(enabled = !busy, onClick = { choice = null }) { Text("Cancel") } },
+                            text = { Text("Delete the main chat on all connected devices? Menaka will keep her saved memories. This can’t be undone.") },
+                            dismissButton = { TextButton(enabled = !busy, onClick = { confirming = false }) { Text("Cancel") } },
                             confirmButton = {
                                 TextButton(enabled = !busy, onClick = {
                                     busy = true
                                     scope.launch {
-                                        val result = onClear(fresh)
+                                        val result = onClear()
                                         busy = false
-                                        choice = null
+                                        confirming = false
                                         error = when (result) {
                                             "ok" -> { onCleared(); null }
                                             "busy" -> "Wait for the current reply to finish, then try again."

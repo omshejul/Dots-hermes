@@ -347,7 +347,7 @@ fun HermesApp(
                         onTheme = viewModel::setTheme,
                         onOpenActivity = { agentSheetOpen = false; activityOpen = true },
                         onZenMode = viewModel::setZenMode,
-                        onClear = viewModel::clearMain,
+                        onClear = { viewModel.clearMain(fresh = false) },
                         onCleared = { activeAgent?.let { Dictation.discard(context, it, clearChat = true) }; agentSheetOpen = false },
                         onPalette = viewModel::setPalette,
                         appVersion = updater.currentVersion,
