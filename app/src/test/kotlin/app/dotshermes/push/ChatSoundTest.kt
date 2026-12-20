@@ -1,6 +1,7 @@
 package app.dotshermes.push
 
 import android.app.Application
+import app.dotshermes.R
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -11,6 +12,35 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class ChatSoundTest {
+    @Test fun builtInTonesHaveDistinctChannelsAndPlayableResources() {
+        val app = RuntimeEnvironment.getApplication()
+        val manager = app.getSystemService(android.app.NotificationManager::class.java)
+        val channels = mutableSetOf<String>()
+        val sounds = mutableSetOf<android.net.Uri>()
+        for (tone in ChatSound.entries) {
+            tone.select(app)
+            val id = ChatSound.channel(app)
+            val channel = manager.getNotificationChannel(id)
+            assertEquals(tone, ChatSound.current(app))
+            val sound = requireNotNull(channel.sound)
+            assertEquals(tone.uri(app), sound)
+            assertEquals(app.getString(R.string.notif_channel_name) + " · " + tone.label, channel.name.toString())
+            app.contentResolver.openInputStream(sound)!!.use {
+                val header = ByteArray(12)
+                java.io.DataInputStream(it).readFully(header)
+                assertEquals("RIFF", String(header, 0, 4, Charsets.US_ASCII))
+                assertEquals("WAVE", String(header, 8, 4, Charsets.US_ASCII))
+            }
+            channels.add(id)
+            sounds.add(sound)
+        }
+        assertEquals(ChatSound.entries.size, channels.size)
+        assertEquals(ChatSound.entries.size, sounds.size)
+        ChatSound.SlackBoosted.select(app)
+        assertEquals("hermes_messages_slackboosted", ChatSound.channel(app))
+        assertEquals("android.resource://${app.packageName}/raw/menaka_slack_boosted", ChatSound.SlackBoosted.uri(app).toString())
+    }
+
     @Test fun systemTonesReuseChannelsAndCanBeReplaced() {
         val app = RuntimeEnvironment.getApplication()
         val manager = app.getSystemService(android.app.NotificationManager::class.java)

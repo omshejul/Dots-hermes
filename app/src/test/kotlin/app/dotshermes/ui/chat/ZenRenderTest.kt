@@ -874,18 +874,24 @@ class ZenRenderTest {
         rule.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
         rule.onNodeWithText("Notification sound").performClick()
         for (tone in ChatSound.entries) {
-            rule.onNode(hasText(tone.name) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+            rule.onNode(hasText(tone.label) and hasAnyAncestor(isDialog())).performScrollTo().assertIsDisplayed()
         }
-        rule.onNodeWithText("Bindi").performClick()
+        rule.onNodeWithText("Slack Boosted").performScrollTo().performClick()
+        rule.onNodeWithText("Save").performClick()
+        rule.waitForIdle()
+        Assert.assertEquals(ChatSound.SlackBoosted, ChatSound.current(app))
+        rule.onNodeWithText("Slack Boosted").assertIsDisplayed()
+        rule.onNodeWithText("Notification sound").performClick()
+        rule.onNodeWithText("Payal 2").performScrollTo().performClick()
+        rule.onNodeWithText("Payal 2").assertIsSelected()
+        rule.onNodeWithText("Payal").performScrollTo().assertIsNotSelected()
+        rule.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).performClick()
+        Assert.assertEquals(ChatSound.SlackBoosted, ChatSound.current(app))
+        rule.onNodeWithText("Notification sound").performClick()
+        rule.onNode(hasText("Bindi") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
         rule.onNodeWithText("Save").performClick()
         rule.waitForIdle()
         Assert.assertEquals("Bindi", ChatSound.current(app)?.name)
-        val manager = app.getSystemService(android.app.NotificationManager::class.java)
-        for (tone in ChatSound.entries) {
-            val channel = manager.getNotificationChannel(tone.register(app))
-            Assert.assertEquals(tone.uri(app), channel.sound)
-            app.contentResolver.openInputStream(channel.sound)!!.use { Assert.assertEquals(82, it.read()) }
-        }
         ChatSound.Jhumka.select(app)
     }
 

@@ -8,15 +8,31 @@ import android.net.Uri
 import android.provider.Settings
 import app.dotshermes.R
 
-enum class ChatSound(val resource: Int) {
+enum class ChatSound(val resource: Int, private val displayName: String? = null) {
     Kathak(R.raw.menaka_kathak),
-    Chutki(R.raw.menaka_chutki),
+    SlackBoosted(R.raw.menaka_slack_boosted, "Slack Boosted"),
+    Sarak(R.raw.menaka_sarak),
+    Khidki(R.raw.menaka_khidki),
+    Chitthi(R.raw.menaka_chitthi),
     Khatak(R.raw.menaka_khatak),
+    Boond(R.raw.menaka_boond),
+    Payal2(R.raw.menaka_payal_2, "Payal 2"),
+    Chutki(R.raw.menaka_chutki),
+    Koyal(R.raw.menaka_koyal),
+    Dholki(R.raw.menaka_dholki),
+    Misri(R.raw.menaka_misri),
+    Tara(R.raw.menaka_tara),
+    Gupshup(R.raw.menaka_gupshup),
+    Tihai(R.raw.menaka_tihai),
+    Ghunghat(R.raw.menaka_ghunghat),
+    Khartal(R.raw.menaka_khartal),
     Jhumka(R.raw.menaka_jhumka),
     Bindi(R.raw.menaka_bindi),
     Veena(R.raw.menaka_veena),
     Chandni(R.raw.menaka_chandni),
     Payal(R.raw.menaka_payal);
+
+    val label get() = displayName ?: name
 
     // Android persists channel sound URIs across upgrades. Resource IDs can change.
     fun uri(context: Context): Uri =
@@ -24,7 +40,7 @@ enum class ChatSound(val resource: Int) {
 
     fun register(context: Context): String {
         val id = "hermes_messages_${name.lowercase()}"
-        return registerChannel(context, id, name, uri(context))
+        return registerChannel(context, id, label, uri(context))
     }
 
     fun select(context: Context) {

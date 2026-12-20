@@ -378,7 +378,7 @@ private fun SoundPicker(alarm: Boolean = false) {
     Row(Modifier.fillMaxWidth().clickable { open = true }.padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), color = Ink.Primary)
-        Text(saved?.name ?: systemToneName(system), color = LocalDotPalette.current.deep,
+        Text(saved?.label ?: systemToneName(system), color = LocalDotPalette.current.deep,
             modifier = Modifier.fillMaxWidth(.44f), textAlign = TextAlign.End,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -438,7 +438,7 @@ private fun SoundPicker(alarm: Boolean = false) {
                         if (player == null) android.widget.Toast.makeText(context, "Preview unavailable", android.widget.Toast.LENGTH_SHORT).show()
                     }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(choice == tone, onClick = null)
-                        Text(tone.name, Modifier.padding(start = 16.dp))
+                        Text(tone.label, Modifier.padding(start = 16.dp))
                     }
                 }
             }
