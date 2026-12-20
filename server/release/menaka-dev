@@ -1,0 +1,12 @@
+#!/bin/bash
+# Run local Android development in the current checkout without signing access.
+set -euo pipefail
+export ANDROID_HOME=/opt/menaka/android-sdk
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+exec 9</var/lib/menaka-pipeline/build.lock
+flock -x -w 600 9 || { echo "Another Menaka build is running" >&2; exit 75; }
+if (( $# == 0 )); then set -- testDebugUnitTest assembleDebug; fi
+systemd-run --user --quiet --scope -p CPUQuota=200% -p CPUWeight=25 \
+  -p IOWeight=20 -p MemoryHigh=3456M -p MemoryMax=4608M -p TasksMax=512 -- \
+  /usr/bin/nice -n 10 /bin/sh gradlew --no-daemon --max-workers=2 \
+  '-Dorg.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process "$@"

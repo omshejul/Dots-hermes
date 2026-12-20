@@ -1,0 +1,37 @@
+#!/usr/bin/python3 -I
+"""Fixed entry point installed by the host administrator. Never invoke code from a caller's checkout."""
+import os
+import re
+import subprocess
+import sys
+
+TOOLS = "/opt/menaka"
+LOCK = "/var/lib/menaka-pipeline/build.lock"
+ENV = {"HOME": "/root", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"}
+
+
+def command(args):
+    if len(args) < 3 or args[1] not in ("check", "publish"):
+        return None
+    if args[0] == "android" and len(args) == 4:
+        if re.fullmatch(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,7}", args[2]) and re.fullmatch(r"[1-9][0-9]{0,8}", args[3]):
+            return ["-p", "TemporaryFileSystem=/var/lib/menaka-sign:rw,nosuid,nodev,noexec,size=4M,mode=0700",
+                    "--", "/usr/bin/python3", "-I", TOOLS + "/with_signer.py", *args[1:]]
+    if args[0] == "server" and len(args) == 3 and re.fullmatch("[a-f0-9]{40}", args[2]):
+        return ["--", "/usr/bin/python3", "-I", TOOLS + "/menaka_server.py", *args[1:]]
+    return None
+
+
+if __name__ == "__main__":
+    cmd = command(sys.argv[1:])
+    if not cmd or os.geteuid():
+        sys.exit("Usage: sudo menaka-release android check|publish VERSION CODE  or  server check|publish SHA")
+    os.chdir("/")
+    os.umask(0o077)
+    opts = ["CPUQuota=200%", "CPUWeight=25", "IOWeight=20", "Nice=10", "MemoryHigh=3456M",
+            "MemoryMax=4608M", "MemorySwapMax=0", "TasksMax=512", "PrivateTmp=yes",
+            "RuntimeMaxSec=2400", "LimitCORE=0", "UMask=0077"]
+    sys.exit(subprocess.run(
+        ["/usr/bin/flock", "-w", "600", LOCK, "/usr/bin/systemd-run", "--unit=menaka-pipeline",
+         "--wait", "--collect", "--quiet", "--pipe", *["--property=" + x for x in opts], *cmd],
+        env=ENV, stdin=subprocess.DEVNULL).returncode)
