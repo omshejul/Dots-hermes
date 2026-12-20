@@ -1,5 +1,6 @@
 """Integration smoke test. Run as a module in a disposable Hermes profile only."""
 import asyncio
+import hashlib
 import os
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -37,6 +38,8 @@ def main():
     assert db.sessions.get(entry.session_id).model_config["codex_thread_id"] == "old"
     _refresh_owner_guide(runner, home)
     row = db.sessions.get(entry.session_id)
+    guide = Path(__file__).with_name("ROUTINES.md").read_bytes()
+    assert row.model_config["menaka_guide"] == hashlib.sha256(guide).hexdigest()
     assert "codex_thread_id" not in row.model_config and row.model_config["other_setting"] == "keep"
     assert row.message_count == 1 and store.peek_session_id(KEY) == entry.session_id
     assert db.sessions.get(other.session_id).model_config["codex_thread_id"] == "old"
@@ -63,6 +66,7 @@ def main():
     initiative.init(hist._db)
     initiative.command(hist._db, "/habits on", hist.seq)
     prompt = DotsAdapter._channel_prompt(NS(reminders=NS(home=home, db=hist._db, last_prompt=lambda: "")), "owner")
+    assert prompt.startswith(guide.decode("utf-8"))
     assert "phone_reminder" in prompt and "Return only compact JSON" not in prompt
     from .place_bridge import PlaceBridge
     items = [dict(id=str(i), period=1, title="untrusted title", next_ms=i*3600000) for i in range(3)]
