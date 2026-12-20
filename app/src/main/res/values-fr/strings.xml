@@ -139,7 +139,7 @@
     <string name="day_yesterday">Hier</string>
     <string name="receipt_sending">Envoi…</string>
     <string name="receipt_sent">Envoyé</string>
-    <string name="receipt_read">Lu · %1$s</string>
+    <string name="receipt_read">Lu</string>
     <string name="voice_message">Message vocal</string>
     <string name="voice_transcript">« %1$s »</string>
     <string name="code_copy">Copier</string>

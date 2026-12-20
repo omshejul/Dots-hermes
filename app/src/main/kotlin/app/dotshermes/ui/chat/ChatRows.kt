@@ -10,6 +10,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 
 /** Lignes prêtes à afficher : la logique de regroupement reste hors des composables (et testable). */
 sealed interface ChatRow {
@@ -22,6 +23,7 @@ sealed interface ChatRow {
         val message: ChatMessage,
         val groupedWithPrev: Boolean,
         val groupedWithNext: Boolean,
+        val showTime: Boolean,
         val showReceipt: Boolean,
         /** Juste sous un sur-message d'outils : la bulle s'y accroche au lieu de s'en écarter. */
         val afterTools: Boolean = false,
@@ -71,7 +73,7 @@ fun buildChatRows(
     val rows = ArrayList<ChatRow>(messages.size + 8)
     // null : pas d'historique paginé (démo) ; sinon, une ligne de tête pour charger ou dire « début ».
     if (hasOlder != null && (!zenMode || hasOlder) && (messages.isNotEmpty() || hasOlder)) rows += ChatRow.Older(hasOlder)
-    val lastUserId = messages.lastOrNull { it.sender == Sender.User }?.id
+    val lastUserIndex = messages.indexOfLast { it.sender == Sender.User }
     val trail = ToolTrail(tools)
     var openTurn: String? = null
     // Tours joués en salon : là, chaque réponse dit qui parle, y compris celle du dot qui conclut.
@@ -93,11 +95,14 @@ fun buildChatRows(
         tools?.let(rows::add)
         val inRoom = message.sender == Sender.Agent && (message.speaker != null || message.turn in roomTurns)
         val sameVoice = previous != null && previous.sender == Sender.Agent && previous.speaker == message.speaker
+        // Collapse repeated clock labels even when a conversation alternates speakers.
+        val endsMinute = next == null || message.sentAt.truncatedTo(ChronoUnit.MINUTES) != next.sentAt.truncatedTo(ChronoUnit.MINUTES)
         rows += ChatRow.Bubble(
             message = message,
             groupedWithPrev = tools == null && previous != null && sameGroup(previous, message, zone),
             groupedWithNext = next != null && sameGroup(message, next, zone) && trail.isEmptyBefore(next.turn, next.sentAt),
-            showReceipt = !zenMode && message.id == lastUserId,
+            showTime = endsMinute,
+            showReceipt = index == lastUserIndex,
             afterTools = tools != null,
             showSpeaker = inRoom && (!sameVoice || tools != null),
         )

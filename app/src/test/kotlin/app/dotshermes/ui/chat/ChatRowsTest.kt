@@ -2,6 +2,7 @@ package app.dotshermes.ui.chat
 
 import app.dotshermes.data.model.AgentActivity
 import app.dotshermes.data.model.ChatMessage
+import app.dotshermes.data.model.Delivery
 import app.dotshermes.data.model.MessageContent
 import app.dotshermes.data.model.Sender
 import app.dotshermes.data.model.ToolCall
@@ -55,6 +56,22 @@ class ChatRowsTest {
         assertEquals(listOf("u2"), receipts)
     }
 
+    @Test
+    fun `only the last message in each clock minute shows the time and only the newest outgoing message gets a receipt`() {
+        val first = msg("a", Sender.User, 9, 0)
+        val messages = listOf(first, first.copy(id = "b", sentAt = first.sentAt.plusSeconds(5)),
+            first.copy(id = "c", sentAt = first.sentAt.plusSeconds(30), delivery = Delivery.Sent),
+            msg("d", Sender.Agent, 9, 0).copy(sentAt = first.sentAt.plusSeconds(59)),
+            msg("e", Sender.User, 9, 1).copy(delivery = Delivery.Sending),
+            msg("f", Sender.Agent, 9, 1, today.plusDays(1)))
+        for (zen in listOf(false, true)) {
+            val bubbles = buildChatRows(messages, AgentActivity.Idle, zone, today, zenMode = zen)
+                .filterIsInstance<ChatRow.Bubble>()
+            assertEquals(listOf("f", "e", "d"), bubbles.filter { it.showTime }.map { it.key })
+            assertEquals(listOf("e"), bubbles.filter { it.showReceipt }.map { it.key })
+        }
+    }
+
     private fun said(id: String, speaker: String?, minute: Int) =
         msg(id, Sender.Agent, 10, minute).copy(turn = "q", speaker = speaker)
 
@@ -105,11 +122,12 @@ class ChatRowsTest {
     }
 
     @Test
-    fun `zen keeps the conversation without dates receipts or start banners`() {
+    fun `zen keeps times and receipts without dates or start banners`() {
         val rows = buildChatRows(listOf(msg("u", Sender.User, 9, 0), msg("a", Sender.Agent, 9, 2)),
             AgentActivity.Idle, zone, today, hasOlder = false, zenMode = true)
         assertEquals(listOf("a", "u"), rows.map { it.key })
-        assertTrue(rows.all { it is ChatRow.Bubble && !it.showReceipt })
+        assertTrue(rows.all { it is ChatRow.Bubble && it.showTime })
+        assertEquals(listOf("u"), rows.filterIsInstance<ChatRow.Bubble>().filter { it.showReceipt }.map { it.key })
         assertTrue(buildChatRows(emptyList(), AgentActivity.Idle, hasOlder = true, zenMode = true)
             .single() is ChatRow.Older)
     }

@@ -56,6 +56,9 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.runtime.State
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
@@ -89,12 +92,20 @@ fun MessageRow(
     speakerLook: DotAppearance? = null,
     onMenu: (MessageTarget) -> Unit,
     onReply: (String) -> Unit,
+    timeReveal: State<Float>,
+    onPeekTimes: (Boolean) -> Unit,
 ) {
     val message = row.message
     val fromUser = message.sender == Sender.User
     val body = (message.content as? MessageContent.Text)?.text
     val latestBody by rememberUpdatedState(body)
     val reply by rememberUpdatedState(onReply)
+    val peek by rememberUpdatedState(onPeekTimes)
+    val showingTimes by remember(timeReveal) { derivedStateOf { timeReveal.value > 0f } }
+    val time = formatTime(message.sentAt)
+    val receipt = if (row.showReceipt) receiptLabel(message) else null
+    val labelStyle = MaterialTheme.typography.labelSmall
+    val labelColor = Ink.Primary.copy(alpha = 0.62f)
     val haptic = LocalHapticFeedback.current
     val threshold = with(LocalDensity.current) { 60.dp.toPx() }
     var drag by remember(message.id) { mutableFloatStateOf(0f) }
@@ -104,24 +115,39 @@ fun MessageRow(
     var released by remember { mutableFloatStateOf(0f) }
     fun displacement() = if (dragging) drag else released * settle
     val showReply by remember { derivedStateOf { dragging || settle > 0.01f } }
-    val swipe = if (body == null) Modifier else Modifier.pointerInput(message.id, threshold) {
+    val swipe = Modifier.pointerInput(message.id, threshold) {
         var signalled = false
-        detectHorizontalDragGestures(
-            onDragStart = { signalled = false },
-            onDragCancel = { released = drag; drag = 0f },
-            onDragEnd = {
-                released = drag
-                val commit = drag >= threshold
-                drag = 0f
-                if (commit) latestBody?.let { reply(it) }
-            },
-        ) { change, dx ->
-            change.consume()
-            drag = (drag + dx).coerceIn(0f, threshold * 1.4f)
-            if (!signalled && drag >= threshold) {
-                signalled = true
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        var left: Boolean? = null
+        var peeking = false
+        fun finish(commit: Boolean) {
+            if (peeking) peek(false)
+            peeking = false
+            released = drag
+            drag = 0f
+            if (commit && released >= threshold) latestBody?.let { reply(it) }
+        }
+        try {
+            detectHorizontalDragGestures(
+                onDragStart = { signalled = false; left = null },
+                onDragCancel = { finish(false) },
+                onDragEnd = { finish(true) },
+            ) { change, dx ->
+                change.consume()
+                // Lock the direction until lift-off. Returning from a peek must never quote a message.
+                if (left == null) left = dx < 0f
+                if (left == true) {
+                    if (!peeking) peek(true)
+                    peeking = true
+                } else if (latestBody != null) {
+                    drag = (drag + dx).coerceIn(0f, threshold * 1.4f)
+                    if (!signalled && drag >= threshold) {
+                        signalled = true
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                }
             }
+        } finally {
+            if (peeking) peek(false)
         }
     }
     Box(Modifier.fillMaxWidth().then(swipe)) {
@@ -134,7 +160,18 @@ fun MessageRow(
                 }, tint = LocalDotPalette.current.deep)
         }
         Column(
-            modifier = Modifier.fillMaxWidth().graphicsLayer { translationX = displacement() }.padding(top = if ((row.groupedWithPrev || row.afterTools) && speakerLook == null) 4.dp else 12.dp),
+            modifier = Modifier.layout { measurable, constraints ->
+                // Leave short incoming bubbles in place. Slide longer ones without rewrapping text.
+                val bubble = measurable.measure(constraints)
+                val space = constraints.maxWidth - bubble.width
+                val x = if (fromUser) space else 0
+                val shift = (76.sp.toPx() - (space - x)).coerceAtLeast(0f)
+                layout(constraints.maxWidth, bubble.height) {
+                    bubble.placeWithLayer(x, 0) {
+                        translationX = displacement() - shift * timeReveal.value
+                    }
+                }
+            }.padding(top = if ((row.groupedWithPrev || row.afterTools) && speakerLook == null) 4.dp else 12.dp),
             horizontalAlignment = if (fromUser) Alignment.End else Alignment.Start,
         ) {
             speakerLook?.let { SpeakerHeader(it) }
@@ -147,13 +184,25 @@ fun MessageRow(
                 is MessageContent.File -> attachments?.let { FileBubble(message.id, content, fromUser, it) }
                 is MessageContent.Takeover -> TakeoverCard(content, onTakeover, Modifier.fillMaxWidth(0.86f))
             }
-            if (row.showReceipt) {
-                Text(
-                    text = receiptLabel(message),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Ink.Secondary,
-                    modifier = Modifier.padding(top = 4.dp, end = 4.dp),
-                )
+            if (row.showTime || receipt != null) {
+                val label = when {
+                    receipt == null -> time
+                    !row.showTime -> receipt
+                    else -> "$time · $receipt"
+                }
+                Text(label, style = labelStyle, color = labelColor,
+                    modifier = Modifier.padding(horizontal = 6.dp).padding(top = 2.dp)
+                        .graphicsLayer { alpha = 1f - timeReveal.value }
+                        .then(if (showingTimes) Modifier.clearAndSetSemantics {} else Modifier))
+            }
+        }
+        if (showingTimes) {
+            Column(Modifier.align(Alignment.CenterEnd).graphicsLayer {
+                alpha = timeReveal.value
+                translationX = 76.sp.toPx() * (1f - timeReveal.value)
+            }, horizontalAlignment = Alignment.End) {
+                Text(time, style = labelStyle, color = labelColor)
+                if (receipt != null) Text(receipt, style = labelStyle, color = labelColor)
             }
         }
     }
@@ -163,7 +212,7 @@ fun MessageRow(
 private fun receiptLabel(message: ChatMessage) = when (message.delivery) {
     Delivery.Sending -> stringResource(R.string.receipt_sending)
     Delivery.Sent -> stringResource(R.string.receipt_sent)
-    Delivery.Read -> stringResource(R.string.receipt_read, formatTime(message.sentAt))
+    Delivery.Read -> stringResource(R.string.receipt_read)
 }
 
 /**

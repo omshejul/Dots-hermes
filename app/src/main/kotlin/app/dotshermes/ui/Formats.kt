@@ -30,15 +30,14 @@ fun formatDate(at: Instant, skeleton: String, zone: ZoneId = ZoneId.systemDefaul
     return DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, skeleton), locale).format(at.atZone(zone))
 }
 
-/** « Aujourd'hui · 18:05 », « Hier · 09:12 », sinon « Lundi 3 novembre · 08:00 ». */
+/** Each bubble shows the time. The separator identifies the local day. */
 @Composable
 fun dayLabel(row: ChatRow.Day, zone: ZoneId = ZoneId.systemDefault()): String {
     val today = LocalDate.now(zone)
     val locale = LocalConfiguration.current.locales[0]
-    val name = when (row.date) {
+    return when (row.date) {
         today -> stringResource(R.string.day_today)
         today.minusDays(1) -> stringResource(R.string.day_yesterday)
         else -> formatDate(row.firstAt, "EEEEdMMMM", zone).replaceFirstChar { it.titlecase(locale) }
     }
-    return "$name · ${formatTime(row.firstAt)}"
 }

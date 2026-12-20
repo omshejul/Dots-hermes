@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -216,6 +217,18 @@ fun ChatScreen(
     var attachmentsOpen by remember(agent, activeChat) { mutableStateOf(false) }
     var roomSheetOpen by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    // Keep the whole conversation in sync. A quick flick stays readable after lift-off.
+    var peeking by remember(agent, activeChat) { mutableStateOf(false) }
+    var hideTimes by remember(agent, activeChat) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val timeReveal = animateFloatAsState(if (peeking) 1f else 0f, tween(180), label = "message-times")
+    fun peekTimes(held: Boolean) {
+        hideTimes?.cancel()
+        if (held) peeking = true
+        else hideTimes = scope.launch {
+            kotlinx.coroutines.delay(1200)
+            peeking = false
+        }
+    }
     val requested by app.dotshermes.push.Notifications.requestedChat.collectAsStateWithLifecycle()
     LaunchedEffect(requested, agent, activeChat, state.rows.isEmpty(), canRead) {
         val target = requested ?: return@LaunchedEffect
@@ -343,6 +356,8 @@ fun ChatScreen(
                                 row = row,
                                 onMenu = { menu = it },
                                 onReply = ::beginReply,
+                                timeReveal = timeReveal,
+                                onPeekTimes = ::peekTimes,
                                 speakerLook = if (row.showSpeaker) lookFor(row.message) else null,
                                 onReact = { emoji -> onReact(row.message.id, emoji) },
                                 onApproval = { approved -> onApproval(row.message.id, approved) },

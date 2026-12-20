@@ -24,6 +24,7 @@ import app.dotshermes.push.ChatSound
 import app.dotshermes.push.DueReminder
 import app.dotshermes.push.ReminderScreen
 import app.dotshermes.AppContainer
+import app.dotshermes.R
 import app.dotshermes.ui.agent.AgentSettings
 import app.dotshermes.ui.dot.DotSpecies
 import app.dotshermes.ui.dot.DotAccessory
@@ -264,6 +265,70 @@ class ZenRenderTest {
         rule.onNodeWithText("Save").assertIsNotEnabled()
     }
 
+    @Test fun sharedMinuteAndSwipeToSeeEachTime() {
+        val app = RuntimeEnvironment.getApplication()
+        AppContainer.init(app)
+        val clock = android.text.format.DateFormat.getTimeFormat(app)
+        val start = Instant.parse("2026-12-20T10:14:00Z")
+        val time = clock.format(java.util.Date.from(start))
+        val next = clock.format(java.util.Date.from(start.plusSeconds(60)))
+        var zen by mutableStateOf(true)
+        var delivery by mutableStateOf(Delivery.Sending)
+        lateinit var view: android.view.View
+        rule.setContent {
+            view = LocalView.current
+            val messages = listOf(
+                ChatMessage("a", Sender.User, MessageContent.Text("Almost there"), start),
+                ChatMessage("b", Sender.Agent, MessageContent.Text("See you at the gate"), start.plusSeconds(10)),
+                ChatMessage("c", Sender.Agent, MessageContent.Text("I’ll bring the tickets"), start.plusSeconds(40)),
+                ChatMessage("d", Sender.User, MessageContent.Text("Perfect!"), start.plusSeconds(60), delivery),
+            )
+            val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = zen))
+            val look = DotAppearance(zenMode = zen)
+            DotsTheme(look.palette, dark = zen) {
+                ChatScreen(state, ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->}, {_,_->}, {},
+                    VoiceControls(null, Playback(), {true}, {}, {}, {}, {_,_->}))
+            }
+        }
+        for (mode in listOf(true, false)) {
+            rule.runOnIdle { zen = mode }
+            for ((state, label) in listOf(Delivery.Sending to R.string.receipt_sending,
+                Delivery.Sent to R.string.receipt_sent, Delivery.Read to R.string.receipt_read)) {
+                rule.runOnIdle { delivery = state }
+                rule.onNodeWithText("$next · ${app.getString(label)}").assertIsDisplayed()
+                rule.onNodeWithText(next).assertDoesNotExist()
+                rule.onNodeWithText(app.getString(R.string.receipt_read)).assertDoesNotExist()
+            }
+            rule.onNodeWithText(time).assertIsDisplayed()
+            captureView(view, "times-$mode")
+            val bubble = rule.onNodeWithText("See you at the gate")
+            val before = bubble.getUnclippedBoundsInRoot()
+            if (mode) {
+                bubble.performTouchInput { swipeLeft() }
+            } else {
+                bubble.performTouchInput {
+                    down(center)
+                    moveBy(androidx.compose.ui.geometry.Offset(-55f, 0f))
+                }
+                rule.mainClock.advanceTimeBy(1500)
+                rule.onAllNodesWithText(time).assertCountEquals(3)
+                bubble.performTouchInput {
+                    moveBy(androidx.compose.ui.geometry.Offset(105f, 0f))
+                    up()
+                }
+            }
+            rule.mainClock.advanceTimeBy(300)
+            rule.onAllNodesWithText(time).assertCountEquals(3)
+            rule.onNodeWithText(next).assertIsDisplayed()
+            rule.onNodeWithText(app.getString(R.string.receipt_read)).assertIsDisplayed()
+            rule.onNodeWithText("Replying to").assertDoesNotExist()
+            captureView(view, "peek-$mode")
+            rule.mainClock.advanceTimeBy(1600)
+            rule.onNodeWithText(time).assertIsDisplayed()
+            Assert.assertEquals(before, bubble.getUnclippedBoundsInRoot())
+        }
+    }
+
     @Test fun coveredChatDoesNotClearNewReplies() {
         val app = RuntimeEnvironment.getApplication()
         AppContainer.init(app)
@@ -350,8 +415,11 @@ class ZenRenderTest {
         AppContainer.init(RuntimeEnvironment.getApplication())
         val zen = mutableStateOf(true)
         val keyboardHeight = mutableStateOf(0.dp)
+        val now = Instant.now()
+        val latestTime = android.text.format.DateFormat.getTimeFormat(RuntimeEnvironment.getApplication())
+            .format(java.util.Date.from(now))
         var messages by mutableStateOf((1..30).map { ChatMessage("id$it", Sender.Agent,
-            MessageContent.Text("Reminder $it for the weekend"), Instant.now()) })
+            MessageContent.Text("Reminder $it for the weekend"), now.minusSeconds((30 - it) * 60L)) })
         lateinit var view: android.view.View
         rule.setContent {
             view = LocalView.current
@@ -379,8 +447,11 @@ class ZenRenderTest {
         Assert.assertTrue(bottom > plus.getUnclippedBoundsInRoot().bottom)
         fun checkNewest() {
             rule.waitForIdle()
+            val inputTop = field.getUnclippedBoundsInRoot().top
             Assert.assertTrue(rule.onNodeWithText("Reminder 30 for the weekend")
-                .getUnclippedBoundsInRoot().bottom < field.getUnclippedBoundsInRoot().top)
+                .getUnclippedBoundsInRoot().bottom < inputTop)
+            Assert.assertTrue(rule.onAllNodesWithText(latestTime).onFirst()
+                .getUnclippedBoundsInRoot().bottom < inputTop)
         }
         checkNewest()
         field.performTextInput("First line\nSecond line\nThird line")
@@ -407,6 +478,8 @@ class ZenRenderTest {
         Assert.assertEquals(anchor, plus.getUnclippedBoundsInRoot())
         Assert.assertEquals(original, newest.getUnclippedBoundsInRoot())
         list.performScrollToIndex(10)
+        // Scroll partway through a row so its text crosses the floating composer.
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 12f) }
         Assert.assertEquals(bounds, title.getUnclippedBoundsInRoot())
         captureView(view, "floating")
         Assert.assertTrue(rule.onAllNodesWithText("Reminder ", substring = true, useUnmergedTree = true)
