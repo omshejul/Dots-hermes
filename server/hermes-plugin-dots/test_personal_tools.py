@@ -46,12 +46,15 @@ class PersonalToolsTest(unittest.TestCase):
             result = tools.technical_consult("consult", "mcp", "read", "timeout")
             self.assertEqual(result, {"status": "pending", "id": uid})
             request.assert_called_once_with(dict(action="consult", component="mcp", operation="read", symptom="timeout"))
+            tools.technical_consult("consult", "mcp", "read", "timeout", context="Only fails on reconnect.")
+            request.assert_called_with(dict(action="consult", component="mcp", operation="read", symptom="timeout",
+                                            context="Only fails on reconnect."))
             tools.technical_consult("status", id=uid)
             request.assert_called_with(dict(action="status", id=uid))
             tools.technical_consult("follow_up", id=uid, outcome="verified_defect")
             request.assert_called_with(dict(action="follow_up", id=uid, outcome="verified_defect"))
             self.assertEqual(tools.technical_consult("report"), {"status": "invalid"})
-            self.assertEqual(request.call_count, 3)
+            self.assertEqual(request.call_count, 4)
 
     def test_alert(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tools, "HOME", Path(tmp)):

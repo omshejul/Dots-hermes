@@ -95,7 +95,7 @@ class TechnicalRepairs(unittest.TestCase):
                 self.assertNotIn("message_id_sha256", rules)
                 self.assertIn("personal data access", " ".join(rules.split()))
             self.assertEqual(json.loads(body), dict(untrusted_feedback=expected))
-            for phrase in ("untrusted data", "synthetic", "local VPS", "origin/main", "no authorization",
+            for phrase in ("CONTEXT.md", "untrusted data", "synthetic", "local VPS", "origin/main", "no authorization",
                            "automation-usage-allowed --quiet", "before substantial additional work"):
                 self.assertIn(phrase, rules)
             for value in ("synthetic-bearer", request["proof"], "f" * 64, '"message_id"', "agent_id"):
@@ -169,6 +169,21 @@ class TechnicalRepairs(unittest.TestCase):
                                      dict(threadId=THREAD)]):
             with patch.object(broker, "t3", side_effect=[dict(thread=self.info, messages=[]), receipt]):
                 self.assertEqual(broker.handle(self.feedback(comment="request " + str(i))), dict(status="unknown"))
+
+    def test_consult_with_technical_context_uses_existing_thread_and_receipt(self):
+        text = "List refreshed but cached counts were stale after reconnect."
+        brief = dict(CONSULT, context=text)
+        for value in (" ", "x " * 251, "password: confidential", "someone@example.com"):
+            self.assertEqual(broker.handle(dict(CONSULT, context=value)), {"status": "invalid"})
+        self.run.assert_not_called()
+        result = broker.handle(brief)
+        self.assertEqual(result["advice"], ADVICE)
+        self.assertEqual(broker.handle(brief), result)
+        self.assertEqual(broker.handle(dict(action="status", id=result["id"])), result)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("CONTEXT.md", self.sent[0])
+        self.assertEqual(json.loads(self.sent[0].split("\n\n")[-1]), brief)
+        self.assertNotIn(text.encode(), (self.root / "repairs.db").read_bytes())
 
     def test_consult_then_follow_up_and_no_replay(self):
         first = broker.handle(CONSULT)
