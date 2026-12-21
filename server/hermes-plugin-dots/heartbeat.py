@@ -244,6 +244,22 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     agenda = results.get("calendar")
     busy = [[datetime.fromtimestamp(t, IST).isoformat() for t in interval]
             for interval in getattr(agenda, "busy", ())] if agenda is not None else None
+    seq = r.hist.seq
+    bridge = getattr(r.a, "places", None)
+    consent = bridge.routine_consent() if bridge else None
+    routine_source = "routine:" + today.isoformat()
+    if consent:
+        try:
+            response = await asyncio.wait_for(bridge.call(dict(tool="get_device_info", sections=["routines"])), 2)
+        except (TimeoutError, OSError, RuntimeError):
+            response = {}
+        if r.busy() or r.hist.seq != seq:
+            return
+        summary = response.get("routines")
+        if summary and bridge.routine_consent() is consent:
+            state["routines"] = summary
+            if can_nudge and routine_source not in known and ("today" in summary or "battery_now" in summary):
+                candidates[routine_source] = "See routines for timely practical help"
     payload = json.dumps(dict(now=datetime.fromtimestamp(now, IST).isoformat(), sources=references(candidates),
                               inbox=inbox, held_questions=held, can_ask=can_ask,
                               work_review_unlisted=unlisted, can_delegate=options,
@@ -259,13 +275,12 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
                               update_sources=list(replies), can_nudge=can_nudge,
                               preferences=memory["PROFILE.md"][:50], feedback=memory["REFLECTION.md"][:50],
                               calendar=agenda or [], busy=busy), ensure_ascii=False)
-    seq = r.hist.seq
     model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
     raw = await asyncio.to_thread(isolated_reply, prompt, payload, model, r.home / "codex/auth.json", max_chars=3200, timeout=45, tools_off=True)
     items = json.loads(raw)
     if not isinstance(items, (dict, list)):
         raise ValueError("Invalid heartbeat plan")
-    if r.busy() or r.hist.seq != seq:
+    if r.busy() or r.hist.seq != seq or ("routines" in state and bridge.routine_consent() is not consent):
         return
     saved = None
     if isinstance(items, dict):
@@ -310,6 +325,8 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
         try:
             source, title, due = item["source"], item["title"].strip(), stamp(item["at"])
             if source in inbox or source in held or source not in candidates or not 0 < len(title) <= 120 or not now+120 <= due <= now+604800:
+                continue
+            if source == routine_source and (saved or due > now+900 or bridge.routine_consent() is not consent):
                 continue
             if source.startswith(("task:", "event:")) and candidates[source][1] and datetime.fromtimestamp(due, IST).date().isoformat() > max(today.isoformat(), candidates[source][1]):
                 continue

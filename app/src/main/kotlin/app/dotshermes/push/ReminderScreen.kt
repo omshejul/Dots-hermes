@@ -30,11 +30,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.dotshermes.device.RoutineLog
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.chat.ChatDoodles
 import app.dotshermes.ui.displayName
 import app.dotshermes.ui.dot.MenakaAvatar
 import app.dotshermes.ui.theme.*
+import app.dotshermes.widget.TaskWidget
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalTime
@@ -48,7 +50,11 @@ internal fun ReminderScreen(item: DueReminder, look: DotAppearance, action: (Str
     val context = LocalContext.current
     key(item.agent, item.id) {
         ReminderChat(item, look, { item.reply(it) },
-            { until, label -> item.snooze(context, until, label) }, action)
+            { until, label -> item.snooze(context, until, label) },
+            record = { kind ->
+                if (RoutineLog.enabled(context) && TaskWidget.owner()?.id == item.agent)
+                    RoutineLog.record(context, kind)
+            }, action = action)
     }
 }
 
@@ -56,6 +62,7 @@ internal fun ReminderScreen(item: DueReminder, look: DotAppearance, action: (Str
 internal fun ReminderChat(
     item: DueReminder, look: DotAppearance,
     reply: suspend (String) -> Boolean, snooze: suspend (Long, String) -> Boolean,
+    record: (String) -> Unit,
     action: (String) -> Unit,
 ) {
     val prompt = remember(item) { if (item.group) null else parseCheckin(item.checkin) }
@@ -98,7 +105,7 @@ internal fun ReminderChat(
                     null, Modifier.size(21.dp), tint = Ink.Primary)
                 Text(if (location) "Location reminder" else "Reminder", Modifier.weight(1f).padding(start = 8.dp),
                     style = MaterialTheme.typography.labelLarge, color = Ink.Primary)
-                FilledIconButton(onClick = { action("close") }, enabled = !busy,
+                FilledIconButton(onClick = { record("reminder_closed"); action("close") }, enabled = !busy,
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = Ink.Primary.copy(alpha = .06f), contentColor = Ink.Primary)) {
                     Icon(Icons.Outlined.Close, "Close")
@@ -135,7 +142,13 @@ internal fun ReminderChat(
                 }
             }
             if (item.group) {
-                GroupActions(action)
+                GroupActions { tap ->
+                    when (tap) {
+                        "done" -> record("reminder_done")
+                        "later", "tomorrow" -> record("reminder_later")
+                    }
+                    action(tap)
+                }
             } else {
                 if (failed) Text("Couldn’t save. Try again.", Modifier.padding(bottom = 8.dp),
                     color = MaterialTheme.colorScheme.error)
@@ -163,7 +176,7 @@ internal fun ReminderChat(
     }
     if (sheet) SnoozeSheet(accent, dismiss = { sheet = false }) { until, label ->
         sheet = false
-        submit { snooze(until, label) }
+        submit { snooze(until, label).also { if (it) record("reminder_snoozed") } }
     }
 }
 

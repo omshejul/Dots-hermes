@@ -27,6 +27,32 @@ class DeviceAccessTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val access get() = DeviceAccess(app, "demo")
 
+    @Test fun routineSummaryRequiresItsOwnConsentAndCurrentSession() = runBlocking {
+        suspend fun read(focus: String, live: () -> Boolean = { true }) =
+            access.snapshot(app, setOf("routines"), { false }, live, JSONObject().put("focus", focus))
+        access.finishSetup(DeviceAccess.options)
+        assertEquals("sharing_off", read("all").getString("error"))
+        RoutineLog.enable(app, true)
+        try {
+            RoutineLog.record(app, "leave_home")
+            RoutineLog.record(app, "low_battery")
+            val summary = read("places").getJSONObject("routines")
+            assertEquals(setOf("places"), summary.getJSONObject("today").keys().asSequence().toSet())
+            assertFalse(summary.has("battery_now"))
+            assertFalse(access.snapshot(app, setOf("status"), { true }, { true }).has("routines"))
+            assertEquals("invalid_sections", read("raw").getString("error"))
+            assertEquals("invalid_sections", access.snapshot(app, setOf("routines", "status"),
+                { true }, { true }).getString("error"))
+            access.set("status", false)
+            assertFalse(read("all").getJSONObject("routines").has("battery_now"))
+            var checks = 0
+            assertEquals("session_changed", read("all") { ++checks == 1 }.getString("error"))
+        } finally {
+            RoutineLog.enable(app, false)
+        }
+        assertEquals("sharing_off", read("all").getString("error"))
+    }
+
     @Test fun historyTracksOnlyChangesAndRespectsRevokedPlaceAccess() {
         val initial = setOf("location", "notifications")
         assertEquals("", PhoneHistory.changes(initial, initial))

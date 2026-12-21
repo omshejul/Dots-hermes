@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        app.dotshermes.places.RoutinePlaces.refresh(this)
         // Returning from Usage access must not restart the reminder prompts over device setup.
         if (!returning && prompt == null) checkAccess()
     }

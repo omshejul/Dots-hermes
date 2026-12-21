@@ -33,6 +33,7 @@ class ReminderScreenTest {
     private val replies = mutableListOf<String>()
     private val delays = mutableListOf<Pair<Long, String>>()
     private val actions = mutableListOf<String>()
+    private val observations = mutableListOf<String>()
 
     private fun show(reminder: DueReminder = item, fontScale: Float = 1f, save: suspend () -> Boolean = { true }) {
         val look = DotAppearance(palette = DotPalettes.Bubblegum)
@@ -40,7 +41,7 @@ class ReminderScreenTest {
             CompositionLocalProvider(LocalDensity provides Density(1f, fontScale)) {
                 DotsTheme(look.palette, dark = true) {
                     ReminderChat(reminder, look, { replies.add(it); save() },
-                        { until, text -> delays.add(until to text); save() }) { actions.add(it) }
+                        { until, text -> delays.add(until to text); save() }, { observations.add(it) }) { actions.add(it) }
                 }
             }
         }
@@ -60,7 +61,10 @@ class ReminderScreenTest {
             assertTrue(delays.isEmpty())
             saved.complete(true)
         }
-        rule.runOnIdle { assertEquals(listOf("close"), actions) }
+        rule.runOnIdle {
+            assertEquals(listOf("close"), actions)
+            assertTrue(observations.isEmpty())
+        }
     }
 
     @Test fun failedSaveRetainsDraftForRetry() {
@@ -77,6 +81,7 @@ class ReminderScreenTest {
         rule.runOnIdle {
             assertEquals(listOf("Call after the meeting", "Call after the meeting"), replies)
             assertEquals(listOf("close"), actions)
+            assertTrue(observations.isEmpty())
         }
     }
 
@@ -90,6 +95,7 @@ class ReminderScreenTest {
         rule.runOnIdle {
             assertEquals(listOf("close"), actions)
             assertTrue(replies.isEmpty() && delays.isEmpty())
+            assertEquals(listOf("reminder_closed"), observations)
         }
     }
 
@@ -107,7 +113,25 @@ class ReminderScreenTest {
             assertEquals("Remind me in 15 minutes.", text)
             assertEquals(listOf("close"), actions)
             assertTrue(replies.isEmpty())
+            assertEquals(listOf("reminder_snoozed"), observations)
         }
+    }
+
+    @Test fun failedSnoozeRecordsNothing() {
+        show { false }
+        rule.onNodeWithText("Remind me in…").performClick()
+        rule.onNodeWithText("5 minutes").performClick()
+        rule.onNodeWithText("Couldn’t save. Try again.").assertIsDisplayed()
+        assertTrue(observations.isEmpty())
+    }
+
+    @Test fun onlyExplicitGroupActionsContributeToRoutine() {
+        show(item.copy(group = true))
+        rule.onNodeWithText("Open chat").performClick()
+        rule.onNodeWithText("Tomorrow").performClick()
+        rule.onNodeWithText("In 2 hours").performClick()
+        rule.onNodeWithText("Mark all done").performClick()
+        assertEquals(listOf("reminder_later", "reminder_later", "reminder_done"), observations)
     }
 
     @Test fun customMidnightMeansTomorrow() {

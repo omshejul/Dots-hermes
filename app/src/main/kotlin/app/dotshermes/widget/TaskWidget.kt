@@ -67,6 +67,7 @@ class TaskWidget : AppWidgetProvider() {
             prefs.edit().saveTasks(rows.map { if (it == task) checked else it }).apply()
             delivery = WidgetDelivery(checked.messageId)
             TaskSync.enqueue(context, task.key)
+            app.dotshermes.device.RoutineLog.record(context, "commitment_done")
             render(context)
             return true
         }

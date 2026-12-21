@@ -214,7 +214,8 @@ object Notifications {
         )
         // Mutable : le système doit pouvoir y glisser le texte saisi (RemoteInput).
         val reply = PendingIntent.getBroadcast(
-            context, id, Intent(context, ReplyReceiver::class.java).putExtra(EXTRA_AGENT, agent).putExtra(EXTRA_CHAT, chat),
+            context, id, Intent(context, ReplyReceiver::class.java).putExtra(EXTRA_AGENT, agent).putExtra(EXTRA_CHAT, chat)
+                .putExtra("seq", seq),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
         )
         val replyAction = NotificationCompat.Action.Builder(R.drawable.ic_stat_hermes, context.getString(R.string.action_reply), reply)
@@ -228,6 +229,15 @@ object Notifications {
             .setColor(Accent)
             .setStyle(style)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .apply {
+                if (chat == MAIN_CHAT && app.dotshermes.device.RoutineFeedback.pending(context, seq) &&
+                    app.dotshermes.widget.TaskWidget.owner()?.id == agent) {
+                    setDeleteIntent(PendingIntent.getBroadcast(context, id,
+                        Intent(context, ReplyReceiver::class.java).setAction("dismiss-check-in")
+                            .putExtra(EXTRA_AGENT, agent).putExtra("seq", seq),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                }
+            }
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(open)
             .addAction(replyAction)

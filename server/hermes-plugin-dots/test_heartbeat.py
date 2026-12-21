@@ -57,6 +57,34 @@ class Check(IsolatedAsyncioTestCase):
         (self.r.home / "config.yaml").write_text("model: {default: test}")
         self.r.wake = Mock()
 
+    @patch.object(reminder_voice, "isolated_reply", return_value="{}")
+    async def test_routine_context_is_ephemeral_and_source_is_paced(self, reply):
+        self.setup_planner()
+        now = self.now.timestamp()
+        access = object()
+        summary = dict(window_days=30, weekday={"places": {"leave_home": {"days": 4, "typical_time": "10:30"}}},
+                       battery_now={"percent": 12, "charging": False})
+        bridge = self.r.a.places = SimpleNamespace(routine_consent=Mock(return_value=None),
+            call=AsyncMock(return_value={"routines": summary}))
+        await h.plan(self.r, {}, [], now)
+        bridge.call.assert_not_awaited()
+        self.assertNotIn("routines", h.json.loads(reply.call_args.args[1]))
+        bridge.routine_consent.return_value = access
+        src = "routine:2030-01-01"
+        reply.return_value = h.json.dumps([dict(source=src, title="Pack the charger", at="2030-01-01T10:05")])
+        await h.plan(self.r, {}, [], now)
+        payload = h.json.loads(reply.call_args.args[1])
+        self.assertEqual(payload["routines"], summary)
+        self.assertIn(src, payload["sources"])
+        self.assertNotIn(src, payload["can_prepare"])
+        self.assertEqual(self.db.execute("SELECT source FROM planned").fetchall(), [(src,)])
+        self.assertNotIn("typical_time", "".join(self.db.iterdump()))
+        await h.plan(self.r, {}, [], now)
+        self.assertNotIn(src, h.json.loads(reply.call_args.args[1])["sources"])
+        bridge.call.side_effect = TimeoutError
+        await h.plan(self.r, {}, [], now)
+        self.assertNotIn("routines", h.json.loads(reply.call_args.args[1]))
+
     @patch.object(h, "allowed", return_value=True)
     @patch.object(reminder_voice, "isolated_reply")
     async def test_urgent_inbox_bypasses_planner(self, reply, guard):

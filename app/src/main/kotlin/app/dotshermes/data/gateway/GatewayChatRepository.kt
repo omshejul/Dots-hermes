@@ -59,6 +59,8 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import app.dotshermes.device.DeviceAccess
+import app.dotshermes.device.RoutineFeedback
+import app.dotshermes.device.RoutineLog
 import app.dotshermes.device.DraftReview
 import app.dotshermes.device.ChatConsent
 import app.dotshermes.device.PhoneSend
@@ -442,6 +444,12 @@ class GatewayChatRepository(
                 }
                 return@launch
             }
+            if (failure == null && chat == MAIN_CHAT && room.isEmpty() && sharingRoutines()) {
+                val target = chats.value[chat]?.messages?.lastOrNull {
+                    if (replyTo != null) it.remoteId == replyTo else it.content !is MessageContent.Action
+                }
+                target?.seq?.let { RoutineFeedback.respond(context, it, "suggestion_replied") }
+            }
             if (visibleReview != null && replyTo == null && chat == MAIN_CHAT && room.isEmpty() && body is MessageContent.Text &&
                 shown && foreground && context.inUse() && _activeChat.value == MAIN_CHAT) {
                 val latest = chats.value[chat]?.messages?.lastOrNull { it.content !is MessageContent.Action }
@@ -749,6 +757,10 @@ class GatewayChatRepository(
             val target = chats.value[chat]?.messages?.find { it.id == messageId } ?: return@launch
             val next = emoji.takeUnless { target.reactions[Sender.User] == it }
             disk.react(chat, target, next)
+            if (chat == MAIN_CHAT && sharingRoutines() &&
+                next in setOf("👍", "❤", "❤️", "🙏", "🥰")) {
+                target.seq?.let { RoutineFeedback.respond(context, it, "suggestion_appreciated") }
+            }
             updateMessages(chat) { rows -> rows.map { m ->
                 if (m.id != messageId) m else m.copy(reactions =
                     if (next == null) m.reactions - Sender.User else m.reactions + (Sender.User to next))
@@ -904,6 +916,7 @@ class GatewayChatRepository(
             val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken)).put("revision", revision)
             if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                 hello.put("places", true).put("profile_reminders", true).put("device_info", true).put("drafts", true).put("one_time", true).put("chat_consent", true)
+                hello.put("routines", sharingRoutines())
             }
             if (lastSeq > 0) {
                 val pending = chats.value.values.flatMap { it.messages }
@@ -1045,6 +1058,17 @@ class GatewayChatRepository(
         }
     }
 
+    private fun sharingRoutines(): Boolean {
+        if (retired || !RoutineLog.enabled(context)) return false
+        val owner = app.dotshermes.widget.TaskWidget.owner() ?: return false
+        return owner.id == localAgent && owner.config == config
+    }
+
+    internal fun routineSharingChanged() {
+        if (config?.url != app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) return
+        socket?.send(JSONObject().put("type", "routine_access").put("routines", sharingRoutines()).toString())
+    }
+
     private fun deviceInfo(origin: WebSocket, frame: JSONObject) {
         val link = config ?: return
         if (link.url != app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) return
@@ -1053,16 +1077,17 @@ class GatewayChatRepository(
             if (socket === origin) origin.send(JSONObject().put("type", "device_result")
                 .put("ref", ref).put("result", result).toString())
         }
+        val args = frame.optJSONObject("args")
+        val sections = args?.optJSONArray("sections")
+        if (sections == null || sections.length() !in 1..DeviceAccess.requestSections.size) return reply(issue("invalid_sections"))
+        val requested = (0 until sections.length()).map { sections.optString(it) }.toSet()
+        if (!DeviceAccess.requestSections.containsAll(requested)) return reply(issue("invalid_sections"))
         fun connected() = socket === origin && config == link && shown && _activeChat.value == MAIN_CHAT &&
             chats.value[MAIN_CHAT]?.room?.isEmpty() == true &&
             app.dotshermes.AppContainer.agents.activeId.value == localAgent &&
-            app.dotshermes.AppContainer.agents.store.get(localAgent)?.config == link
+            app.dotshermes.AppContainer.agents.store.get(localAgent)?.config == link &&
+            ("routines" !in requested || sharingRoutines())
         if (!connected()) return reply(issue("open_main_chat"))
-        val args = frame.optJSONObject("args")
-        val sections = args?.optJSONArray("sections")
-        if (sections == null || sections.length() !in 1..DeviceAccess.sections.size) return reply(issue("invalid_sections"))
-        val requested = (0 until sections.length()).map { sections.optString(it) }.toSet()
-        if (!DeviceAccess.sections.containsAll(requested)) return reply(issue("invalid_sections"))
         scope.launch(Dispatchers.IO) {
             if (!deviceRequest.tryLock()) return@launch reply(issue("busy"))
             try {
@@ -1124,6 +1149,9 @@ class GatewayChatRepository(
                 }
                 GatewayProtocol.toMessage(frame)?.let { message ->
                     val chat = GatewayProtocol.chatOf(frame)
+                    if (chat == MAIN_CHAT && frame.optBoolean("personal_check") && message.sender == Sender.Agent &&
+                        sharingRoutines())
+                        RoutineFeedback.offered(context, frame.optLong("seq"), frame.optLong("ts"))
                     if (message.sender == Sender.User) confirmed(listOf(frame))
                     if (chat == MAIN_CHAT) consent?.let {
                         if (message.remoteId != it.id) it.result.complete(false)

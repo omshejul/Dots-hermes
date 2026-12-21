@@ -13,6 +13,12 @@ import kotlinx.coroutines.launch
 /** Bouton « Répondre » de la notification : envoie le texte à Hermes sans ouvrir l'app. */
 class ReplyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val seq = intent.getLongExtra("seq", 0)
+        if (intent.action == "dismiss-check-in") {
+            if (app.dotshermes.widget.TaskWidget.owner()?.id == intent.getStringExtra(Notifications.EXTRA_AGENT))
+                app.dotshermes.device.RoutineFeedback.respond(context, seq, "suggestion_dismissed")
+            return
+        }
         val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(Notifications.KEY_REPLY)?.toString()?.trim()
         if (text.isNullOrEmpty()) return
         val chat = intent.getStringExtra(Notifications.EXTRA_CHAT) ?: MAIN_CHAT
@@ -22,6 +28,8 @@ class ReplyReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val delivered = QuickReply.send(agent, text, chat)
+                if (delivered && chat == MAIN_CHAT && app.dotshermes.widget.TaskWidget.owner()?.id == agent)
+                    app.dotshermes.device.RoutineFeedback.respond(context, seq, "suggestion_replied")
                 Notifications.showOwnReply(context.applicationContext, agent, text, delivered, chat)
             } finally {
                 pending.finish()

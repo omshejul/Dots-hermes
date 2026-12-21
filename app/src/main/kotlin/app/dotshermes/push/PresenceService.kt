@@ -33,7 +33,10 @@ class PresenceService : Service() {
         fun enabled(c: Context) = c.getSharedPreferences("reminders", 0).getBoolean("presence", false)
         fun enable(c: Context, value: Boolean) {
             c.getSharedPreferences("reminders", 0).edit().putBoolean("presence", value).apply()
-            if (!value) c.stopService(Intent(c, PresenceService::class.java))
+            if (!value) {
+                app.dotshermes.device.RoutineLog.resetSession()
+                c.stopService(Intent(c, PresenceService::class.java))
+            }
         }
         fun ensure(c: Context): Boolean {
             if (!enabled(c) || !c.reminderAlertsEnabled()) return false

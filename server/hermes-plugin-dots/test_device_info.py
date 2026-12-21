@@ -58,6 +58,38 @@ class DeviceInfo(IsolatedAsyncioTestCase):
             self.assertIn("error", await self.bridge.call(dict(tool="get_device_info", sections=["status"])))
         self.adapter._push.assert_not_awaited()
 
+    async def test_routines_private_consent_focus_and_revocation(self):
+        args = dict(tool="get_device_info", sections=["routines"], focus="places")
+        with patch.object(personal_tools, "_request", return_value={}) as request:
+            personal_tools.get_device_info(["routines", "usage"])
+            personal_tools.get_device_info(["status"], focus="places")
+            request.assert_not_called()
+            personal_tools.get_device_info(["routines"], focus="places")
+            request.assert_called_once_with(args)
+        self.assertIn("error", await self.bridge.call(args))
+        self.clients[self.phone].update(native=True, routines=object())
+        self.adapter._rooms = {"owner": True}
+        self.assertIn("error", await self.bridge.call(args))
+        self.adapter._rooms.clear()
+        self.assertIn("error", await self.bridge.call(dict(args, focus="history")))
+        self.adapter._push.assert_not_awaited()
+        sample = {"days": 4, "typical_time": "08:15"}
+        summary = dict(window_days=30, weekday={"places": {"leave_home": dict(sample, address="private")},
+                                                "phone": {"first_use": sample}}, raw=["private"])
+        async def answer(frame, ws):
+            self.assertIs(ws, self.phone)
+            self.bridge.receive(ws, dict(ref=frame["ref"], type="device_result", result={"routines": summary}))
+        self.adapter._push = answer
+        self.assertEqual(await self.bridge.call(args),
+                         {"routines": dict(window_days=30, weekday={"places": {"leave_home": sample}})})
+        self.assertEqual(await self.bridge.call(dict(tool="get_device_info", sections=["status"])), {})
+        async def revoked(frame, ws):
+            await answer(frame, ws)
+            self.clients[ws]["routines"] = None
+        self.adapter._push = revoked
+        self.assertIn("error", await self.bridge.call(args))
+        self.assertFalse(self.bridge.pending)
+
     async def test_call_checks_require_a_number_and_a_bounded_zoned_time(self):
         now = datetime.now(timezone.utc)
         number = "+12025550101"

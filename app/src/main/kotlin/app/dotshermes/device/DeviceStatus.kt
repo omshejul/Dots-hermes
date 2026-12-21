@@ -57,7 +57,7 @@ private fun Context.network(): JSONObject {
         .put("metered", manager.isActiveNetworkMetered)
 }
 
-private fun Context.battery(): JSONObject {
+internal fun Context.battery(): JSONObject {
     val value = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return issue("unknown")
     val level = value.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
     val scale = value.getIntExtra(BatteryManager.EXTRA_SCALE, -1)

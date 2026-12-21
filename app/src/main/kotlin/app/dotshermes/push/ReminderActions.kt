@@ -5,6 +5,7 @@ import androidx.core.content.ContextCompat
 import androidx.work.*
 import app.dotshermes.AppContainer
 import app.dotshermes.data.model.MessageContent
+import app.dotshermes.device.RoutineLog
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -40,8 +41,17 @@ object ReminderHints {
         ContextCompat.registerReceiver(context, object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
                 when (i.action) {
-                    Intent.ACTION_SCREEN_OFF -> { cancel(); PersonalCheck.cancel() }
+                    Intent.ACTION_SCREEN_OFF -> {
+                        cancel()
+                        PersonalCheck.cancel()
+                        RoutineLog.phone(c, false)
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        if (c.inUse()) RoutineLog.phone(c, true)
+                        schedule(c, 10_000)
+                    }
                     Intent.ACTION_USER_PRESENT -> {
+                        RoutineLog.phone(c, true)
                         app.dotshermes.widget.TaskWidget.hide(c)
                         if (PresenceService.enabled(c)) AppContainer.agents.store.agents.value
                             .filter { it.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL }
@@ -49,14 +59,23 @@ object ReminderHints {
                         schedule(c, 10_000)
                         PersonalCheck.unlocked(c.applicationContext)
                     }
-                    Intent.ACTION_TIME_CHANGED -> schedule(c)
-                    else -> schedule(c, 10_000)
+                    Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED -> {
+                        RoutineLog.resetSession()
+                        schedule(c)
+                    }
+                    Intent.ACTION_BATTERY_LOW -> RoutineLog.record(c, "low_battery")
+                    android.os.BatteryManager.ACTION_CHARGING -> RoutineLog.record(c, "charging_start")
+                    android.os.BatteryManager.ACTION_DISCHARGING -> RoutineLog.record(c, "charging_end")
                 }
             }
         }, IntentFilter(Intent.ACTION_USER_PRESENT).apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_BATTERY_LOW)
+            addAction(android.os.BatteryManager.ACTION_CHARGING)
+            addAction(android.os.BatteryManager.ACTION_DISCHARGING)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
@@ -79,6 +98,12 @@ class ReminderReceiver : BroadcastReceiver() {
         val id = intent.getStringExtra("batch") ?: return
         val agent = intent.getStringExtra("agent") ?: return
         ReminderWorker.enqueue(context, agent, id, intent.action ?: return)
+        if (RoutineLog.enabled(context) && app.dotshermes.widget.TaskWidget.owner()?.id == agent) {
+            when (intent.action) {
+                "done" -> RoutineLog.record(context, "reminder_done")
+                "later", "tomorrow" -> RoutineLog.record(context, "reminder_later")
+            }
+        }
         context.getSystemService(android.app.NotificationManager::class.java).cancel("$agent/$id", 4)
     }
 }

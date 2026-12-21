@@ -140,6 +140,15 @@ fun AgentSettings(
                     var deviceOpen by remember(agentId) { mutableStateOf(false) }
                     LinkRow("Device access") { deviceOpen = true }
                     if (deviceOpen) app.dotshermes.device.DeviceAccessDialog(agentId) { deviceOpen = false }
+                    if (app.dotshermes.widget.TaskWidget.owner()?.id == agentId) {
+                        Hairline()
+                        var routineOpen by remember(agentId) { mutableStateOf(false) }
+                        LinkRow("Private routine log") { routineOpen = true }
+                        if (routineOpen) app.dotshermes.device.RoutineLogDialog(
+                            sharingChanged = { app.dotshermes.AppContainer.agents.repo(agentId).routineSharingChanged() },
+                            close = { routineOpen = false },
+                        )
+                    }
                 }
                 Hairline()
                 SoundPicker()

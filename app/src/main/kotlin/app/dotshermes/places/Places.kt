@@ -50,13 +50,19 @@ internal class Places(private val context: Context) {
     fun save(name: String, point: Point): Boolean {
         val before = this.point(name)
         val ok = store.edit().putString("name:$name", "${point.lat},${point.lng}").commit()
-        if (ok && before != point) PhoneHistory.save(context, "place_save", name)
+        if (ok && before != point) {
+            PhoneHistory.save(context, "place_save", name)
+            RoutinePlaces.changed(context, name)
+        }
         return ok
     }
     fun forget(name: String): Boolean {
         val exists = store.contains("name:$name")
         val ok = store.edit().remove("name:$name").commit()
-        if (ok && exists) PhoneHistory.save(context, "place_remove", name)
+        if (ok && exists) {
+            PhoneHistory.save(context, "place_remove", name)
+            RoutinePlaces.changed(context, name)
+        }
         return ok
     }
     fun rules() = store.all.mapNotNull { (key, data) ->
@@ -132,7 +138,7 @@ internal class Places(private val context: Context) {
         removed
     }
 
-    private fun unregister(id: String) {
+    internal fun unregister(id: String) {
         runCatching { LocationServices.getGeofencingClient(context).removeGeofences(listOf(id)) }
     }
 
@@ -171,7 +177,8 @@ internal class Places(private val context: Context) {
             val fence = Geofence.Builder().setRequestId(id).setCircularRegion(p.lat, p.lng, radius)
                 .setExpirationDuration(remaining ?: Geofence.NEVER_EXPIRE)
                 .setTransitionTypes(when {
-                    monitor != null -> Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_DWELL or Geofence.GEOFENCE_TRANSITION_EXIT
+                    monitor != null || id.startsWith(RoutinePlaces.PREFIX) ->
+                        Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_DWELL or Geofence.GEOFENCE_TRANSITION_EXIT
                     c.leave -> Geofence.GEOFENCE_TRANSITION_EXIT
                     else -> Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_DWELL
                 })
@@ -188,6 +195,10 @@ internal class Places(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun deliver(id: String, transition: Int, now: Long, crossing: Long = now,
                 trusted: Boolean = true, enqueue: (String, String, Long) -> Unit = { ref, event, at -> ReportCrossing.enqueue(context, ref, event, at) }) {
+        if (id.startsWith(RoutinePlaces.PREFIX)) {
+            if (trusted) RoutinePlaces.observe(context, id, transition, crossing)
+            return
+        }
         val rule = store.getString("rule:$id", null)?.let { Rule.decode(id, it) } ?: return
         val c = rule.command
         if (rule.monitor != null) {
@@ -265,6 +276,7 @@ class RestorePlaces(context: Context, params: WorkerParameters) : Worker(context
         val places = Places(applicationContext)
         val complete = CountDownLatch(1)
         var restored = false
+        RoutinePlaces.refresh(applicationContext, force = true)
         places.register(places.rules()) {
             restored = it
             complete.countDown()
@@ -275,7 +287,7 @@ class RestorePlaces(context: Context, params: WorkerParameters) : Worker(context
 
     companion object {
         fun enqueue(context: Context) {
-            if (Places(context).rules().isEmpty()) return
+            if (Places(context).rules().isEmpty() && !app.dotshermes.device.RoutineLog.enabled(context)) return
             WorkManager.getInstance(context).enqueueUniqueWork("restore-places", ExistingWorkPolicy.KEEP,
                 OneTimeWorkRequestBuilder<RestorePlaces>().build())
         }

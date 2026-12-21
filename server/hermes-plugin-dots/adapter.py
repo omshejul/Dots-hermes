@@ -1077,6 +1077,12 @@ class DotsAdapter(BasePlatformAdapter):
         if kind in ("place_result", "device_result", "draft_result") and hasattr(self, "places"):
             self.places.receive(ws, frame)
             return
+        if kind in ("hello", "routine_access"):
+            client = self._clients[ws]
+            # Rotate on every change so an in-flight read cannot outlive consent.
+            client["routines"] = object() if client.get("native") and frame.get("routines") is True else None
+            if kind == "routine_access":
+                return
         if kind == "hello":
             self._clients[ws]["reactions"] = frame.get("reactions") is True
             self._clients[ws]["device_info"] = frame.get("device_info") is True and self._clients[ws].get("web") is None
@@ -2361,6 +2367,9 @@ class DotsAdapter(BasePlatformAdapter):
             event = self._history.get(event_id)
             if event:
                 data["seq"] = str(event["seq"])
+                if chat == OWNER and event.get("personal_check"):
+                    data["personal_check"] = "true"
+                    data["ts"] = str(event["ts"])
             # FCM limits payload bytes, not characters (e.g. Marathi and emoji).
             data["body"] = data["body"].encode("utf-8")[:3000].decode("utf-8", "ignore")
         asyncio.ensure_future(self._push_sender.send(data))

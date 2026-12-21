@@ -68,6 +68,23 @@ internal class DeviceAccess(context: Context, private val agent: String) {
         args: JSONObject? = null,
     ): JSONObject {
         val out = JSONObject()
+        // Routine learning has its own opt-in. It never grants another device section.
+        if ("routines" in requested) {
+            val focus = args?.optString("focus", "all") ?: "all"
+            if (requested.size != 1 || focus !in routineFocus) return issue("invalid_sections")
+            if (!connected()) return issue("session_changed")
+            if (!RoutineLog.enabled(app)) return issue("sharing_off")
+            val summary = safely { RoutineLog.summary(app, focus) }
+            if (focus in setOf("all", "battery") && blocked("status", foreground()) == null) {
+                val battery = safely { app.battery() }
+                if (battery.has("percent") && blocked("status", foreground()) == null) {
+                    summary.put("battery_now", JSONObject(battery, arrayOf("percent", "charging")))
+                    prefs.edit().putLong("last-status", System.currentTimeMillis()).apply()
+                }
+            }
+            if (!connected() || !RoutineLog.enabled(app)) return issue("session_changed")
+            return out.put("routines", summary)
+        }
         // A picker can take time. Read the other values after the user returns.
         val image = if ("screen" in requested && connected() && blocked("screen", foreground()) == null)
             ScreenRequest(agent).ask() else null
@@ -124,6 +141,8 @@ internal class DeviceAccess(context: Context, private val agent: String) {
 
     companion object {
         val sections = setOf("status", "usage", "calls", "location", "places", "screen")
+        val requestSections = sections + "routines"
+        private val routineFocus = setOf("all", "places", "phone", "battery", "reminders", "responses")
         val backgroundSections = setOf("status", "usage", "calls")
         val options = sections + "background"
         private val unlocks = ConcurrentHashMap<String, Instant>()

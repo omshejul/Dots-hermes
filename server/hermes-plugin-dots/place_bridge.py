@@ -95,12 +95,64 @@ def call_status(result):
     return "unknown"
 
 
+ROUTINE_GROUPS = {
+    "phone": ("first_use", "last_use", "use_minutes"),
+    "battery": ("low_battery", "charging_start", "charging_end"),
+    "places": ("arrive_home", "leave_home", "arrive_work", "leave_work"),
+    "reminders": ("reminder_done", "reminder_later", "reminder_snoozed", "reminder_closed", "commitment_done"),
+    "responses": ("suggestion_replied", "suggestion_dismissed", "suggestion_unanswered", "suggestion_appreciated"),
+}
+
+
+def routine_summary(result, focus):
+    """Only fixed categories, counts and local clock times may reach the planner."""
+    data = result.get("routines")
+    if ("error" in result or not isinstance(data, dict) or "error" in data or data.get("window_days") != 30):
+        return {}
+    summary = {}
+    for period in ("weekday", "weekend", "exceptional", "today"):
+        bucket = data.get(period)
+        if not isinstance(bucket, dict):
+            continue
+        for group, names in ROUTINE_GROUPS.items():
+            rows = bucket.get(group)
+            if focus not in ("all", group) or not isinstance(rows, dict):
+                continue
+            for name in names:
+                row = rows.get(name)
+                if not isinstance(row, dict):
+                    continue
+                today = period == "today"
+                limits = {"events": 10000, "minutes": 1440} if today else {"events": 10000, "days": 30, "median_minutes": 1440}
+                fields = {k: row[k] for k, limit in limits.items() if type(row.get(k)) is int and 0 <= row[k] <= limit}
+                clock = "time" if today else "typical_time"
+                if isinstance(row.get(clock), str) and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", row[clock]):
+                    fields[clock] = row[clock]
+                if fields:
+                    summary.setdefault(period, {}).setdefault(group, {})[name] = fields
+    if "today" in summary and type(data.get("today_exceptional")) is bool:
+        summary["today_exceptional"] = data["today_exceptional"]
+    battery = data.get("battery_now")
+    if (focus in ("all", "battery") and isinstance(battery, dict) and type(battery.get("percent")) is int
+            and 0 <= battery["percent"] <= 100 and type(battery.get("charging")) is bool):
+        summary["battery_now"] = dict(percent=battery["percent"], charging=battery["charging"])
+    return dict(summary, window_days=30) if summary else {}
+
+
 class PlaceBridge:
     def __init__(self, adapter):
         self.adapter = adapter
         self.pending = {}
         self.review = None
         self.draft_turn = None
+
+    def routine_consent(self):
+        if "owner" in getattr(self.adapter, "_rooms", {}):
+            return None
+        phones = [c for ws, c in self.adapter._clients.items()
+                  if c.get("web") is None and c.get("device_info") and not ws.closed]
+        if len(phones) == 1 and phones[0].get("native"):
+            return phones[0].get("routines")
 
     def owner_turn(self, ws, event_id):
         client = self.adapter._clients.get(ws, {})
@@ -263,6 +315,13 @@ class PlaceBridge:
         if args.get("tool") == "remind_now":
             return await self.adapter.reminders.immediate(args)
         device = args.get("tool") == "get_device_info"
+        routines = device and "routines" in args.get("sections", [])
+        if routines:
+            consent = self.routine_consent()
+            focus = args.get("focus", "all")
+            if (not consent or args["sections"] != ["routines"] or focus not in ("all", *ROUTINE_GROUPS)
+                    or args.keys() - {"tool", "sections", "focus"}):
+                return {"error": "Routine summary unavailable."}
         checking_call = device and "calls" in args.get("sections", [])
         if checking_call and ("owner" in getattr(self.adapter, "_rooms", {}) or
                               args != call_request(args.get("call_number"), args.get("call_since_ms"))):
@@ -340,6 +399,11 @@ class PlaceBridge:
                         "instruction": "No send confirmed. Stop here. Do not retry or switch tools."}
             if device:
                 result = await asyncio.wait_for(future, 80 if "screen" in args["sections"] else 22)
+                if routines:
+                    if self.routine_consent() is not consent:
+                        return {"error": "Routine sharing changed."}
+                    return {"routines": routine_summary(result, focus)}
+                result.pop("routines", None)
                 if checking_call:
                     status = "unknown" if "owner" in getattr(self.adapter, "_rooms", {}) else call_status(result)
                     return {"calls": {"status": status}}

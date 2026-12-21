@@ -85,7 +85,13 @@ class AgentStore(private val context: Context) {
         val previous = TaskWidget.owner(_agents.value)?.config
         _agents.update(transform)
         prefs.edit().putString(KEY_LIST, encode(_agents.value)).apply()
-        if (previous != TaskWidget.owner(_agents.value)?.config) TaskWidget.reset(context)
+        if (previous != TaskWidget.owner(_agents.value)?.config) {
+            TaskWidget.reset(context)
+            if (previous != null) {
+                app.dotshermes.device.RoutineLog.enable(context, false)
+                app.dotshermes.places.RoutinePlaces.refresh(context)
+            }
+        }
     }
 
     private fun load(context: Context): List<AgentLink> {
