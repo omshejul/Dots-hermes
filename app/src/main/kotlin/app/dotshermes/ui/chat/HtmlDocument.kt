@@ -60,34 +60,39 @@ internal fun htmlTheme(palette: DotPalette, dark: Boolean = Ink.dark, fontScale:
 
 // Apply the same CSS to saved cards and script-free notifications. Override hardcoded
 // page and prose styles, including inline declarations, without rewriting the source.
-private const val PROSE = ":where(:not(svg,svg *,[role=img],[role=img] *,.chart,.chart *,.plot,.plot *))"
+private const val GRAPHIC = ":is(svg,[role=img],.chart,.plot,.graph,.bar)"
+private const val PROSE = ":where(:not($GRAPHIC,$GRAPHIC *))"
 private val cardStyles = """
     html,body {
       margin:0 !important; min-height:0 !important; height:auto !important;
       background:var(--background) !important; color:var(--foreground) !important;
       overflow-wrap:anywhere; box-sizing:border-box;
     }
-    body,body > :is(main,article,section:only-child,div:only-child,.card,.wrap,.container)$PROSE {
+    body,body > :is(main,article,section:only-child,div:only-child,.card,.wrap,.container,.page)$PROSE {
       margin:0 !important; padding:0 !important; width:auto !important; max-width:100% !important;
       background:transparent !important; border:none !important; box-shadow:none !important;
       color:var(--foreground) !important; font:1rem/1.4 var(--font-sans) !important;
     }
-    :is(header,footer,main,article,section,.card,.wrap,.container,.row,.item,ol,ul,li,table,th,td,
+    :where(div,span,em,time):where(:not(:empty))$PROSE {
+      color:inherit !important; background-color:transparent !important; font-family:inherit !important;
+    }
+    :is(header,footer,main,article,section,.card,.wrap,.container,.page,.row,.item,ol,ul,li,table,th,td,
         h1,h2,h3,h4,h5,h6,p,blockquote,address,dl,dd,dt,strong,b)$PROSE {
       color:var(--foreground) !important; background-color:transparent !important;
       font-family:var(--font-sans) !important; border-color:var(--border) !important;
     }
-    :is(h1,h2,h3,h4,h5,h6)$PROSE {
+    :where(h1,h2,h3,h4,h5,h6,.title)$PROSE {
       font-size:1rem !important; font-weight:700 !important; line-height:1.25 !important;
-      margin:14px 0 0 !important; text-wrap:balance;
+      margin:0 !important; text-wrap:balance;
     }
-    h1$PROSE {font-size:1.25rem !important; margin:0 !important}
-    :is(p,small,figcaption,dd,.desc,.description,.sub,.subtitle,.muted,.note,.meta)$PROSE {
+    h1$PROSE,:is(body,header,main,article,.card) > .title$PROSE {font-size:1.25rem !important}
+    :is(h2,h3,h4,h5,h6)$PROSE {margin-top:14px !important}
+    :is(p,small,figcaption,dd,.desc,.description,.sub,.subtitle,.muted,.note,.meta,li > strong + span)$PROSE {
       font-size:.9375rem !important; line-height:1.4 !important; color:var(--muted-foreground) !important;
     }
     p$PROSE {margin:6px 0 0 !important}
     :is(li,.item,.row,section) p$PROSE {margin-top:2px !important}
-    :is(ol,ul)$PROSE {padding:0 0 0 1.45rem !important; margin:0 !important}
+    :is(ol,ul)$PROSE {padding:0 !important; padding-inline-start:1.45rem !important; margin:0 !important}
     li$PROSE {padding:10px 0 10px 3px !important; margin:0 !important; border:none !important}
     li + li$PROSE {border-top:1px solid var(--border) !important}
     li$PROSE::marker,:is(.num,.number,.rank,.marker,.idx)$PROSE {

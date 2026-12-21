@@ -1,10 +1,20 @@
 package app.dotshermes.ui.chat
 
+import android.app.Application
+import android.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.ColorUtils
 import app.dotshermes.data.model.MessageContent
+import app.dotshermes.ui.theme.DotPalettes
+import app.dotshermes.ui.theme.Ink
+import app.dotshermes.ui.theme.hex
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 class HtmlDocumentTest {
     @get:Rule val files = TemporaryFolder()
@@ -53,6 +63,29 @@ class HtmlDocumentTest {
         assertTrue(document.contains("onclick=&quot;this.remove()&quot;"))
     }
 
+    @Test fun allViewsThemeLegacyMarkupWithoutRewritingItsData() {
+        val source = """<style>body{background:white;color:black}</style>
+            <article style="background:#fff"><h1 style="color:#123">Inbox</h1>
+            <ol><li><strong>Offers</strong><p>Promotions</p></li></ol>
+            <svg viewBox="0 0 5 5"><path fill="#5a4" d="M0 0H5V5Z"/></svg></article>"""
+        val inline = htmlDocument(source, "", inline = true)
+        val viewer = htmlDocument(source, "")
+        val notification = notificationDocument(source, "")
+        for (page in listOf(inline, viewer, notification)) {
+            assertTrue(page.contains("background:var(--background) !important"))
+            assertTrue(page.contains("color:var(--foreground) !important"))
+            assertTrue(page.contains("color:var(--muted-foreground) !important"))
+            assertTrue(page.contains("::marker"))
+            assertTrue(page.contains("color:var(--accent) !important"))
+            assertTrue(page.contains(source.replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")))
+        }
+        assertTrue(inline.contains("html[data-more-below]::after"))
+        assertTrue(inline.contains("root.scrollHeight - scrollY &gt; innerHeight + 1"))
+        assertTrue(inline.contains("pointer-events:none"))
+        for (page in listOf(viewer, notification)) assertFalse(page.contains("html[data-more-below]::after"))
+        assertFalse(notification.contains("&lt;script&gt;"))
+    }
+
     @Test fun boundedHeightOnly() {
         for (height in listOf(80, 320, 2000, 20000)) assertEquals(height, htmlHeight("height:$height"))
         for (text in listOf(null, "", "320", "height:", "height:-1", "height:79", "height:20001",
@@ -83,5 +116,27 @@ class HtmlDocumentTest {
         assertThrows(java.nio.charset.CharacterCodingException::class.java) { readHtmlAttachment(file, 0) }
         file.writeBytes(ByteArray(MAX_HTML_BYTES + 1))
         assertNull(readHtmlAttachment(file, 0))
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class HtmlThemeTest {
+    @Test fun explicitModeAndScaleUseChatColorsWithoutChangingTheAppTheme() {
+        val original = Ink.dark
+        for (dark in listOf(true, false)) {
+            val surface = Ink.agentBubble(dark)
+            for (palette in DotPalettes.all) {
+                val css = htmlTheme(palette, dark, fontScale = 1.25f)
+                assertTrue(css.contains("--background:${surface.hex()}"))
+                assertTrue(css.contains("--foreground:${Ink.primary(dark).hex()}"))
+                assertTrue(css.contains("font-size:20.0px"))
+                for (token in listOf("accent", "muted-foreground")) {
+                    val color = Color.parseColor(css.substringAfter("--$token:").take(7))
+                    assertTrue("$token on ${palette.id}", ColorUtils.calculateContrast(color, surface.toArgb()) >= 4.5)
+                }
+                assertEquals(original, Ink.dark)
+            }
+        }
     }
 }
