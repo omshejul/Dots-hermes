@@ -95,6 +95,16 @@
         </receiver>
         <receiver android:name=".push.ReminderReceiver" android:exported="false" />
         <activity android:name=".push.ReminderActivity" android:exported="false" />
+        <activity android:name=".attach.ShareActivity" android:exported="true"
+            android:theme="@style/Theme.DotsHermes.Widget" android:windowSoftInputMode="adjustResize"
+            android:excludeFromRecents="true" android:taskAffinity="com.omshejul.dots.share">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
         <activity
             android:name=".MainActivity"
             android:theme="@style/LaunchSky"

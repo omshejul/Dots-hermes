@@ -387,6 +387,14 @@ class GatewayChatRepository(
             saved, photos, replyTo = replyTo, dismissPreview = dismissPreview)
     }
 
+    // Sharesheet confirmation targets the displayed private pairing, even if a room is open.
+    // It cannot supply a review marker or use the typed-composer consent path.
+    internal fun sendShared(link: GatewayConfig, body: MessageContent, saved: (Boolean) -> Unit) {
+        require(body is MessageContent.Text || body is MessageContent.File)
+        startSaved(link)
+        enqueue(MAIN_CHAT, body, saved, privateTo = link)
+    }
+
     internal fun failedImport(chat: String, name: String, caption: String, tooLarge: Boolean,
                               album: Boolean = false, replyTo: String? = null, dismissPreview: Boolean = false, saved: (Boolean) -> Unit) =
         enqueue(chat, MessageContent.File(name, "application/octet-stream", 0, caption = caption), saved,
@@ -395,14 +403,15 @@ class GatewayChatRepository(
     private fun enqueue(chat: String, body: MessageContent, saved: (Boolean) -> Unit = {},
                         album: List<File> = emptyList(), visibleReview: String? = null,
                         failure: SendFailure? = null, failedAlbum: Boolean = false, replyTo: String? = null,
-                        dismissPreview: Boolean = false) {
+                        dismissPreview: Boolean = false, privateTo: GatewayConfig? = null) {
         val message = userMessage(body).copy(replyTo = replyTo, failure = failure, album = failedAlbum || album.isNotEmpty(),
             delivery = if (failure == null) Delivery.Sending else Delivery.Failed)
-        val room = chats.value[chat]?.room.orEmpty()
+        val room = if (privateTo == null) chats.value[chat]?.room.orEmpty() else emptyList()
         val owner = config
         scope.launch(serial) {
             try {
                 check(owner != null && config === owner && !retired)
+                check(privateTo == null || privateTo == owner)
                 check(chat == MAIN_CHAT || _dots.value.any { it.id == chat })
                 check(body !is MessageContent.Text || body.text.isNotBlank())
                 if (dismissPreview) previews.dismiss(message.id)

@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openChatFrom(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_SEND_MULTIPLE) return
         // L'agent d'abord (sa conversation est choisie sur sa propre connexion, pas sur celle affichée).
         val agent = intent?.getStringExtra(Notifications.EXTRA_AGENT)
         val chat = intent?.getStringExtra(Notifications.EXTRA_CHAT)

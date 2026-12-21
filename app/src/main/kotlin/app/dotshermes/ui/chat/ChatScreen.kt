@@ -215,6 +215,7 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     var uploading by remember { mutableStateOf(false) }
     var menu by remember(agent, activeChat) { mutableStateOf<MessageTarget?>(null) }
+    var followUp by remember(agent, activeChat) { mutableStateOf<Pair<ChatMessage, FollowUp>?>(null) }
     val repo = remember(agent, connection?.demo) { agent?.takeUnless { connection?.demo == true }?.let(AppContainer.agents::repo) }
     val receipts = repo?.receipts
     val nav = remember(repo, activeChat) { ChatNavigation(receipts, activeChat) }
@@ -409,7 +410,7 @@ fun ChatScreen(
     val composerHeight = with(LocalDensity.current) { composerHeightPx.toDp() }
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val visible = canRead && focused && lifecycle == androidx.lifecycle.Lifecycle.State.RESUMED &&
-        menu == null && !roomSheetOpen && !attachmentsOpen && photo == null &&
+        menu == null && followUp == null && !roomSheetOpen && !attachmentsOpen && photo == null &&
         nav.browser == null && !selecting && nav.destination == null
 
     JumpToMessage(nav, timeline.rows, listState, headerHeightPx, cursor, more, online, onLoadOlder)
@@ -773,6 +774,8 @@ fun ChatScreen(
             val owner = agent
             val seq = target.message.seq
             MessageActions(target, nav,
+                onFollowUp = if (state.room.isNotEmpty() || committing || uploading) null
+                    else ({ followUp = target.message to it }),
                 onReport = if (onReport == null || target.message.speaker != null) null else ({ onReport(target.message) }),
                 onDelete = if (owner == null || receipts == null || seq == null) null else ({
                     nav.delete(listOf(target.message))
@@ -781,6 +784,20 @@ fun ChatScreen(
                 onReact = { onReact(target.message.id, it) },
                 onReply = { beginReply(target.message) },
             )
+        }
+    }
+    followUp?.let { (target, action) ->
+        val request = remember(target, action, state.rows) { action.request(target, state.rows) }
+        if (request == null || state.room.isNotEmpty()) {
+            LaunchedEffect(target) { followUp = null }
+        } else FollowUpDialog(action, target, request, dismiss = { followUp = null }) { done ->
+            // A separate follow-up never inherits the draft, quote or a visible review.
+            fun saved(ok: Boolean) {
+                done(ok)
+                if (ok) sentReply()
+            }
+            if (onQueue != null) onQueue(request, null, target.remoteId, true, ::saved)
+            else { onSend(request); saved(true) }
         }
     }
     if (roomSheetOpen) {

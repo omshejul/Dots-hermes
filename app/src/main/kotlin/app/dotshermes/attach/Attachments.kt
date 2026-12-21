@@ -14,6 +14,8 @@ import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import app.dotshermes.R
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -22,6 +24,10 @@ import java.util.UUID
 const val MAX_ATTACHMENT_BYTES = 20L * 1024 * 1024
 
 class ImportedFile(val file: File, val name: String, val mime: String)
+
+internal class AttachmentTooLarge : java.io.IOException()
+private val unsafeName = Regex("""[/\\\p{Cc}\p{Cf}]""")
+private val contentType = Regex("""[a-z0-9.+_-]+/[a-z0-9.+_-]+""")
 
 /**
  * Pièces jointes côté appareil : copie des fichiers choisis dans le stockage privé (le contenu
@@ -33,54 +39,64 @@ class Attachments(private val context: Context) {
     suspend fun import(uri: Uri, onTooBig: () -> Unit): ImportedFile? = import(uri, {}, onTooBig)
 
     suspend fun import(uri: Uri, onName: (String) -> Unit, onTooBig: () -> Unit): ImportedFile? = withContext(Dispatchers.IO) {
-        val resolver = context.contentResolver
-        var name = context.getString(R.string.file_default_name)
-        var size = -1L
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-            if (c.moveToFirst()) {
-                name = c.getString(0)?.takeIf { it.isNotBlank() } ?: name
-                size = if (c.isNull(1)) -1 else c.getLong(1)
-            }
-        }
-        onName(name)
-        if (size > MAX_ATTACHMENT_BYTES) {
+        val imported = try {
+            copyInto(uri, File(context.filesDir, "attachments"), onName)
+        } catch (_: AttachmentTooLarge) {
             withContext(Dispatchers.Main) { onTooBig() }
             return@withContext null
+        } catch (_: java.io.IOException) {
+            return@withContext null
         }
-        val mime = resolver.getType(uri) ?: "application/octet-stream"
-        val dir = File(context.filesDir, "attachments/${UUID.randomUUID()}").apply { mkdirs() }
-        val target = File(dir, name.replace('/', '_'))
-        val copied = runCatching {
-            resolver.openInputStream(uri)?.use { input ->
+        // Only the in-app camera path may remove a provider's original.
+        if (uri.authority == "${context.packageName}.files" && uri.pathSegments.firstOrNull() == "camera") {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+        }
+        imported
+    }
+
+    /** Call on IO. The provider can omit SIZE or lie about it. Stop at the limit even for pipes. */
+    internal suspend fun copyInto(uri: Uri, root: File, onName: (String) -> Unit = {}): ImportedFile {
+        val resolver = context.contentResolver
+        val fallback = context.getString(R.string.file_default_name)
+        var name = fallback
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val size = c.getColumnIndex(OpenableColumns.SIZE)
+                val index = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) name = c.getString(index).orEmpty().take(120).replace(unsafeName, "_").trim(' ', '.')
+                    .takeIf { it.isNotBlank() && it.toByteArray().size <= 240 } ?: fallback
+                onName(name)
+                if (size >= 0 && !c.isNull(size) && c.getLong(size) > MAX_ATTACHMENT_BYTES) throw AttachmentTooLarge()
+            }
+        }
+        val mime = resolver.getType(uri)?.lowercase()?.takeIf { it.length <= 127 && contentType.matches(it) }
+            ?: "application/octet-stream"
+        val dir = File(root, UUID.randomUUID().toString())
+        if (!dir.mkdirs()) throw java.io.IOException()
+        val target = File(dir, name)
+        var copied = false
+        try {
+            val stream = resolver.openInputStream(uri) ?: throw java.io.IOException()
+            stream.use { input ->
                 target.outputStream().use { output ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var written = 0L
-                    while (written <= MAX_ATTACHMENT_BYTES) {
+                    var total = 0L
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
                         val count = input.read(buffer)
                         if (count < 0) break
+                        if (count == 0) throw java.io.IOException()
+                        total += count
+                        if (total > MAX_ATTACHMENT_BYTES) throw AttachmentTooLarge()
                         output.write(buffer, 0, count)
-                        written += count
                     }
+                    if (total == 0L) throw java.io.IOException()
                 }
             }
-        }.isSuccess && target.length() > 0L
-        when {
-            !copied -> {
-                dir.deleteRecursively()
-                null
-            }
-            target.length() > MAX_ATTACHMENT_BYTES -> {
-                dir.deleteRecursively()
-                withContext(Dispatchers.Main) { onTooBig() }
-                null
-            }
-            else -> {
-                // Delete only our own temporary camera output, after the private copy succeeds.
-                if (uri.authority == "${context.packageName}.files" && uri.pathSegments.firstOrNull() == "camera") {
-                    runCatching { resolver.delete(uri, null, null) }
-                }
-                ImportedFile(target, name, mime)
-            }
+            copied = true
+            return ImportedFile(target, name, mime)
+        } finally {
+            if (!copied) dir.deleteRecursively()
         }
     }
 

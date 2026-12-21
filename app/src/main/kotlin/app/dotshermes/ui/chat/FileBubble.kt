@@ -166,7 +166,7 @@ fun FileBubble(
     }
 }
 
-private fun fileIcon(mime: String, name: String): ImageVector = when {
+internal fun fileIcon(mime: String, name: String): ImageVector = when {
     mime == "application/pdf" || name.endsWith(".pdf", true) -> Icons.Rounded.PictureAsPdf
     mime.startsWith("image/") -> Icons.Rounded.Image
     mime.startsWith("video/") -> Icons.Rounded.Movie
