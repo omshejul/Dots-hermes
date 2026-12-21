@@ -165,6 +165,7 @@ class WorkActivity(IsolatedAsyncioTestCase):
         await self.begin()
         a = self.a
         timer = a._work_timer
+        a.platform = NS(value="dots")
         a._runner = a._usage_task = None
         a._clients, a._mark_disconnected = {}, Mock()
         a._work_loop = asyncio.create_task(asyncio.sleep(60))

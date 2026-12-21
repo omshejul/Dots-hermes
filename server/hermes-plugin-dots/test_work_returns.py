@@ -198,32 +198,35 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.assertEqual(await d.ready_jobs(self.db, self.now), {})
         self.assert_quiet()
 
-    async def test_cancel_while_composing_revokes_delivery_without_a_new_message(self):
+    async def interrupt_composition(self, interrupt):
         await self.request_work()
+        entered, release = asyncio.Event(), threading.Event()
         loop = asyncio.get_running_loop()
 
-        def cancel_before_return(*args):
-            loop.call_soon_threadsafe(d.cancel_requested, self.db, self.turn)
+        def blocked(*args):
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(5):
+                raise TimeoutError
             return self.answer
 
-        self.compose.side_effect = cancel_before_return
-        await d.return_one(self.r)
+        self.compose.side_effect = blocked
+        task = asyncio.create_task(d.return_one(self.r))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=3)
+            interrupt()
+        finally:
+            release.set()
+            await task
+
+    async def test_cancel_while_composing_revokes_delivery_without_a_new_message(self):
+        await self.interrupt_composition(lambda: d.cancel_requested(self.db, self.turn))
         self.now += 60
         await d.return_one(self.r)
         self.compose.assert_called_once()
         self.assert_quiet()
 
     async def test_reset_during_composition_cannot_restore_reply(self):
-        await self.request_work()
-        loop = asyncio.get_running_loop()
-
-        def reset_before_return(*args):
-            # Schedule the reset on SQLite's own thread before the worker returns its draft.
-            loop.call_soon_threadsafe(self.hist.clear_owner)
-            return self.answer
-
-        self.compose.side_effect = reset_before_return
-        await d.return_one(self.r)
+        await self.interrupt_composition(self.hist.clear_owner)
         self.compose.assert_called_once()
         self.assertEqual(self.db.execute("SELECT count(*) FROM work_jobs").fetchone(), (0,))
         self.assert_quiet()
