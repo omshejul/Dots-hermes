@@ -67,7 +67,7 @@ private fun drawCard(width: Int, height: Int, background: Int, draw: (Canvas) ->
     return bitmap
 }
 
-private fun Bitmap.hasContent(): Boolean {
+internal fun Bitmap.hasContent(): Boolean {
     val first = getPixel(0, 0)
     val row = IntArray(width)
     for (y in height - 1 downTo 0) {

@@ -1,6 +1,7 @@
 package app.dotshermes.push
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -12,6 +13,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.os.Build
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
@@ -22,6 +24,7 @@ import app.dotshermes.AppContainer
 import app.dotshermes.LauncherIcon
 import app.dotshermes.MainActivity
 import app.dotshermes.R
+import app.dotshermes.ui.chat.notificationCardText
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.displayName
 import app.dotshermes.data.AgentStore
@@ -58,13 +61,15 @@ object Notifications {
      * Message d'un dot. Tous les dots partagent un seul fil de notification, chacun sous son nom :
      * [title] vient du gateway pour un sous-dot (vide pour le principal, dont le nom est choisi ici).
      */
-    fun showAgentMessage(context: Context, agent: String, kind: String, body: String, chat: String = MAIN_CHAT, title: String = "", count: Int = 1, seq: Long = 0) {
+    fun showAgentMessage(context: Context, agent: String, kind: String, body: String, chat: String = MAIN_CHAT, title: String = "", count: Int = 1, seq: Long = 0): String? {
+        val card = if (kind == "message") notificationCardText(body) else null
         val text = when (kind) {
             "approval" -> "🔐 $body"
             "clarify" -> "❓ $body"
-            else -> body
+            else -> card?.caption ?: body.take(1500)
         }.replace(MarkdownMarks, "")
         post(context, agent, alert = true, chat = chat, count = count, seq = seq) { style -> style.addMessage(text, System.currentTimeMillis(), sender(context, agent, chat, title)) }
+        return card?.html
     }
 
     /** La réponse rapide s'ajoute au fil de la notification, sans re-sonner. */
@@ -78,7 +83,7 @@ object Notifications {
         else 0x40000000 or ("$agent/$chat".hashCode() and 0x3fffffff)
 
     @android.annotation.SuppressLint("MissingPermission")
-    fun readThrough(context: Context, agent: String, chat: String, seq: Long, remaining: Int, exact: Boolean = false) {
+    @Synchronized fun readThrough(context: Context, agent: String, chat: String, seq: Long, remaining: Int, exact: Boolean = false) {
         val manager = context.getSystemService(NotificationManager::class.java)
         val id = conversationId(agent, chat)
         if (remaining == 0) {
@@ -87,10 +92,17 @@ object Notifications {
         }
         val notification = manager.activeNotifications.firstOrNull { it.id == id }?.notification ?: return
         if (!canNotify(context)) return
-        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
-        style?.messages?.removeAll { it.extras.getLong("seq") in (if (exact) seq..seq else 1..seq) }
+        val style = conversation(notification) ?: return
+        val picture = notification.extras.containsKey(HISTORY)
+        val last = style.messages.lastOrNull()
+        style.messages.removeAll { it.extras.getLong("seq") in (if (exact) seq..seq else 1..seq) }
         val builder = NotificationCompat.Builder(context, notification).setNumber(remaining).setOnlyAlertOnce(true)
-        if (style != null) builder.setStyle(style)
+        if (picture && last != null && last === style.messages.lastOrNull()) {
+            builder.extras.putBundle(HISTORY, Bundle().also(style::addCompatExtras))
+        } else {
+            builder.extras.remove(HISTORY)
+            builder.setStyle(style)
+        }
         manager.notify(id, builder.build())
     }
 
@@ -195,7 +207,7 @@ object Notifications {
     )
 
     /** [chat] : conversation du dernier message ; « Répondre » et l'ouverture de l'app y mènent. */
-    private fun post(context: Context, agent: String, alert: Boolean, chat: String, count: Int? = null, seq: Long = 0, add: (NotificationCompat.MessagingStyle) -> Unit) {
+    @Synchronized private fun post(context: Context, agent: String, alert: Boolean, chat: String, count: Int? = null, seq: Long = 0, add: (NotificationCompat.MessagingStyle) -> Unit) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
@@ -252,7 +264,48 @@ object Notifications {
     private fun currentStyle(context: Context, id: Int): NotificationCompat.MessagingStyle? {
         val active = context.getSystemService(NotificationManager::class.java).activeNotifications
             .firstOrNull { it.id == id } ?: return null
-        return NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(active.notification)
+        return conversation(active.notification)
+    }
+
+    // BigPicture and MessagingStyle are mutually exclusive. Save the sanitized thread
+    // with the picture so the next reply and partial reads retain previous messages.
+    private const val HISTORY = "menaka.messaging"
+    private fun conversation(notification: Notification): NotificationCompat.MessagingStyle? {
+        val saved = notification.extras.getBundle(HISTORY)
+        val source = if (saved == null) notification else Notification().apply { extras = saved }
+        return NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(source)
+    }
+
+    private fun pendingCard(context: Context, id: Int, seq: Long): Pair<Notification, NotificationCompat.MessagingStyle>? {
+        if (!canNotify(context) || seq <= 0) return null
+        val current = context.getSystemService(NotificationManager::class.java).activeNotifications
+            .firstOrNull { it.id == id && it.tag == null }?.notification ?: return null
+        if (current.extras.containsKey(HISTORY)) return null
+        val thread = conversation(current) ?: return null
+        if (thread.messages.lastOrNull()?.extras?.getLong("seq") != seq) return null
+        return current to thread
+    }
+
+    internal fun awaitingCard(context: Context, agent: String, chat: String, seq: Long) =
+        pendingCard(context, conversationId(agent, chat), seq) != null
+
+    @android.annotation.SuppressLint("MissingPermission")
+    @Synchronized internal fun showCardPicture(context: Context, agent: String, chat: String, seq: Long, image: Bitmap): Boolean {
+        val id = conversationId(agent, chat)
+        val (notification, style) = pendingCard(context, id, seq) ?: return false
+        val last = style.messages.last()
+        val builder = NotificationCompat.Builder(context, notification)
+            .setContentTitle(last.person?.name).setContentText(last.text)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
+            .setStyle(NotificationCompat.BigPictureStyle().bigPicture(image)
+                .setSummaryText(last.text).setContentDescription(last.text))
+        builder.extras.putBundle(HISTORY, Bundle().also(style::addCompatExtras))
+        return try {
+            context.getSystemService(NotificationManager::class.java).notify(id, builder.build())
+            true
+        } catch (_: RuntimeException) {
+            false // Keep the caption if the system rejects a bitmap.
+        }
     }
 
     private fun me(context: Context) = Person.Builder().setName(context.getString(R.string.notif_me)).setKey("me").build()

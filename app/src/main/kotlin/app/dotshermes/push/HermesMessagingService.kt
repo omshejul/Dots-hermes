@@ -54,7 +54,8 @@ class HermesMessagingService : FirebaseMessagingService() {
             if (message.data["chat"].orEmpty().ifEmpty { MAIN_CHAT } == MAIN_CHAT)
                 app.dotshermes.widget.TaskWidget.refresh(this)
             AppContainer.agents.repo(agent).receipts.incoming(
-                message.data["chat"].orEmpty().ifEmpty { MAIN_CHAT }, seq, body, message.data["title"].orEmpty())
+                message.data["chat"].orEmpty().ifEmpty { MAIN_CHAT }, seq, body, message.data["title"].orEmpty(),
+                cardId = id.takeIf { it.isNotBlank() && message.data["html_card"] == "true" })
             return
         }
         if (AppContainer.inForeground) return
