@@ -6,7 +6,6 @@ import app.dotshermes.data.model.Delivery
 import app.dotshermes.data.model.MessageContent
 import app.dotshermes.data.model.Sender
 import app.dotshermes.push.ChatReceipts
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -139,11 +138,7 @@ internal fun sharedUrls(body: String): List<String> {
                 val unmatched = (url.count { it == ')' } - url.count { it == '(' }).coerceAtLeast(0)
                 url = url.dropLast(minOf(url.takeLastWhile { it == ')' }.length, unmatched))
             }
-            if (url.startsWith("www.", true)) url = "https://$url"
-            if ('\\' in url || '@' in url.substringAfter("://").substringBefore('/')) continue
-            val parsed = url.toHttpUrlOrNull() ?: continue
-            // Keep signed URLs byte-for-byte. Only explicit taps can open them.
-            if (parsed.host.trimEnd('.') != "www") links += url
+            webTarget(url)?.let(links::add)
         }
     }
     return links.toList()

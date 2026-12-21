@@ -154,13 +154,13 @@ internal suspend fun importAlbum(context: Context, photos: List<Uri>): List<File
     files
 }
 
-suspend fun sendAlbum(context: Context, agent: String, photos: List<Uri>, caption: String, replyTo: String? = null) = withContext(Dispatchers.IO) {
+suspend fun sendAlbum(context: Context, agent: String, photos: List<Uri>, caption: String, replyTo: String? = null, dismissPreview: Boolean = false) = withContext(Dispatchers.IO) {
     val repo = app.dotshermes.AppContainer.agents.repo(agent)
     val files = importAlbum(context, photos)
     val committed = kotlinx.coroutines.CompletableDeferred<Boolean>()
     if (files == null) {
         repo.failedImport(app.dotshermes.data.model.MAIN_CHAT, context.getString(R.string.delivery_album),
-            caption, tooLarge = false, album = true, replyTo = replyTo) { committed.complete(it) }
-    } else repo.sendAlbum(files, caption, replyTo) { committed.complete(it) }
+            caption, tooLarge = false, album = true, replyTo = replyTo, dismissPreview = dismissPreview) { committed.complete(it) }
+    } else repo.sendAlbum(files, caption, replyTo, dismissPreview) { committed.complete(it) }
     committed.await().also { if (!it) files?.firstOrNull()?.parentFile?.deleteRecursively() }
 }

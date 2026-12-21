@@ -283,6 +283,7 @@ internal object GatewayProtocol {
             seq = event.optLong("seq", 0).takeIf { it > 0 },
             speaker = speakerOf(event),
             speakerName = speakerOf(event, "speaker_name"),
+            clientId = (event.opt("client_id") as? String)?.takeIf { sender == Sender.User },
             replyTo = (event.opt("reply_to") as? String)?.takeIf {
                 sender == Sender.User && it.isNotBlank() && it.length <= 256 && it != id
             },

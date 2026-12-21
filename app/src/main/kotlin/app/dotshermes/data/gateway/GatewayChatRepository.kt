@@ -110,6 +110,11 @@ class GatewayChatRepository(
     private val localAgent: String = app.dotshermes.data.AgentStore.PRIMARY_ID,
 ) : ChatRepository {
 
+    internal val previews = LinkPreviews(context.getSharedPreferences("link-previews-$localAgent", Context.MODE_PRIVATE), scope) { frame ->
+        !retired && shown && foreground && (_connection.value as? ConnectionState.Connected)?.online == true &&
+            socket?.send(frame) == true
+    }
+
     private val _scheduled = MutableStateFlow<List<ScheduledReminder>?>(null)
     val scheduled = _scheduled.asStateFlow()
 
@@ -249,6 +254,7 @@ class GatewayChatRepository(
 
     internal fun forget(link: GatewayConfig) {
         retired = true
+        previews.forget()
         scope.launch(serial) { LocalChat.open(context, localAgent, link).forget() }
     }
 
@@ -285,6 +291,7 @@ class GatewayChatRepository(
     }
 
     private fun resetChats() {
+        previews.reset()
         chats.value = mapOf(MAIN_CHAT to ChatData())
         _activeChat.value = MAIN_CHAT
         _dots.value = emptyList()
@@ -357,8 +364,8 @@ class GatewayChatRepository(
 
     override fun send(text: String, replyTo: String?) = enqueue(_activeChat.value, MessageContent.Text(text), replyTo = replyTo)
 
-    internal fun sendTyped(chat: String, text: String, visible: String?, replyTo: String? = null, saved: (Boolean) -> Unit) =
-        enqueue(chat, MessageContent.Text(text), saved, visibleReview = visible, replyTo = replyTo)
+    internal fun sendTyped(chat: String, text: String, visible: String?, replyTo: String? = null, dismissPreview: Boolean = false, saved: (Boolean) -> Unit) =
+        enqueue(chat, MessageContent.Text(text), saved, visibleReview = visible, replyTo = replyTo, dismissPreview = dismissPreview)
 
     internal fun sendTo(chat: String, text: String, saved: (Boolean) -> Unit = {}) =
         enqueue(chat, MessageContent.Text(text), saved)
@@ -370,24 +377,25 @@ class GatewayChatRepository(
         enqueue(_activeChat.value, MessageContent.File(name, mime, file.length(), localPath = file.path, caption = caption), replyTo = replyTo)
 
     internal fun sendAttachment(chat: String, file: File, name: String, mime: String, caption: String,
-                                replyTo: String? = null, saved: (Boolean) -> Unit) =
-        enqueue(chat, MessageContent.File(name, mime, file.length(), file.path, caption), saved, replyTo = replyTo)
+                                replyTo: String? = null, dismissPreview: Boolean = false, saved: (Boolean) -> Unit) =
+        enqueue(chat, MessageContent.File(name, mime, file.length(), file.path, caption), saved, replyTo = replyTo, dismissPreview = dismissPreview)
 
-    internal fun sendAlbum(photos: List<File>, caption: String, replyTo: String? = null, saved: (Boolean) -> Unit) {
+    internal fun sendAlbum(photos: List<File>, caption: String, replyTo: String? = null, dismissPreview: Boolean = false, saved: (Boolean) -> Unit) {
         require(photos.size in 2..10)
         val first = photos.first()
         enqueue(MAIN_CHAT, MessageContent.File(first.name, "image/jpeg", first.length(), first.path, caption),
-            saved, photos, replyTo = replyTo)
+            saved, photos, replyTo = replyTo, dismissPreview = dismissPreview)
     }
 
     internal fun failedImport(chat: String, name: String, caption: String, tooLarge: Boolean,
-                              album: Boolean = false, replyTo: String? = null, saved: (Boolean) -> Unit) =
+                              album: Boolean = false, replyTo: String? = null, dismissPreview: Boolean = false, saved: (Boolean) -> Unit) =
         enqueue(chat, MessageContent.File(name, "application/octet-stream", 0, caption = caption), saved,
-            failure = if (tooLarge) SendFailure.TooLarge else SendFailure.Unavailable, failedAlbum = album, replyTo = replyTo)
+            failure = if (tooLarge) SendFailure.TooLarge else SendFailure.Unavailable, failedAlbum = album, replyTo = replyTo, dismissPreview = dismissPreview)
 
     private fun enqueue(chat: String, body: MessageContent, saved: (Boolean) -> Unit = {},
                         album: List<File> = emptyList(), visibleReview: String? = null,
-                        failure: SendFailure? = null, failedAlbum: Boolean = false, replyTo: String? = null) {
+                        failure: SendFailure? = null, failedAlbum: Boolean = false, replyTo: String? = null,
+                        dismissPreview: Boolean = false) {
         val message = userMessage(body).copy(replyTo = replyTo, failure = failure, album = failedAlbum || album.isNotEmpty(),
             delivery = if (failure == null) Delivery.Sending else Delivery.Failed)
         val room = chats.value[chat]?.room.orEmpty()
@@ -397,6 +405,7 @@ class GatewayChatRepository(
                 check(owner != null && config === owner && !retired)
                 check(chat == MAIN_CHAT || _dots.value.any { it.id == chat })
                 check(body !is MessageContent.Text || body.text.isNotBlank())
+                if (dismissPreview) previews.dismiss(message.id)
                 checkNotNull(local).enqueue(chat, message, room, album)
             } catch (e: Exception) {
                 Log.e(TAG, "Could not queue message", e)
@@ -810,7 +819,8 @@ class GatewayChatRepository(
             if (webSocket !== socket) return
             try {
                 val frame = JSONObject(text)
-                if (frame.optString("type") == "device_request") deviceInfo(webSocket, frame)
+                if (frame.optString("type") == "link_preview") previews.receive(frame)
+                else if (frame.optString("type") == "device_request") deviceInfo(webSocket, frame)
                 else scope.launch(serial) {
                     if (webSocket !== socket || retired) return@launch
                     try {

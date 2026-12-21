@@ -46,7 +46,7 @@ class RichReplyViewTest {
         MessageRow(0, ChatRow.Bubble(message, false, false, false, false),
             onReact = { error("unexpected reaction") }, onApproval = {}, onClarify = {},
             attachments = AttachmentControls({ error("unexpected file request") }, { _, _ -> }),
-            onMenu = { error("unexpected menu") }, onReply = { error("unexpected reply") }, timeReveal = reveal)
+            onMenu = { error("unexpected menu") }, onReply = { error("unexpected reply") }, timeReveal = reveal, replySource = null, agentName = "Menaka", nav = ChatNavigation(null, "owner"))
     }
 
     @Test fun tasksAreLocalToOneMessageAndDisclosureTogglesWithoutSending() {

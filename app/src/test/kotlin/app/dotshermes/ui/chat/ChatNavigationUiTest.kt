@@ -77,7 +77,7 @@ class ChatNavigationUiTest {
                             if (id == "local-7") app.cacheDir.resolve("a.txt").apply { writeText("Opened content") }
                             else null
                         }, open = { _, _ -> }),
-                        onQueue = { text, review, target, saved ->
+                        onQueue = { text, review, target, _, saved ->
                             sent = Triple(text, review, target)
                             saved(true)
                         })
