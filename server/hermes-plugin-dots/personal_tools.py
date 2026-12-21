@@ -108,16 +108,17 @@ def phone_reminder(action: Literal["list", "add", "later", "done", "cancel", "fo
                    question: str = "", options: list[str] | None = None, repeat: Literal["once","daily","weekly"] = "once",
                    mode: Literal["phone_use", "time", "both", "review", "none"] | None = None,
                    state: Literal["pending", "in_progress", "postponed", "waiting", "completed", "no_longer_relevant"] | None = None,
-                   second: str = "") -> dict:
+                   second: str = "", requested_check: bool = False) -> dict:
     """For recurring alarms use add, urgent=true, repeat=daily or weekly, and the next future IST occurrence. Stop ends one occurrence, cancel removes the series and later shifts the series. When setting a ringing alarm, supply a task-specific question for after Stop and 2-4 short reply options. Set useful phone reminders proactively. Use urgent=true only for explicitly urgent or ringing alarms. Keep title short and description optional. For add/later use an ISO datetime in IST. Use returned id for changes.
     Use track to remember an ongoing private commitment. List returns commitments. Supply state and title for a new one or id to update it. Description holds the next step or dependency. Each update replaces its planned check. Use mode review with optional at for a silent review, none to wait for new information, or phone_use/time/both with question and optional second. Completed and no_longer_relevant close the item.
     For a one-off pending reply use follow_up for a separate, non-ringing status check. Write the exact brief question in title.
+    For follow_up only, set requested_check=true to show a history pill if Shruti explicitly asked you to check back. Leave false for proactive or silent checks.
     Choose mode phone_use for the next eligible unlock (at optionally sets expiry, default 4h), time for a future ISO datetime at in IST, or both.
     Both checks on phone use only if at least 15 minutes remain before at. Supply question for the later check if still needed.
     Message times must be within 24 hours. Silent reviews may be later. List returns followups separately. Supply the fu- id to replace or cancel that plan only."""
     if action in ("add", "later") and len(at) <= 10:
         raise ValueError("A reminder needs a time")
-    args = dict(action=action, title=title, at=at, id=id, explicit=True, urgent=urgent, description=description, question=question, options=options, repeat=repeat, mode=mode, state=state, second=second)
+    args = dict(action=action, title=title, at=at, id=id, explicit=True, urgent=urgent, description=description, question=question, options=options, repeat=repeat, mode=mode, state=state, second=second, requested_check=requested_check)
     return json.loads(command(args, HOME / ".hermes"))
 
 

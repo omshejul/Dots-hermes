@@ -89,6 +89,70 @@ def project_request(args):
     raise ValueError
 
 
+def google_outcome(args, output):
+    """Parse only canonical write commands and their positive JSON acknowledgements."""
+    pos = 0
+    while pos < len(args):
+        arg = args[pos]
+        if arg in ("--account", "-a"):
+            pos += 2
+        elif arg in ("--no-input", "--json", "-j", "--force", "-f", "--yes", "-y") or arg.startswith("--account="):
+            pos += 1
+        else:
+            break
+    op = tuple(args[pos:pos+2])
+    labels = {
+        ("tasks","add"): "Task added", ("tasks","update"): "Task updated",
+        ("tasks","done"): "Task completed", ("tasks","undo"): "Task reopened",
+        ("calendar","create"): "Calendar event created", ("calendar","update"): "Calendar event updated",
+        ("drive","share"): "Document shared",
+    }
+    if op not in labels or any(x in ("-n", "--dry-run") or x.startswith("--dry-run=") for x in args):
+        return
+    result = json.loads(output)
+    if not isinstance(result, dict) or result.get("error") or result.get("dry_run"):
+        return
+    if op[0] == "drive":
+        perm = result.get("permission") or {}
+        if result.get("permissionId") and perm.get("id") == result["permissionId"]:
+            access = {"reader":"view", "commenter":"comment", "writer":"edit"}.get(perm.get("role"))
+            yield labels[op], "Google Drive" + (f" · Can {access}" if access else "")
+        return
+    if op[0] == "calendar":
+        event = result.get("event") or {}
+        if event.get("id") and event.get("status") == "confirmed":
+            start = event.get("start") or {}
+            title = str(event.get("summary") or "Google Calendar")
+            yield labels[op], title + "\n" + (start.get("dateTime") or start.get("date") or "")
+        return
+    for task in result.get("tasks") or [result.get("task") or {}]:
+        if not task.get("id") or task.get("deleted"):
+            continue
+        if op[1] == "done" and task.get("status") != "completed":
+            continue
+        if op[1] == "undo" and task.get("status") != "needsAction":
+            continue
+        title = " ".join(str(task.get("title") or "").split()).lstrip("🔵🟢❓️ ")
+        yield labels[op], title or "Google Tasks"
+
+
+def record_google(args, output):
+    # No plugin imports in this process. Never change the CLI result or repeat a Google write.
+    import sqlite3
+    import time
+    import uuid
+    from contextlib import closing
+    try:
+        rows = [("action-"+uuid.uuid4().hex, label, detail.strip()[:200], int(time.time()*1000))
+                for label, detail in google_outcome(args, output)]
+        if rows:
+            path = HOME / ".hermes/platforms/dots/history.db"
+            with closing(sqlite3.connect(path.as_uri()+"?mode=rw", uri=True, timeout=1)) as db, db:
+                db.executemany("INSERT INTO chat_actions(id,label,detail,ts) VALUES(?,?,?,?)", rows)
+    except (sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        pass
+
+
 def serve():
     # Never accept an executable, working directory, environment or shell fragment.
     try:
@@ -123,6 +187,8 @@ def serve():
         result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=150,
                                 cwd=HOME / ".hermes/workspace")
         code, out, err = result.returncode, result.stdout, result.stderr
+        if tool == "gog" and code == 0:
+            record_google(args, out)
     except (ValueError, TypeError, OSError, subprocess.TimeoutExpired):
         code, out, err = 1, b"", DENIED.encode() + b"\n"
     sys.stdout.buffer.write(json.dumps([code, len(out)]).encode() + b"\n" + out + err)

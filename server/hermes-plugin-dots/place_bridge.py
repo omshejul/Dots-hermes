@@ -220,20 +220,39 @@ class PlaceBridge:
                     if result.get("error") == "switch_protocol_mismatch":
                         report_fault("switch_protocol_mismatch")
                     if result.get("status") == "scheduled" and review.get("accepted"):
+                        if hasattr(self.adapter, "reminders"):
+                            channel = {"sms":"SMS", "whatsapp":"WhatsApp", "email":"Email"}.get(args["channel"], "Message")
+                            action = "switched to " + channel if delivery == "switch" else "scheduled"
+                            trigger = {"arrive":"On arrival", "leave":"On departure"}.get(delivery, "Original trigger and expiry kept")
+                            await self.adapter.reminders.confirmed("Message " + action,
+                                f"{channel} · {trigger} {args['place']}\nApproved once. Still pending at this point.")
                         return {"status": "scheduled", "instruction": "Confirmed once by the user in chat. Scheduled, not sent. A switch keeps the original expiry. Acknowledge briefly."}
                     if result.get("status") in ("opened", "submitted", "scheduled"):
                         report_fault("review_protocol_mismatch")
+                    if review.get("accepted") and hasattr(self.adapter, "reminders"):
+                        await self.adapter.reminders.confirmed("Schedule unconfirmed",
+                            "Check Reminders before trying again. The change could not be confirmed.")
                     reason = result.get("error", "unconfirmed")
                     return {"status": "not_confirmed", "reason": reason, "instruction": GUIDANCE.get(reason,
                             "Could not confirm the schedule. Stop. Do not retry, send or substitute a reminder.")}
                 if delivery == "now" and result.get("status") == "submitted":
+                    if hasattr(self.adapter, "reminders"):
+                        channel = {"sms":"SMS", "whatsapp":"WhatsApp", "email":"Email"}.get(args["channel"], "Message")
+                        await self.adapter.reminders.confirmed(channel + " submitted",
+                            "You approved this message once. Recipient delivery is unconfirmed.")
                     return {"status": "submitted", "instruction": "Submitted once. Recipient delivery unknown."}
                 if delivery == "draft" and result.get("status") == "opened":
                     return {"status": "opened", "instruction": "Draft opened. Only Shruti can send it in the app. Delivery unknown."}
+                if delivery == "now" and result.get("status") in ("unknown", "rejected") and hasattr(self.adapter, "reminders"):
+                    await self.adapter.reminders.confirmed("Send unconfirmed",
+                        "Check the conversation before trying again. Delivery could not be confirmed.")
                 return {"status": "not_confirmed", "reason": result.get("error", result.get("status", "unknown")),
                         "instruction": "No send confirmed. Stop here. Do not retry or switch tools."}
             if device:
-                return await asyncio.wait_for(future, 80 if "screen" in args["sections"] else 22)
+                result = await asyncio.wait_for(future, 80 if "screen" in args["sections"] else 22)
+                if "screen" in args["sections"] and result.get("screenshot_jpeg") and hasattr(self.adapter, "reminders"):
+                    await self.adapter.reminders.confirmed("Screenshot shared", "You shared one image with Menaka.")
+                return result
             return await asyncio.wait_for(future, 6 if args["action"] == "list" else 45)
         except asyncio.TimeoutError:
             if draft:

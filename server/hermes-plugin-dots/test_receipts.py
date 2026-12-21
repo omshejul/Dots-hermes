@@ -73,3 +73,24 @@ class Receipts(IsolatedAsyncioTestCase):
             history.update("m", text="final")
             self.assertEqual(history.changes(checkpoint, 1)[0]["text"], "final")
             self.assertEqual(history.changes(history.revision, 1), [])
+
+    async def test_only_committed_personal_profile_edits_get_a_receipt(self):
+        import time
+        with TemporaryDirectory() as folder:
+            history = _History(Path(folder) / "events.db")
+            self.addCleanup(history._db.close)
+            history.add(dict(type="message", id="u", role="user", text="Remember", ts=int(time.time()*1000)))
+            history.add(dict(type="tool", id="c", name="memory", turn="u"))
+            history.add(dict(type="tool", id="other", chat="other", name="memory", turn="u"))
+            confirmed = AsyncMock()
+            adapter = SimpleNamespace(_history=history, reminders=SimpleNamespace(confirmed=confirmed))
+            payload = dict(success=True, done=True, target="user", message="Entry added.", content="sensitive")
+            for override in [dict(target="memory"),dict(success=False),dict(done=False),dict(staged=True),
+                             dict(message="Entry already exists (no duplicate added).")]:
+                await DotsAdapter.profile_changed(adapter, "c", dict(payload, **override))
+            await DotsAdapter.profile_changed(adapter, "other", payload)
+            confirmed.assert_not_called()
+            await DotsAdapter.profile_changed(adapter, "c", payload)
+            confirmed.assert_awaited_once()
+            self.assertEqual("Memory saved", confirmed.await_args.args[0])
+            self.assertNotIn("sensitive", str(confirmed.await_args))

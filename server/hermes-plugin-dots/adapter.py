@@ -378,6 +378,9 @@ class _History:
             from .initiative import clear
             clear(self._db)
             self.delete_chat(OWNER)
+            if self._db.execute("SELECT 1 FROM sqlite_master WHERE name='chat_actions'").fetchone():
+                self._db.execute("DELETE FROM chat_actions")
+                self._db.execute("INSERT OR REPLACE INTO action_boundary VALUES(1, ?)", (_now_ms(),))
             if fresh and self._db.execute("SELECT 1 FROM sqlite_master WHERE name='tasks'").fetchone():
                 self._db.execute("DELETE FROM tasks")
                 self._db.execute("DELETE FROM nudges")
@@ -1031,6 +1034,17 @@ class DotsAdapter(BasePlatformAdapter):
                         await self._push({"type": "read", "id": message_id}, ws)
             if self._clients[ws]["profile_reminders"] and hasattr(self, "reminders"):
                 await self._push(self.reminders.profile(), ws)
+        elif kind == "phone_action":
+            client = self._clients[ws]
+            if (client.get("native") is not True or client.get("web") is not None or
+                    self._agent_name != "Menaka" or not hasattr(self, "reminders")):
+                return
+            from .reminders import phone_action
+            client["foreground"] = False
+            accepted = phone_action(self.reminders.db, frame)
+            if accepted:
+                await self.reminders.flush_actions()
+            await self._push(dict(type="mobile_result", ref=frame.get("ref"), ok=accepted), ws)
         elif kind == "support":
             from .messaging_diagnostics import support
             await support(self, frame, ws)
@@ -1112,6 +1126,7 @@ class DotsAdapter(BasePlatformAdapter):
                     result["ok"] = True
                 elif kind == "reminder_edit":
                     result["ok"] = self.reminders.edit(frame)
+                    await self.reminders.flush_actions()
                     await self.reminders.sync()
                 elif kind == "reminder_check":
                     self.reminders.wake.set()
@@ -1119,6 +1134,7 @@ class DotsAdapter(BasePlatformAdapter):
                 else:
                     from .reminders import respond
                     result["ok"] = respond(self._history._db, frame["batch"], frame["action"], int(time.time()))
+                    await self.reminders.flush_actions()
                     await self.reminders.sync()
             except Exception as exc:
                 logger.warning("Mobile request %s failed (%s)", kind, type(exc).__name__)
@@ -1213,6 +1229,8 @@ class DotsAdapter(BasePlatformAdapter):
                 await self._push({"type": "error", "code": "forbidden"}, ws)
                 return
             if self._web_tokens.revoke(session_id):
+                if hasattr(self, "reminders"):
+                    await self.reminders.confirmed("Browser disconnected", "This browser can no longer open your chats.")
                 for client, state in list(self._clients.items()):
                     if state.get("web") == session_id and not client.closed:
                         await client.close(code=WEB_UNAUTHORIZED, message=b"revoked")
@@ -1233,6 +1251,8 @@ class DotsAdapter(BasePlatformAdapter):
                               "origin": origin}, ws)
             return
         token, session_id = self._web_tokens.create(str(frame.get("label") or "Browser"), origin)
+        if hasattr(self, "reminders"):
+            await self.reminders.confirmed("Browser access allowed", "You allowed a browser to open your chat. Manage access in Settings.")
         logger.info("[%s] Web session %s paired for %s", self.name, session_id, origin)
         await self._push({"type": "web_token", "ref": frame.get("ref"), "token": token, "id": session_id}, ws)
 
@@ -1917,6 +1937,11 @@ class DotsAdapter(BasePlatformAdapter):
             return
         resolve_gateway_approval(session_key, choice)
         self._history.update(approval_id, resolved=choice)
+        if hasattr(self, "reminders") and (self._history.get(approval_id) or {}).get("chat") == OWNER:
+            label = {"once":"You approved once", "session":"You approved for this session",
+                     "always":"You allowed future requests", "deny":"You declined"}[choice]
+            detail = self._history.get(approval_id).get("description") or "Menaka’s permission request"
+            await self.reminders.confirmed(label, detail, "approval-" + approval_id)
         await self._push({"type": "approval_resolved", "approval_id": approval_id, "choice": choice})
 
     # -- Activity --------------------------------------------------------------------------------
@@ -1993,6 +2018,31 @@ class DotsAdapter(BasePlatformAdapter):
         })
         await self._push(event)
 
+    async def profile_changed(self, call_id: str, result: Any) -> None:
+        # Only a committed profile edit in this private turn. Never copy memory contents.
+        if not hasattr(self, "reminders"):
+            return
+        if isinstance(result, str):
+            try:
+                result = json.loads(result)
+            except ValueError:
+                return
+        if (not isinstance(result, dict) or result.get("success") is not True or result.get("done") is not True
+                or result.get("staged") or result.get("target") != "user"):
+            return
+        labels = {"Entry added.":"Memory saved", "Entry removed.":"Memory removed",
+                  "Entry replaced.":"Memory updated", "Entry patched.":"Memory updated"}
+        label = labels.get(str(result.get("message")))
+        call = self._history.get(call_id)
+        if not label or not call or call.get("chat") != OWNER or not call.get("turn"):
+            return
+        owner = self._history.get(call["turn"])
+        if (not owner or owner.get("role") != "user" or owner.get("room") or owner.get("control")
+                or owner.get("chat") != OWNER or _now_ms() - owner.get("ts", 0) > 1800000):
+            return
+        await self.reminders.confirmed(label, "Menaka changed what she remembers about you for future chats.",
+                                       "memory-" + call_id)
+
     async def tool_finished(self, call_id: str, failed: bool) -> None:
         started = self._tool_started.pop(call_id, None)
         if started is None:
@@ -2055,6 +2105,8 @@ class DotsAdapter(BasePlatformAdapter):
         # acknowledgement (including its optional onboarding tip), never failures.
         if content.partition("\n")[0].strip() == "⚡ Interrupting current task. I'll respond to your message shortly.":
             return SendResult(success=True, message_id=self._turns.get(chat))
+        if chat == OWNER and hasattr(self, "reminders"):
+            await self.reminders.flush_actions()
         if await self._attach_transcript(chat, content):
             return SendResult(success=True, message_id=self._turns.get(chat))
         event = self._history.add({
@@ -2173,6 +2225,8 @@ def _on_post_tool_call(tool_name: str = "", tool_call_id: Optional[str] = None, 
     if adapter is not None and tool_call_id:
         failed = bool(error_type) or str(status or "").lower() in {"error", "failed", "failure", "timeout"}
         adapter.track_tool(adapter.tool_finished(str(tool_call_id), failed))
+        if tool_name == "memory" and not failed and _current_chat() == OWNER:
+            adapter.track_tool(adapter.profile_changed(str(tool_call_id), _.get("result")))
     if adapter is not None and tool_name.startswith("browser_"):
         adapter.browser_used(_.get("task_id"))
 

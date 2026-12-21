@@ -94,3 +94,31 @@ class ReaderTest(unittest.TestCase):
         self.assertIn("gmail.messages.search", allow)
         self.assertIn("calendar", allow)
         self.assertFalse(set(allow) & {"gmail", "gmail.send", "gmail.drafts", "api", "auth", "chat"})
+
+    def test_only_verified_google_writes_have_receipts(self):
+        args = ["--account", "test", "--no-input", "--json"]
+        task = {"id":"1", "title":"🟢 Bring keys", "status":"completed", "notes":"Private"}
+        out = json.dumps({"task":task}).encode()
+        for cmd in [["tasks","get"], ["--readonly","tasks","list"], ["tasks","done","-n"],
+                    ["tasks","add","--dry-run"], ["gmail","get"], ["tasks","list","tasks","add"]]:
+            self.assertEqual([], list(reader.google_outcome(args+cmd,out)))
+        self.assertEqual([], list(reader.google_outcome(args+["tasks","done"], '{"task":{"id":"1"}}')))
+        self.assertEqual([("Task completed", "Bring keys")], list(reader.google_outcome(args+["tasks","done"],out)))
+        self.assertEqual([("Calendar event created","Meeting\n2030-01-01")], list(reader.google_outcome(
+            args+["calendar","create"], '{"event":{"status":"confirmed","summary":"Meeting","id":"evt","start":{"date":"2030-01-01"}}}')))
+        self.assertEqual([("Document shared","Google Drive · Can view")], list(reader.google_outcome(
+            args+["drive","share"], '{"permissionId":"id","permission":{"id":"id","role":"reader"},"link":"secret"}')))
+
+    def test_google_capture_writes_no_tokens_or_notes_and_leaves_existing_cli_intact(self):
+        import sqlite3
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, patch.object(reader, "HOME", Path(folder)):
+            path = Path(folder) / ".hermes/platforms/dots/history.db"
+            path.parent.mkdir(parents=True)
+            reader.record_google(["tasks","add"], b'not JSON')
+            self.assertFalse(path.exists())
+            db = sqlite3.connect(path)
+            self.addCleanup(db.close)
+            db.execute("CREATE TABLE chat_actions(id TEXT PRIMARY KEY,label TEXT,detail TEXT,ts INTEGER)")
+            reader.record_google(["tasks","add"], b'{"task":{"id":"secret","title":"Bring keys","notes":"private"}}')
+            self.assertEqual([("Task added","Bring keys")], db.execute("SELECT label,detail FROM chat_actions").fetchall())

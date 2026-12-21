@@ -73,6 +73,12 @@ async def support(adapter, frame, ws):
         status = value if value in ("sent", "busy", "invalid", "skipped") else "unknown"
     except (ValueError, KeyError, AttributeError, TypeError, RecursionError):
         pass
+    if status == "sent" and hasattr(adapter, "reminders"):
+        import hashlib
+        problem = data["action"] == "problem"
+        await adapter.reminders.confirmed("Problem reported" if problem else "Change requested",
+            data["comment"].strip() or "You sent the selected message for review.",
+            "support-" + hashlib.sha256(raw.encode()).hexdigest())
     await adapter._push(dict(type="mobile_result", ref=ref, status=status), ws)
 
 

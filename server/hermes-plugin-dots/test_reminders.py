@@ -303,3 +303,66 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertTrue(self.s.edit(dict(original=item,title="Keys",urgent=True,period=1)))
         self.assertEqual(self.s.profile()["items"][0]["period"],1)
         self.assertFalse(self.s.edit(dict(original=item,title="Keys",urgent=True,period=0)))
+
+    async def test_history_only_records_confirmed_changes_and_replays_without_push(self):
+        events = {}
+        self.hist.get = events.get
+        self.hist.add = lambda e: events.setdefault(e["id"], e)
+        task, = self.add(explicit=True)
+        self.add(explicit=True)
+        r.manage(self.db, dict(action="list"))
+        r.manage(self.db, dict(action="later", id=task["id"], at="2030-02-02T10:30"))
+        self.assertFalse(r.respond(self.db, "stale", "done", self.now))
+        for _ in range(2):
+            r.manage(self.db, dict(action="cancel", id=task["id"]))
+        # Simulate a restart between appending and deleting one outbox row.
+        await self.s.flush_actions()
+        self.assertEqual(["Reminder set", "Reminder rescheduled", "Reminder cancelled"],
+                         [e["label"] for e in events.values()])
+        self.assertIn("10:30 AM IST", list(events.values())[1]["detail"])
+        self.assertTrue(all(set(e) == {"id","type","chat","label","detail","ts"} and
+                            e["type"] == "action" and e["chat"] == "owner" for e in events.values()))
+        self.db.execute("INSERT INTO chat_actions VALUES(?,?,?,?)", (next(iter(events)), "duplicate", "task", 42))
+        await self.s.flush_actions()
+        self.assertEqual(3, self.a._push.await_count)
+        self.a._notify.assert_not_called()
+
+    def test_phone_history_rejects_commands_raw_details_and_events_before_clear(self):
+        frame = dict(type="phone_action", id=str(r.uuid.uuid4()), ref="test", ts=self.now*1000,
+                     code="permissions", item="+location,-sms")
+        for change in [dict(code="heartbeat"), dict(code="permissions",item="send"), dict(choice="once"),
+                       dict(ts=self.now*1000+61000), dict(id="test"), dict(item="")]:
+            self.assertFalse(r.phone_action(self.db, dict(frame, **change)))
+        for _ in range(2):
+            self.assertTrue(r.phone_action(self.db, frame))
+        (label, detail), = self.db.execute("SELECT label,detail FROM chat_actions")
+        self.assertEqual(label, "You changed device access")
+        self.assertIn("You allowed location access", detail)
+        self.assertIn("You turned off SMS access", detail)
+        self.db.execute("INSERT INTO action_boundary VALUES(1,?)", (frame["ts"],))
+        self.assertFalse(r.phone_action(self.db, frame))
+
+    async def test_alarm_rollover_and_retry_are_silent(self):
+        args = dict(action="add",title="Keys",urgent=True,at="2030-02-01T10:30",repeat="daily")
+        for _ in range(2):
+            r.manage(self.db, args)
+        self.now = r.stamp("2030-02-03T15:30")
+        r.manage(self.db, dict(action="list"))
+        self.s.profile()
+        self.assertEqual([("Daily alarm set",)], self.db.execute("SELECT label FROM chat_actions").fetchall())
+
+    def test_done_never_follows_a_failed_or_repeated_tap(self):
+        task, = self.add(explicit=True)
+        self.db.execute("UPDATE tasks SET batch='a' WHERE id=?", (task['id'],))
+        self.assertTrue(r.respond(self.db, "a", "done", self.now))
+        self.assertFalse(r.respond(self.db, "a", "done", self.now))
+        self.assertEqual([("Reminder set",),("You marked it done",)],
+                         self.db.execute("SELECT label FROM chat_actions ORDER BY rowid").fetchall())
+
+    def test_inferred_check_is_silent_but_requested_followup_is_visible(self):
+        with patch.object(r.followups, "save", return_value=dict(status="saved", phone_until="later")):
+            args = dict(action="follow_up", title="Did you call?")
+            r.manage(self.db, args)
+            self.assertFalse(self.db.execute("SELECT * FROM chat_actions").fetchall())
+            r.manage(self.db, dict(args, requested_check=True))
+            self.assertEqual([("Follow-up planned",)], self.db.execute("SELECT label FROM chat_actions").fetchall())

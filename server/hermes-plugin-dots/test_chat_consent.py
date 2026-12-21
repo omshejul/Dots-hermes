@@ -141,3 +141,35 @@ class ChatConfirmation(IsolatedAsyncioTestCase):
         self.adapter.places.disconnected(self.phone)
         self.assertIsNone(self.adapter.places.take_answer(self.phone, self.reply))
         self.assertEqual("not_confirmed", (await self.task)["status"])
+
+    async def test_history_cannot_authorize_or_interrupt_a_send(self):
+        from .reminders import Reminders
+        import time, uuid
+        await self.begin()
+        a = self.adapter
+        a._agent_name = "Menaka"
+        a.reminders = Reminders(a, None, None)
+        other = Phone()
+        frame = dict(type="phone_action", ts=int(time.time()*1000), ref="test", id=str(uuid.uuid4()),
+                     code="alarm_stop", item="yes")
+        for client in [dict(web="web"), dict(native=True,web="web"), dict(native=False,web=None)]:
+            a._clients[other] = client
+            await DotsAdapter._on_frame(a, frame, other)
+        self.assertEqual(2,a._history.seq)
+        a._clients[other] = dict(native=True,web=None)
+        for _ in range(2):
+            await DotsAdapter._on_frame(a, frame, other)
+        self.assertEqual(3,a._history.seq)
+        a.handle_message.assert_not_called()
+        self.assertFalse(self.task.done())
+        await DotsAdapter._on_user_message(a, self.reply, self.phone)
+        self.assertTrue(a._push.await_args.args[0]["yes"])
+        self.assertEqual("scheduled", (await self.finish(status="scheduled"))["status"])
+        history = a._history.after("owner", 2, 10)
+        self.assertEqual(["action","message","action"], [e["type"] for e in history])
+        self.assertEqual("Message switched to WhatsApp", history[-1]["label"])
+        a._history.clear_owner()
+        self.assertEqual([], a._history.after("owner", 0, 10))
+        with patch("time.time",return_value=time.time()+1):
+            await DotsAdapter._on_frame(a, frame, other)
+        self.assertFalse(a._push.await_args.args[0]["ok"])

@@ -52,6 +52,8 @@ def init(db):
     followups.init(db)
     unlock.init(db)
     db.executescript("""
+    CREATE TABLE IF NOT EXISTS chat_actions(id TEXT PRIMARY KEY,label TEXT,detail TEXT,ts INTEGER);
+    CREATE TABLE IF NOT EXISTS action_boundary(id INTEGER PRIMARY KEY,ts INTEGER);
     CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,title TEXT NOT NULL,due INTEGER,priority INTEGER,
         explicit INTEGER,next INTEGER,last INTEGER DEFAULT 0,batch TEXT,tries INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS nudges(id TEXT PRIMARY KEY, sent INTEGER, casual INTEGER);
@@ -106,20 +108,112 @@ def rollover(db, now):
         advance(db, ident, due, period, now-7200)
 
 
+def record_action(db, label, detail, *, key=None, ts=None):
+    """Outbox shared with the reminder MCP. Only the gateway assigns history sequence numbers."""
+    db.execute("INSERT OR IGNORE INTO chat_actions(id,label,detail,ts) VALUES(?,?,?,?)",
+               ("action-" + (key or uuid.uuid4().hex), label, detail.strip()[:480], ts or int(time.time()*1000)))
+
+
+# The app supplies a narrow code and a display name, never a chat message or an instruction.
+_PHONE_ACTIONS = {
+    "alarm_stop": "You stopped the alarm", "alarm_snooze": "Alarm snoozed for 9 min",
+    "place_add": "Location reminder set", "place_edit": "Location reminder updated",
+    "place_cancel": "Location reminder cancelled", "place_save": "Place saved", "place_remove": "Place removed",
+    "monitor_removed": "Scheduled message removed", "file_saved": "File saved",
+}
+_ACCESS = {
+    "location": "location access", "always": "background location", "usage": "app usage access",
+    "notifications": "notifications", "alarms": "exact alarms", "mic": "microphone access",
+    "sms": "SMS access", "share_status": "phone status sharing", "share_usage": "app usage sharing",
+    "share_screen": "screenshot requests", "share_location": "location sharing",
+    "share_places": "saved place sharing", "share_background": "background device sharing",
+}
+
+
+def phone_action(db, frame):
+    now = int(time.time()*1000)
+    ts, code, item = frame.get("ts"), frame.get("code"), frame.get("item")
+    if (set(frame) != {"type", "ref", "id", "ts", "code", "item"} or type(ts) is not int
+            or not now-7*86400000 < ts <= now+60000 or not isinstance(item, str)
+            or not 0 < len(item.strip()) <= len(item) <= 220 or not isinstance(code, str)
+            or not isinstance(frame["id"], str)):
+        return False
+    try:
+        key = "phone-" + uuid.UUID(frame["id"]).hex
+    except ValueError:
+        return False
+    if db.execute("SELECT 1 FROM action_boundary WHERE ts>=?", (ts,)).fetchone():
+        return False
+    if code == "permissions":
+        entries = item.split(",")
+        if (any(len(e) < 2 or e[0] not in "+-" or e[1:] not in _ACCESS for e in entries)
+                or len({e[1:] for e in entries}) != len(entries)):
+            return False
+        lines = [("You allowed " if e[0] == "+" else "You turned off ") + _ACCESS[e[1:]] for e in entries]
+        label = lines[0] if len(lines) == 1 else "You changed device access"
+        detail = "\n".join(lines) + "\nRecorded when Menaka saw the change on your phone."
+    elif code in _PHONE_ACTIONS:
+        label, detail = _PHONE_ACTIONS[code], " ".join(item.split())
+        if code == "monitor_removed":
+            detail += "\nThe phone is no longer watching for this message. Earlier delivery is unconfirmed."
+    else:
+        return False
+    record_action(db, label, detail, key=key, ts=min(ts, now))
+    return True
+
+
+def _task_outcome(db, ident, action, previous=None, *, by_phone=False):
+    row = _before(db, ident)
+    if previous == row:
+        return
+    title, due, urgent, period, exact = row or previous
+    noun = "Alarm" if urgent else "Reminder"
+    if action == "done":
+        label = "Alarm stopped" if urgent else "You marked it done" if by_phone else "Task completed"
+    elif action == "cancel":
+        label = ("Recurring alarm" if period else noun) + " cancelled"
+    else:
+        label = noun + (" set" if previous is None else " rescheduled" if previous[1] != due else " updated")
+        if period and previous is None:
+            label = ("Daily" if period == 1 else "Weekly") + " alarm set"
+    detail = title
+    if row and action != "done":
+        when = datetime.fromtimestamp(due, IST).strftime("%d %b %Y, %I:%M %p IST")
+        detail += "\n" + ("" if exact else "Eligible from ") + when + {0:"",1:" · Daily",7:" · Weekly"}[period]
+    elif action == "done" and period:
+        detail += "\nThe recurring alarm is still on."
+    record_action(db, label, detail)
+
+
+def _before(db, ident):
+    return db.execute("SELECT title,due,urgent,period,explicit FROM tasks WHERE id=?", (ident,)).fetchone()
+
+
 def manage(db, args):
     action = args["action"]
     now = int(time.time())
     if action == "track":
         return commitments.apply(db, args, now)
     if action == "follow_up":
-        return followups.save(db, args, now)
+        result = followups.save(db, args, now)
+        if args.get("requested_check") is True and result.get("status") == "saved":
+            when = []
+            if result.get("phone_until"):
+                when.append("During phone use, if there’s a good moment")
+            if result.get("at"):
+                when.append(datetime.fromisoformat(result["at"]).astimezone(IST).strftime("%d %b %Y, %I:%M %p IST"))
+            record_action(db, "Follow-up planned", "\n".join([args["title"], *when]))
+        return result
     if action in ("cancel", "done") and args.get("id", "").startswith("fu-"):
         linked = db.execute("SELECT commitment FROM followups WHERE id=?", (args["id"],)).fetchone()
         if linked and linked[0]:
             commitments.contacted(db, linked[0], now, sent=False)
         return {"updated": db.execute("DELETE FROM followups WHERE id=?", (args["id"],)).rowcount}
     if action in ("cancel", "done") and args.get("id") in commitments.snapshot(db, now):
+        previous = _before(db, args["id"])
         commitments.finish(db, args["id"], "completed" if action == "done" else "no_longer_relevant", now)
+        if previous:
+            _task_outcome(db, args["id"], action, previous)
         return {"updated": 1}
     if action == "list":
         rollover(db, now)
@@ -159,6 +253,8 @@ def manage(db, args):
         if period is None or (period and not urgent):
             raise ValueError("Daily and weekly ringing alarms require urgent=true")
         if period:
+            old = db.execute("SELECT id FROM tasks WHERE title=? COLLATE NOCASE AND due=?", (title, due)).fetchone()
+            previous = _before(db, old[0]) if old else None
             db.execute("UPDATE tasks SET period=?,urgent=1,explicit=1,next=due WHERE title=? COLLATE NOCASE AND due=?",
                        (period, title, due))
         ident = uuid.uuid4().hex[:16]
@@ -178,13 +274,21 @@ def manage(db, args):
                 title, due, period, due,
             ),
         )
+        if period and old:
+            _task_outcome(db, old[0], action, previous)
+        else:
+            _task_outcome(db, ident, action)
         return manage(db, {"action": "list"})
+    previous = _before(db, args.get("id"))
     if action == "done":
         row = db.execute("SELECT due,period FROM tasks WHERE id=? AND period>0", (args["id"],)).fetchone()
         if row:
             if row[0] > now:
                 return {"updated": 0}
-            return {"updated": advance(db, args["id"], *row, now).rowcount}
+            changed = advance(db, args["id"], *row, now).rowcount
+            if changed:
+                _task_outcome(db, args["id"], action, previous)
+            return {"updated": changed}
     if action in ("done", "cancel"):
         cur = db.execute("DELETE FROM tasks WHERE id=?", (args["id"],))
     elif action == "later":
@@ -196,6 +300,8 @@ def manage(db, args):
             commitments.defer(db, args["id"], due, now)
     else:
         raise ValueError("Unknown action")
+    if cur.rowcount and previous:
+        _task_outcome(db, args["id"], action, previous)
     return {"updated": cur.rowcount}
 
 
@@ -242,9 +348,11 @@ def respond(db, batch, action, now):
             db.execute("DELETE FROM tasks WHERE id=? AND due=? AND period=0", row[:2])
         return True
     keys = [r[0] for r in db.execute("SELECT id FROM tasks WHERE batch=? AND urgent=0", (batch,))]
+    originals = {key: _before(db, key) for key in keys}
     if action == "done":
         for key in keys:
             commitments.finish(db, key, "completed", now)
+            _task_outcome(db, key, action, originals[key], by_phone=True)
         return bool(keys)
     else:
         due = (
@@ -258,6 +366,7 @@ def respond(db, batch, action, now):
         )
         for key in keys:
             commitments.defer(db, key, due, now)
+            _task_outcome(db, key, action, originals[key], by_phone=True)
     return bool(cur.rowcount)
 
 
@@ -338,6 +447,7 @@ class Reminders:
             due = old["next_ms"]
         if urgent and (due or old["next_ms"]) <= time.time()*1000:
             return False
+        previous = _before(self.db, old["id"])
         if due is None:
             cur = self.db.execute("UPDATE tasks SET title=?,description=?,period=? WHERE id=? AND title=?",
                                   (title, desc, period, old["id"], old["title"]))
@@ -352,8 +462,37 @@ class Reminders:
                 if due is not None:
                     commitments.defer(self.db, old["id"], due//1000, int(time.time()))
             self.db.execute("UPDATE planned SET task=NULL WHERE task=?", (old["id"],))
+            if previous == _before(self.db, old["id"]) and desc != old.get("description", ""):
+                record_action(self.db, "Alarm updated" if urgent else "Reminder updated", title + "\nDescription changed")
+            else:
+                _task_outcome(self.db, old["id"], "edit", previous)
         self.wake.set()
         return cur.rowcount == 1
+
+    async def confirmed(self, label, detail, key=None):
+        # Logging must never turn a successful operation into an invitation to retry it.
+        try:
+            record_action(self.db, label, detail, key=key)
+            await self.flush_actions()
+        except sqlite3.Error:
+            log.warning("Could not record action")
+
+    async def flush_actions(self):
+        # A crash between append and delete is harmless. Reconnect replays the stored row.
+        try:
+            while True:
+                row = self.db.execute("SELECT id,label,detail,ts FROM chat_actions ORDER BY rowid LIMIT 1").fetchone()
+                if not row:
+                    return
+                key, label, detail, ts = row
+                event = None
+                if not self.hist.get(key):
+                    event = self.hist.add(dict(type="action", chat="owner", id=key, label=label, detail=detail, ts=ts))
+                self.db.execute("DELETE FROM chat_actions WHERE id=?", (key,))
+                if event:
+                    await self.a._push(event)
+        except Exception:
+            log.exception("Could not flush action history")
 
     async def sync(self):
         snapshot = self.profile()
@@ -372,6 +511,7 @@ class Reminders:
     async def run(self):
         while True:
             try:
+                await self.flush_actions()
                 await self.sync()
                 try:
                     alarm = self.db.execute("SELECT MIN(due) FROM tasks WHERE urgent=1 AND batch IS NULL").fetchone()[0]
