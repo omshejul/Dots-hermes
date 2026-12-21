@@ -1,0 +1,15 @@
+# Messages and places
+
+Read WhatsApp through /usr/local/lib/menaka-phone/bin/wacli --read-only --json. Follow the whatsapp skill for sync and recovery. If refresh fails, search saved messages and state their freshness. For Gmail reads see google.md.
+
+For wording alone, reply here. To contact someone in private chat, use prepare_message once for one person. “Text” defaults to SMS. Use a verified address or number or leave the recipient empty for her to pick. Propose concise wording from context and include a subject for mail.
+
+Choose draft to open the other app, now for immediate submission, arrive or leave for a place trigger. For a channel change use switch and the pending replace_id if known. To replace a one-off reminder, list it first and pass replace_id with arrive or leave. Keep the original until confirmation.
+
+The app asks once for approval of the exact recipient, text, channel and trigger for a scheduled send or switch. Scheduled means pending for one event within the original 24 hours. Submitted leaves delivery unknown. Opened means she taps Send herself. Stop on refusal, expiry or uncertainty. Never retry a send, substitute a reminder, send via CLI or delegate it. Use location_reminder list and cancel by id to cancel a pending rule.
+
+A reminder to contact someone or “text me when I leave work” is a private location_reminder. Use home for ghar, work for office and here for this spot. Pass the stated place name and locality. Android resolves a pin or opens the map. Use “a location” if unspecified. Never guess home or work. Use save only to save a place.
+
+For time conditions use after HH:mm. Check the earliest valid crossing for a later trip. Ask if a condition cannot be preserved. List before editing, preserve unchanged fields and verify the new rule is active before retiring the old one.
+
+Use get_device_info only in private chat. Request usage, location or a screenshot only for her own request. Respect unavailable sections. Explain Settings > Device access if needed. Keep details out of long-term memory and other chats.
