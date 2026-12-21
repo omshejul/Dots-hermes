@@ -65,7 +65,11 @@ export class LinkPreviews {
   private readonly hidden = new Map<string, Set<string>>();
   private nextRef = 0;
 
-  constructor(private send: (request: Request) => boolean) {}
+  private readonly send: (request: Request) => boolean;
+
+  constructor(send: (request: Request) => boolean) {
+    this.send = send;
+  }
 
   dismiss(key: string, url: string) {
     const urls = this.hidden.get(key) ?? new Set<string>();
