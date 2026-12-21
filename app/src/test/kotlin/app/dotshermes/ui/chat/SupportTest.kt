@@ -60,7 +60,8 @@ class SupportTest {
         assertEquals("problem", problem.getString("action"))
         assertEquals("Yes", problem.getString("message"))
         assertEquals("selected", problem.getString("message_id"))
-        assertEquals(setOf("chat", "agent_id", "message_id", "message", "comment", "action", "ts"),
+        assertEquals("relevant", problem.getString("context"))
+        assertEquals(setOf("chat", "agent_id", "message_id", "message", "comment", "action", "ts", "context"),
             problem.keys().asSequence().toSet())
         assertEquals("😀".repeat(1200), supportPreview(MessageContent.Text("😀".repeat(1250))))
         val file = MessageContent.File("private.jpg", "image/jpeg", 50, "private path", "private caption")
@@ -82,7 +83,7 @@ class SupportTest {
         val change = JSONObject(supportPayload(link, null, "  Larger text  ")!!)
         assertEquals("change", change.getString("action"))
         assertEquals("Larger text", change.getString("comment"))
-        assertFalse(change.has("message") || change.has("message_id"))
+        assertFalse(change.has("message") || change.has("message_id") || change.has("context"))
     }
 
     @Test fun holdReportCancelAndSendOnceWithoutChat() {

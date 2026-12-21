@@ -46,6 +46,8 @@ internal fun supportPayload(link: AgentLink, message: ChatMessage?, comment: Str
         if (message != null) {
             val preview = supportPreview(message.content) ?: return null
             if (preview.isBlank() || unsafe(preview) || message.speaker != null || message.remoteId.isNullOrBlank()) return null
+            // Part of the signed payload. Older dialogs promised a preview-only report.
+            put("context", "relevant")
             put("message_id", message.remoteId)
             put("message", preview)
         }

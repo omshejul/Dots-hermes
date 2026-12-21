@@ -192,7 +192,15 @@ class PrivateSupport(unittest.IsolatedAsyncioTestCase):
                 await self.send(data)
                 self.request.assert_called_once_with(dict(action="support", payload=json.dumps(data), proof="a" * 64))
                 self.assert_reply("sent")
+        current = dict(self.data, context="relevant")
+        await self.send(current)
+        self.request.assert_called_once_with(dict(action="support", payload=json.dumps(current), proof="a" * 64))
+        self.assert_reply("sent")
         change = dict(action="change", agent_id="app", chat="owner", comment="Bigger buttons", ts=123)
+        for bad in (dict(change, context="relevant"), dict(current, context="all")):
+            await self.send(bad)
+            self.request.assert_not_called()
+            self.assert_reply("invalid")
         for status in ("busy", "skipped", "unavailable", "answered"):
             self.request.return_value = dict(status=status, advice="private")
             await self.send(change)

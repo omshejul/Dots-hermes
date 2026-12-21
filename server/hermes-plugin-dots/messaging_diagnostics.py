@@ -59,6 +59,8 @@ async def support(adapter, frame, ws):
         fields = {"action", "agent_id", "chat", "comment", "ts"}
         if data["action"] == "problem":
             fields.update(("message_id", "message"))
+            if data.get("context") == "relevant":
+                fields.add("context")
             if not data.get("message") or data["message"] != _selected(adapter._history, data.get("message_id")):
                 raise ValueError
         elif not data.get("comment", "").strip():
