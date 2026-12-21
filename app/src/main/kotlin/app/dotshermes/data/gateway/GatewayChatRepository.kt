@@ -1045,7 +1045,7 @@ class GatewayChatRepository(
                 audioRequests.remove(frame.optString("id"))?.complete(bytes)
             }
             "edit" -> updateWhere({ it.remoteId == frame.optString("id") }) {
-                it.copy(content = MessageContent.Text(frame.optString("text")))
+                it.copy(content = GatewayProtocol.textContent(frame))
             }
             "reaction" -> {
                 val emoji = frame.optString("emoji").takeIf { !frame.isNull("emoji") && it.isNotEmpty() }

@@ -2,293 +2,304 @@ package app.dotshermes.ui.chat
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.commonmark.ext.gfm.strikethrough.Strikethrough
+import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
+import org.commonmark.ext.gfm.tables.TableBlock
+import org.commonmark.ext.gfm.tables.TablesExtension
+import org.commonmark.ext.task.list.items.TaskListItemMarker
+import org.commonmark.ext.task.list.items.TaskListItemsExtension
+import org.commonmark.node.*
+import org.commonmark.parser.IncludeSourceSpans
+import org.commonmark.parser.Parser
 
-/**
- * Markdown des réponses de l'agent, en deux temps : [parseMarkdown] découpe le texte en blocs
- * (titres, listes, citations, code, tableaux…), puis [inlineMarkdown] met en forme l'intérieur
- * de chaque bloc (gras, italique, barré, code, liens). Pur Kotlin, donc testable sans Android.
- */
+data class MdColors(val ink: Color, val link: Color, val codeBackground: Color = ink.copy(alpha = .09f))
+
 sealed interface MdBlock {
-    data class Heading(val level: Int, val text: String) : MdBlock
-    data class Paragraph(val text: String) : MdBlock
-    data class ListItem(val depth: Int, val marker: String, val text: String, val checked: Boolean? = null)
+    data class Heading(val level: Int, val text: AnnotatedString) : MdBlock {
+        constructor(level: Int, text: String) : this(level, AnnotatedString(text))
+    }
+    data class Paragraph(val text: AnnotatedString) : MdBlock {
+        constructor(text: String) : this(AnnotatedString(text))
+    }
+    data class ListItem(val depth: Int, val marker: String, val blocks: List<MdBlock>, val checked: Boolean?, val offset: Int)
     data class Bullets(val items: List<ListItem>) : MdBlock
-    data class Quote(val text: String) : MdBlock
-    data class Code(val language: String, val code: String) : MdBlock
-    data class Table(val header: List<String>, val rows: List<List<String>>) : MdBlock
+    data class Quote(val blocks: List<MdBlock>) : MdBlock {
+        constructor(text: String) : this(listOf(Paragraph(text)))
+    }
+    data class Code(
+        val language: String, val code: String, val closed: Boolean = true, val previewAllowed: Boolean = true,
+    ) : MdBlock {
+        val isHtml get() = closed && previewAllowed && (language.equals("html", true) || language.equals("html-preview", true))
+    }
+    data class Table(val cells: List<List<AnnotatedString>>) : MdBlock {
+        constructor(header: List<String>, rows: List<List<String>>) :
+            this((listOf(header) + rows).map { row -> row.map { AnnotatedString(it) } })
+    }
+    data class Section(val title: AnnotatedString, val blocks: List<MdBlock>, val open: Boolean) : MdBlock
     data object Rule : MdBlock
 }
 
-private val HeadingLine = Regex("""^(#{1,6})\s+(.*?)\s*#*\s*$""")
-private val FenceLine = Regex("""^\s*(```|~~~)\s*([\w+#.-]*)\s*$""")
-private val ListLine = Regex("""^(\s*)([-*+•]|\d{1,3}[.)])\s+(.*)$""")
-private val TaskPrefix = Regex("""^\[([ xX])]\s+(.*)$""")
-private val RuleLine = Regex("""^\s*([-*_])(\s*\1){2,}\s*$""")
-private val TableSeparator = Regex("""^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$""")
+// Keep raw HTML inert. Inline HTML tokens let us recognize disclosure elements without
+// interpreting other HTML or touching code, backtick spans, quoted examples or escaped tags.
+private val parser = Parser.builder()
+    .enabledBlockTypes(setOf(BlockQuote::class.java, Heading::class.java, FencedCodeBlock::class.java,
+        ThematicBreak::class.java, ListBlock::class.java, IndentedCodeBlock::class.java))
+    .extensions(listOf(TablesExtension.builder().maxCells(2_048).build(),
+        StrikethroughExtension.create(), TaskListItemsExtension.create()))
+    .includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES)
+    .maxOpenBlockParsers(16)
+    .maxInlineNesting(32)
+    .customInlineContentParserFactory(BareLinkParser)
+    .customInlineContentParserFactory(EquationParser)
+    .build()
 
-fun parseMarkdown(text: String): List<MdBlock> {
-    val lines = text.replace("\r\n", "\n").lines()
-    val blocks = ArrayList<MdBlock>()
-    val paragraph = StringBuilder()
-    var i = 0
+private fun Node.children() = generateSequence(firstChild) { it.next }
 
-    fun flushParagraph() {
-        if (paragraph.isNotBlank()) blocks += MdBlock.Paragraph(paragraph.toString().trim())
-        paragraph.clear()
+internal const val IMAGE = "chat-image"
+internal const val EQUATION = "chat-equation"
+internal const val DISPLAY_EQUATION = "chat-display-equation"
+
+private fun AnnotatedString.Builder.appendNode(
+    node: Node, colors: MdColors?, allowLink: Boolean = true, whatsappStars: Boolean = false,
+) {
+    fun children() {
+        node.children().forEach { appendNode(it, colors, allowLink, whatsappStars) }
+    }
+    fun styled(style: SpanStyle, marker: String) {
+        if (colors == null) {
+            append(marker)
+            children()
+            append(marker)
+        } else withStyle(style) { children() }
+    }
+    when (node) {
+        is Text -> append(node.literal)
+        is SoftLineBreak, is HardLineBreak -> append('\n')
+        is HtmlInline -> append(node.literal)
+        is StrongEmphasis -> styled(SpanStyle(fontWeight = FontWeight.SemiBold), if (node.parent is Emphasis) "_" else "*")
+        is Emphasis -> {
+            val legacyBold = whatsappStars && node.openingDelimiter == "*"
+            val marker = if (node.firstChild is StrongEmphasis) "*" else node.openingDelimiter
+            styled(if (legacyBold) SpanStyle(fontWeight = FontWeight.SemiBold) else SpanStyle(fontStyle = FontStyle.Italic), marker)
+        }
+        is Strikethrough -> styled(SpanStyle(textDecoration = TextDecoration.LineThrough), "~")
+        is Code -> if (colors == null) append("`${node.literal}`")
+            else withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = colors.codeBackground)) { append(node.literal) }
+        is BareLink -> {
+            val start = length
+            append(node.label)
+            if (allowLink && colors != null) addLink(webLink(node.target, colors.link), start, length)
+        }
+        is Link, is Image -> {
+            val destination = if (node is Link) node.destination else (node as Image).destination
+            val target = webTarget(destination)
+            val start = length
+            val label = buildAnnotatedString {
+                node.children().forEach { appendNode(it, colors, allowLink = false, whatsappStars = whatsappStars) }
+                if (length == 0) append(if (node is Image) "Image" else destination)
+            }
+            append(label)
+            when {
+                colors == null -> if (label.text != destination) append(" $destination")
+                node is Image && allowLink && target != null && imageOriginAllowed(target.toHttpUrl()) ->
+                    addStringAnnotation(IMAGE, target, start, length)
+                node is Link && allowLink && target != null ->
+                    addLink(webLink(target, colors.link), start, length)
+            }
+        }
+        is Equation -> {
+            val start = length
+            append(node.source)
+            if (colors != null && allowLink) addStringAnnotation(
+                if (node.display) DISPLAY_EQUATION else EQUATION, node.latex, start, length,
+            )
+        }
+    }
+}
+
+// This compatibility entry point also accepts older WhatsApp-format messages.
+// The chat document renderer below always uses CommonMark emphasis.
+fun inlineMarkdown(text: String, colors: MdColors): AnnotatedString = buildAnnotatedString {
+    val nodes = parser.parse(text).children().flatMap { it.children() }.toList()
+    val legacy = nodes.any { it is Strikethrough && it.openingDelimiter == "~" }
+    nodes.forEach { appendNode(it, colors, whatsappStars = legacy) }
+}
+
+fun parseMarkdown(
+    text: String,
+    colors: MdColors = MdColors(Color.Black, Color.Blue),
+    isFinal: Boolean = true,
+): List<MdBlock> = DocumentReader(text, colors, isFinal).read()
+
+private val detailStart = Regex("""<details(?:\s+(open))?\s*>""", RegexOption.IGNORE_CASE)
+
+private class DocumentReader(val source: String, val colors: MdColors?, val isFinal: Boolean) {
+    private var previewClaimed = false
+
+    private fun fence(node: FencedCodeBlock, inSection: Boolean): MdBlock.Code {
+        // CommonMark decodes entities in info strings. Only the exact literal tag is an opt-in.
+        val opening = node.sourceSpans.first()
+        val info = source.substring(opening.inputIndex, opening.inputIndex + opening.length)
+            .trimStart().drop(node.openingFenceLength).trim()
+        val block = MdBlock.Code(
+            language = node.info.takeWhile { !it.isWhitespace() },
+            code = node.literal.removeSuffix("\n"),
+            closed = isFinal && node.closingFenceLength != null,
+            previewAllowed = node.parent is Document && !inSection && !previewClaimed &&
+                info == node.info && info.none { it.isWhitespace() },
+        )
+        if (block.isHtml) previewClaimed = true
+        return block
     }
 
-    while (i < lines.size) {
-        val line = lines[i]
-        val fence = FenceLine.find(line)
-        when {
-            line.isBlank() -> flushParagraph()
-            fence != null -> {
-                flushParagraph()
-                val marker = fence.groupValues[1]
-                val code = ArrayList<String>()
-                i++
-                while (i < lines.size && !lines[i].trimStart().startsWith(marker)) code += lines[i++]
-                blocks += MdBlock.Code(fence.groupValues[2], code.joinToString("\n").trimEnd())
+    fun read(): List<MdBlock> = try {
+        blocks(parser.parse(source).children()).ifEmpty {
+            if (source.isBlank()) emptyList() else listOf(MdBlock.Paragraph(source))
+        }
+    } catch (_: IllegalArgumentException) {
+        // Oversized tables exceed the parser's budget. All of the original text stays available.
+        listOf(MdBlock.Paragraph(if (colors == null) AnnotatedString(source) else linkedText(source, colors.link)))
+    }
+
+    private fun inline(node: Node) = buildAnnotatedString {
+        node.children().forEach { appendNode(it, colors) }
+    }
+
+    private class Disclosure(val parent: MutableList<MdBlock>, val open: Boolean) {
+        val content = mutableListOf<MdBlock>()
+        var title = AnnotatedString("Details")
+        var summary = false
+    }
+
+    private fun blocks(nodes: Sequence<Node>, depth: Int = 0): List<MdBlock> {
+        val sections = ArrayDeque<Disclosure>()
+        var result = mutableListOf<MdBlock>()
+        val items = mutableListOf<MdBlock.ListItem>()
+        fun flushItems() {
+            if (items.isEmpty()) return
+            result.add(MdBlock.Bullets(items.toList()))
+            items.clear()
+        }
+        fun closeSection(incomplete: Boolean) {
+            val section = sections.removeLast()
+            result = section.parent
+            result.add(MdBlock.Section(section.title, section.content, incomplete || section.open))
+        }
+        fun paragraph(node: Paragraph) {
+            var line = AnnotatedString.Builder()
+            fun flush() {
+                val value = line.toAnnotatedString()
+                line = AnnotatedString.Builder()
+                if (value.isBlank()) return
+                val section = sections.lastOrNull()
+                if (section?.summary == true) section.title = value.trimLines()
+                else result.add(MdBlock.Paragraph(value.trimLines()))
             }
-            HeadingLine.matches(line) -> {
-                flushParagraph()
-                val (hashes, title) = HeadingLine.find(line)!!.destructured
-                blocks += MdBlock.Heading(hashes.length, title)
-            }
-            RuleLine.matches(line) && paragraph.isEmpty() -> blocks += MdBlock.Rule
-            line.trimStart().startsWith(">") -> {
-                flushParagraph()
-                val quote = ArrayList<String>()
-                while (i < lines.size && lines[i].trimStart().startsWith(">")) quote += lines[i++].trimStart().removePrefix(">").removePrefix(" ")
-                blocks += MdBlock.Quote(quote.joinToString("\n"))
-                continue
-            }
-            line.contains('|') && i + 1 < lines.size && TableSeparator.matches(lines[i + 1]) -> {
-                flushParagraph()
-                val header = cells(line)
-                val rows = ArrayList<List<String>>()
-                i += 2
-                while (i < lines.size && lines[i].contains('|') && lines[i].isNotBlank()) rows += cells(lines[i++]).let { row ->
-                    List(header.size) { c ->
-                        if (c == header.lastIndex && row.size > header.size) row.drop(c).joinToString(" | ")
-                        else row.getOrElse(c) { "" }
+            for (part in node.children()) {
+                val tag = (part as? HtmlInline)?.literal
+                val start = tag?.let { detailStart.matchEntire(it) }
+                when {
+                    start != null && sections.size < 8 -> {
+                        flush()
+                        val section = Disclosure(result, start.groupValues[1].isNotEmpty())
+                        sections.add(section)
+                        result = section.content
                     }
+                    tag.equals("</details>", true) && sections.isNotEmpty() -> {
+                        flush()
+                        closeSection(false)
+                    }
+                    (tag.equals("<summary>", true) || tag.equals("</summary>", true)) && sections.isNotEmpty() -> {
+                        flush()
+                        sections.last().summary = tag.equals("<summary>", true)
+                    }
+                    else -> line.appendNode(part, colors)
                 }
-                blocks += MdBlock.Table(header, rows)
-                continue
             }
-            ListLine.matches(line) -> {
-                flushParagraph()
-                val items = ArrayList<MdBlock.ListItem>()
-                while (i < lines.size) {
-                    val match = ListLine.find(lines[i])
-                    if (match == null) {
-                        // Ligne de continuation indentée : elle prolonge l'élément précédent.
-                        if (lines[i].startsWith("  ") && lines[i].isNotBlank() && items.isNotEmpty()) {
-                            val last = items.removeAt(items.lastIndex)
-                            items += last.copy(text = last.text + " " + lines[i].trim())
-                            i++
-                            continue
+            flush()
+        }
+        for (node in nodes) {
+            if (node !is ListBlock) flushItems()
+            when (node) {
+                is Paragraph -> paragraph(node)
+                is Heading -> result.add(MdBlock.Heading(node.level, inline(node)))
+                is BlockQuote -> result.add(MdBlock.Quote(blocks(node.children(), depth)))
+                is ThematicBreak -> result.add(MdBlock.Rule)
+                is ListBlock -> {
+                    val start = (node as? OrderedList)?.markerStartNumber
+                    node.children().forEachIndexed { index, item ->
+                        val checked = (item.firstChild as? TaskListItemMarker)?.isChecked
+                        val marker = if (start == null) "•" else "${start + index}."
+                        val offset = item.sourceSpans.firstOrNull()?.inputIndex ?: index
+                        val content = blocks(item.children(), depth + 1)
+                        val first = content.takeWhile { it !is MdBlock.Bullets }
+                        items.add(MdBlock.ListItem(depth, marker, first, checked, offset))
+                        for (child in content.drop(first.size)) {
+                            if (child is MdBlock.Bullets) items.addAll(child.items)
+                            else items.add(MdBlock.ListItem(depth, "", listOf(child), null, offset))
                         }
-                        break
                     }
-                    val (indent, marker, body) = match.destructured
-                    val task = TaskPrefix.find(body)
-                    items += MdBlock.ListItem(
-                        depth = indent.replace("\t", "    ").length / 2,
-                        marker = if (marker.first().isDigit()) marker.trimEnd(')').trimEnd('.') + "." else "•",
-                        text = task?.groupValues?.get(2) ?: body,
-                        checked = task?.groupValues?.get(1)?.let { it.isNotBlank() },
-                    )
-                    i++
                 }
-                blocks += MdBlock.Bullets(items)
-                continue
-            }
-            else -> {
-                if (paragraph.isNotEmpty()) paragraph.append('\n')
-                paragraph.append(line.trimEnd())
-            }
-        }
-        i++
-    }
-    flushParagraph()
-    return blocks
-}
-
-private fun cells(line: String): List<String> =
-    line.trim().removePrefix("|").removeSuffix("|").split('|').map { it.trim() }
-
-/** Couleurs du texte enrichi : encre du bloc, liens, fond du code en ligne. */
-data class MdColors(val ink: Color, val link: Color, val codeBackground: Color)
-
-fun inlineMarkdown(text: String, colors: MdColors): AnnotatedString = buildAnnotatedString { appendInline(text, colors) }
-
-private fun AnnotatedString.Builder.appendInline(text: String, colors: MdColors) {
-    var i = 0
-    val plain = StringBuilder()
-    fun flush() {
-        if (plain.isNotEmpty()) append(plain.toString())
-        plain.clear()
-    }
-    while (i < text.length) {
-        val c = text[i]
-        // Échappement : \* \_ \` … s'affichent tels quels.
-        if (c == '\\' && i + 1 < text.length && text[i + 1] in "\\`*_{}[]()#+-.!~|>") {
-            plain.append(text[i + 1]); i += 2; continue
-        }
-        if (c == '`') {
-            val run = text.runLength(i, '`')
-            val close = text.indexOf("`".repeat(run), i + run)
-            if (close > 0) {
-                flush()
-                withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = colors.codeBackground)) {
-                    append(text.substring(i + run, close).trim())
-                }
-                i = close + run; continue
+                is FencedCodeBlock -> result.add(fence(node, sections.isNotEmpty()))
+                is IndentedCodeBlock -> result.add(MdBlock.Code("", node.literal.removeSuffix("\n")))
+                is TableBlock -> result.add(MdBlock.Table(node.children().flatMap { it.children() }.map { row ->
+                    val cells = row.children().map { inline(it) }.toMutableList()
+                    // GFM discards excess cells. Keep a model's stray pipe and its trailing data.
+                    val end = row.lastChild.sourceSpans.lastOrNull()
+                    val span = row.sourceSpans.firstOrNull()
+                    if (end != null && span != null) {
+                        val extra = source.substring(end.inputIndex + end.length, span.inputIndex + span.length)
+                            .trim().removeSuffix("|").trim()
+                        if (extra.isNotEmpty()) cells[cells.lastIndex] = cells.last() +
+                            if (colors == null) AnnotatedString(" $extra") else linkedText(" $extra", colors.link)
+                    }
+                    cells
+                }.toList()))
             }
         }
-        if (c == '[') {
-            val link = parseLink(text, i)
-            if (link != null) {
-                flush()
-                withLink(LinkAnnotation.Url(link.url, TextLinkStyles(SpanStyle(color = colors.link, textDecoration = TextDecoration.Underline)))) {
-                    appendInline(link.label, colors)
-                }
-                i = link.end; continue
-            }
-        }
-        if ((c == 'h' || c == 'w') && (i == 0 || !text[i - 1].isLetterOrDigit())) {
-            val url = Regex("""^(https?://|www\.)[^\s<>]+""").find(text.substring(i))?.value?.trimEnd('.', ',', ';', ':', '!', '?', ')', '\'', '"')
-            if (url != null && url.length > 7) {
-                flush()
-                val target = if (url.startsWith("www.")) "https://$url" else url
-                withLink(LinkAnnotation.Url(target, TextLinkStyles(SpanStyle(color = colors.link, textDecoration = TextDecoration.Underline)))) { append(url) }
-                i += url.length; continue
-            }
-        }
-        if (c == '~' && (i == 0 || !text[i - 1].isLetterOrDigit())) {
-            val run = minOf(2, text.runLength(i, c))
-            val close = findClosing(text, i + run, c, run)
-            if (close > i + run && !text[i + run].isWhitespace()) {
-                flush()
-                withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { appendInline(text.substring(i + run, close), colors) }
-                i = close + run; continue
-            }
-        }
-        if (c == '*' || c == '_') {
-            val run = minOf(text.runLength(i, c), 3)
-            val opensWord = i + run < text.length && !text[i + run].isWhitespace()
-            // « snake_case » n'est pas de l'italique : _ doit ouvrir en début de mot.
-            val boundary = c == '*' || i == 0 || !text[i - 1].isLetterOrDigit()
-            val close = if (opensWord && boundary) findClosing(text, i + run, c, run) else -1
-            if (close > 0) {
-                flush()
-                val style = when (run) {
-                    1 -> if (c == '*') SpanStyle(fontWeight = FontWeight.SemiBold) else SpanStyle(fontStyle = FontStyle.Italic)
-                    2 -> SpanStyle(fontWeight = FontWeight.SemiBold)
-                    else -> SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic)
-                }
-                withStyle(style) { appendInline(text.substring(i + run, close), colors) }
-                i = close + run; continue
-            }
-        }
-        plain.append(c)
-        i++
-    }
-    flush()
-}
-
-private fun String.runLength(from: Int, ch: Char): Int {
-    var n = 0
-    while (from + n < length && this[from + n] == ch) n++
-    return n
-}
-
-private fun findClosing(text: String, from: Int, ch: Char, run: Int): Int {
-    val marker = ch.toString().repeat(run)
-    var j = text.indexOf(marker, from)
-    while (j > 0) {
-        val beforeOk = !text[j - 1].isWhitespace()
-        val afterOk = j + run >= text.length || text[j + run] != ch && (ch == '*' || !text[j + run].isLetterOrDigit())
-        if (beforeOk && afterOk) return j
-        j = text.indexOf(marker, j + 1)
-    }
-    return -1
-}
-
-private class ParsedLink(val label: String, val url: String, val end: Int)
-
-private fun parseLink(text: String, start: Int): ParsedLink? {
-    var depth = 0
-    var j = start
-    while (j < text.length) {
-        when (text[j]) {
-            '[' -> depth++
-            ']' -> if (--depth == 0) break
-        }
-        j++
-    }
-    if (j >= text.length || j + 1 >= text.length || text[j + 1] != '(') return null
-    var close = j + 2
-    while (close < text.length) {
-        when (text[close]) {
-            '(' -> depth++
-            ')' -> if (depth-- == 0) break
-        }
-        close++
-    }
-    if (close == text.length) return null
-    val url = text.substring(j + 2, close).trim().substringBefore(' ')
-    if (url.isEmpty()) return null
-    return ParsedLink(text.substring(start + 1, j), url, close + 1)
-}
-
-// Preserve literal URLs and inline code when translating older Markdown messages.
-private val exportTokens = Regex("""`[^`\n]+`|(?:https?://|www\.)[^\s]+|\[([^\]\n]+)]\((https?://(?:[^\s()]++|\([^()\s]*\))++)\)|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|(?<!\w)__([^\n]+?)__(?!\w)|~~([^~\n]+)~~""")
-
-private fun compatibleInline(text: String, depth: Int = 0): String = exportTokens.replace(text) { match ->
-    fun nested(value: String) = if (depth < 4) compatibleInline(value, depth + 1) else value
-    val g = match.groupValues
-    when {
-        g[1].isNotEmpty() -> if (g[1] == g[2]) g[2] else nested(g[1]) + " " + g[2]
-        g[3].isNotEmpty() -> "*_" + nested(g[3]) + "_*"
-        g[4].isNotEmpty() -> "*" + nested(g[4]) + "*"
-        g[5].isNotEmpty() -> "*" + nested(g[5]) + "*"
-        g[6].isNotEmpty() -> "~" + nested(g[6]) + "~"
-        else -> match.value
+        flushItems()
+        while (sections.isNotEmpty()) closeSection(true)
+        return result
     }
 }
 
-internal fun whatsAppText(text: String): String = parseMarkdown(text).filterNot { it is MdBlock.Rule }.joinToString("\n\n") { block ->
+internal fun AnnotatedString.trimLines(): AnnotatedString =
+    if (isBlank() || (first() != '\n' && last() != '\n')) this
+    else subSequence(indexOfFirst { it != '\n' }, indexOfLast { it != '\n' } + 1)
+
+internal fun List<MdBlock>.hasHtmlPreview(): Boolean = any { it is MdBlock.Code && it.isHtml }
+
+internal fun whatsAppText(text: String): String =
+    DocumentReader(text, colors = null, isFinal = true).read().whatsApp().ifBlank { text }
+
+private fun List<MdBlock>.whatsApp(): String = filterNot { it is MdBlock.Rule }.joinToString("\n\n") { block ->
     when (block) {
-        is MdBlock.Heading -> "*" + compatibleInline(block.text).trim('*') + "*"
-        is MdBlock.Paragraph -> compatibleInline(block.text)
-        is MdBlock.Quote -> block.text.lines().joinToString("\n") { "> " + compatibleInline(it) }
+        is MdBlock.Heading -> "*" + block.text.text.trim('*') + "*"
+        is MdBlock.Paragraph -> block.text.text
+        is MdBlock.Quote -> block.blocks.whatsApp().prependIndent("> ")
         is MdBlock.Bullets -> block.items.joinToString("\n") {
             val prefix = when (it.checked) {
                 true -> "✅"
                 false -> "☐"
                 null -> if (it.marker == "•") "-" else it.marker
             }
-            "  ".repeat(it.depth) + prefix + " " + compatibleInline(it.text)
+            "  ".repeat(it.depth) + prefix + " " + it.blocks.whatsApp()
         }
         is MdBlock.Code -> "```\n" + block.code + "\n```"
-        is MdBlock.Table -> block.rows.joinToString("\n\n") { row ->
-            block.header.zip(row).joinToString("\n") { (key, value) ->
-                "*" + key.trim('*') + "* " + compatibleInline(value)
+        is MdBlock.Table -> block.cells.drop(1).joinToString("\n\n") { row ->
+            block.cells.first().zip(row).joinToString("\n") { (key, value) ->
+                "*" + key.text.trim('*') + "* " + value.text
             }
-        }.ifEmpty { block.header.joinToString(" | ") }
+        }.ifEmpty { block.cells.first().joinToString(" | ") }
+        is MdBlock.Section -> "*" + block.title + "*\n" + block.blocks.whatsApp()
         MdBlock.Rule -> ""
     }
-}.ifBlank { text }
+}

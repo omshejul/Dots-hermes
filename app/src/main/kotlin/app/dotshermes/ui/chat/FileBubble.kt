@@ -147,7 +147,10 @@ fun FileBubble(
         if (!attachment.isImage || attachment.caption.isNotBlank() || footer != null) {
             Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 7.dp)) {
                 if (attachment.caption.isNotBlank()) {
-                    Text(attachment.caption, style = MaterialTheme.typography.bodyMedium, color = ink,
+                    val caption = remember(attachment.caption, fromUser, ink, palette.deep) {
+                        linkedText(attachment.caption, if (fromUser) ink else palette.deep)
+                    }
+                    Text(caption, style = MaterialTheme.typography.bodyMedium, color = ink,
                         modifier = Modifier.padding(top = 6.dp))
                 }
                 footer?.invoke()
