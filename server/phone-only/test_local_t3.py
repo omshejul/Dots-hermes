@@ -44,6 +44,17 @@ echo "$$"
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(int(output), proc.pid)
 
+    def test_login_path_applies_only_to_menaka(self):
+        env = dict(HOME=str(self.home), PATH="/usr/bin:/bin")
+        for hermes, codex, expected in ((False, False, False), (True, False, False),
+                                        (False, True, False), (True, True, True)):
+            env["HERMES_HOME"] = str(self.home / ".hermes") if hermes else ""
+            env["CODEX_HOME"] = str(self.home / ".hermes/codex") if codex else ""
+            path = subprocess.check_output(
+                ["/bin/sh", "-c", '. "$1"; echo "$PATH"', "sh", HERE / "menaka.profile"],
+                env=env, text=True).strip()
+            self.assertEqual(path, ("/usr/local/lib/menaka-phone/bin:" if expected else "") + env["PATH"])
+
     @patch("subprocess.run")
     def test_start_with_stdin_and_track(self, run):
         root = self.home / "Work"
