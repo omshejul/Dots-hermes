@@ -1,4 +1,7 @@
+import json
+import os
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,7 +40,7 @@ class PersonalToolsTest(unittest.TestCase):
     def test_only_runtime_tools(self):
         import asyncio
         registered = {t.name: t for t in asyncio.run(tools.app.list_tools())}
-        self.assertEqual(set(registered), {"phone_reminder", "location_reminder", "assess_urgency", "get_device_info", "read_maps_link", "prepare_message", "technical_consult"})
+        self.assertEqual(set(registered), {"phone_reminder", "location_reminder", "assess_urgency", "get_device_info", "read_maps_link", "prepare_message", "technical_consult", "present_ticket"})
         self.assertTrue(registered["read_maps_link"].annotations.readOnlyHint)
 
     def test_private_consult_only_forwards_the_selected_fields(self):
@@ -68,3 +71,171 @@ class PersonalToolsTest(unittest.TestCase):
             rows = tools.phone_reminder("list")["tasks"]
             self.assertEqual(len(rows), 1)
             self.assertTrue(rows[0]["explicit"])
+
+
+class TicketSourcesTest(unittest.TestCase):
+    pdf = b"%PDF-1.7\nsynthetic\n%%EOF\n"
+    jpeg = b"\xff\xd8\xff\xe0synthetic\xff\xd9"
+    png = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRsynthetic"
+           b"\x00\x00\x00\x00IEND\xaeB\x60\x82")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        self.profile = home / ".hermes"
+        self.profile.mkdir()
+        self.enterContext(patch.object(tools, "HOME", home))
+        self.enterContext(patch.dict(os.environ, {"MENAKA_GOOGLE_ACCOUNT": "owner@example.invalid"}))
+        self.run_cli = self.enterContext(patch.object(subprocess, "run"))
+
+    def gmail(self, data, mime, size=None, mailbox="", account="owner@example.invalid"):
+        part = {"attachmentId": "part_2-A", "mimeType": mime, "size": len(data) if size is None else size}
+
+        def read(args, **kwargs):
+            self.assertEqual(args[:5], [tools._READER / "gog", "--account", account,
+                                        "--no-input", "--json"])
+            self.assertIn("--readonly", args)
+            self.assertIn("--use-indexed-attachment-ids=false", args)
+            self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+            self.assertTrue(kwargs["check"])
+            if "get" in args:
+                self.assertIn("--select=attachments", args)
+                self.assertEqual(args[args.index("get")+1], "abcd")
+                reply = {"attachments": [dict(part, attachmentId="other", size=1), part]}
+            else:
+                i = args.index("attachment")
+                self.assertEqual(args[i+1:i+3], ["abcd", "part_2-A"])
+                target = Path(args[args.index("--out")+1])
+                self.assertEqual(target.parent.stat().st_mode & 0o777, 0o700)
+                target.write_bytes(data)
+                reply = {"path": "/ignored"}
+            return subprocess.CompletedProcess(args, 0, json.dumps(reply).encode())
+
+        self.run_cli.side_effect = read
+        return tools.ticket_bytes("gmail", "abcd", "part_2-A", mailbox=mailbox)
+
+    def test_gmail_reads_exact_part_and_cleans_private_download(self):
+        self.assertEqual(self.gmail(self.pdf, "application/pdf"), (self.pdf, "application/pdf"))
+        self.assertEqual(list(self.profile.iterdir()), [])
+        del os.environ["MENAKA_GOOGLE_ACCOUNT"]
+        (self.profile / "codex").mkdir()
+        (self.profile / "codex/config.toml").write_text(
+            '[mcp_servers.menaka_personal.env]\nMENAKA_GOOGLE_ACCOUNT="owner@example.invalid"\n')
+        self.assertEqual(self.gmail(self.png, "image/png"), (self.png, "image/png"))
+
+    def test_mailbox_must_match_configured_account_or_top_level_email(self):
+        self.gmail(self.pdf, "application/pdf", mailbox="OWNER@example.invalid")
+        state = tools.HOME / "Work/work-compass/state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"Work@example.invalid": {}, "settings": {"hidden@example.invalid": {}}}))
+        self.gmail(self.pdf, "application/pdf", mailbox="work@EXAMPLE.invalid", account="Work@example.invalid")
+        self.run_cli.reset_mock()
+        for mailbox in ["auto", "settings", "unknown@example.invalid", "hidden@example.invalid",
+                        "Work@example.invalid ", "--account", "work"]:
+            with self.assertRaises(ValueError):
+                tools.ticket_bytes("gmail", "abcd", "part_2-A", mailbox)
+        with self.assertRaises(ValueError):
+            tools.ticket_bytes("whatsapp", "A1B2", "123@lid", "Work@example.invalid")
+        state.write_text('["Work@example.invalid"]')
+        with self.assertRaises(ValueError):
+            tools.ticket_bytes("gmail", "abcd", "part_2-A", "Work@example.invalid")
+        self.run_cli.assert_not_called()
+
+    def test_gmail_rejects_unsupported_or_oversized_parts_before_download(self):
+        for mime, size in [("text/html", 15), ("application/pdf", 8 * 1024 * 1024 + 1)]:
+            with self.assertRaises(ValueError):
+                self.gmail(self.pdf, mime, size)
+            self.assertEqual(self.run_cli.call_count, 1)
+            self.run_cli.reset_mock()
+
+    def test_gmail_rejects_mismatched_signatures_sizes_and_truncation(self):
+        for data, mime, size in [(self.pdf, "image/jpeg", None), (self.pdf, "application/pdf", 3),
+                                 (self.png[:-1], "image/png", None), (self.pdf[:-6], "application/pdf", None)]:
+            with self.assertRaises(ValueError):
+                self.gmail(data, mime, size)
+            self.assertEqual(list(self.profile.iterdir()), [])
+
+    def test_whatsapp_matches_chat_and_message_and_never_follows_paths(self):
+        chat, message = "123-456@g.us", "A1B2"
+        media = dict(chat=chat, id=message, bytes=len(self.jpeg), mime_type="image/jpeg", read_only=True)
+        def read(args, **kwargs):
+            self.assertEqual(args[:4], [tools._READER / "wacli", "--json", "media", "download"])
+            self.assertIn("--read-only", args)
+            self.assertNotIn("--retry-on-phone", args)
+            self.assertEqual(args[args.index("--chat")+1], chat)
+            self.assertEqual(args[args.index("--id")+1], message)
+            self.assertEqual(args[args.index("--max-size-mb")+1], "8")
+            target = Path(args[args.index("--output")+1])
+            if media.get("symlink"):
+                target.symlink_to(self.profile / "elsewhere")
+            else:
+                target.write_bytes(self.jpeg)
+            return subprocess.CompletedProcess(args, 0, json.dumps({"success": True, "data": media}).encode())
+        self.run_cli.side_effect = read
+        self.assertEqual(tools.ticket_bytes("whatsapp", message, chat), (self.jpeg, "image/jpeg"))
+        self.assertEqual(list(self.profile.iterdir()), [])
+        (self.profile / "elsewhere").write_bytes(self.jpeg)
+        for changes in (dict(chat="123@lid"), dict(id="unrelated"), dict(read_only=False), dict(symlink=True)):
+            with patch.dict(media, changes), self.assertRaises(ValueError):
+                tools.ticket_bytes("whatsapp", message, chat)
+        self.assertEqual(list(self.profile.iterdir()), [self.profile / "elsewhere"])
+
+    def test_invalid_references_never_reach_cli_and_errors_redact_arguments(self):
+        for params in [("gmail", "abc", "--out"), ("gmail", "../file", "part"),
+                       ("whatsapp", "https://example.invalid", "123@lid"),
+                       ("whatsapp", "ABC", "/path"), ("file", "abc", "part")]:
+            with self.assertRaises(ValueError):
+                tools.ticket_bytes(*params)
+        self.run_cli.assert_not_called()
+        self.run_cli.side_effect = subprocess.TimeoutExpired(["private"], timeout=2)
+        with self.assertRaisesRegex(ValueError, "^Ticket unavailable or invalid\\.$") as err:
+            tools.ticket_bytes("gmail", "abcd", "part")
+        self.assertIsNone(err.exception.__context__)
+        self.assertEqual(list(self.profile.iterdir()), [])
+
+    def test_ticket_socket_sends_one_header_then_original_bytes(self):
+        begins = "2030-05-01T16:00:00+05:30"
+        with patch.object(tools, "ticket_bytes", return_value=(self.pdf, "application/pdf")) as fetch, \
+                patch("socket.socket") as socket:
+            client = socket.return_value.__enter__.return_value
+            stream = client.makefile.return_value.__enter__.return_value
+            stream.readline.return_value = b'{"status":"presented"}\n'
+            result = tools.present_ticket("gmail", "abcd", "part_2-A", "Show", begins, venue="Hall",
+                                          section="Main", seats="12", mailbox="owner@example.invalid",
+                                          owner_turn="current")
+            fetch.assert_called_once_with("gmail", "abcd", "part_2-A", "owner@example.invalid")
+            self.assertEqual(result, {"status": "presented"})
+            header, body = [c.args[0] for c in client.sendall.call_args_list]
+            self.assertTrue(header.endswith(b"\n"))
+            self.assertEqual(json.loads(header), dict(tool="present_ticket", owner_turn="current",
+                mime="application/pdf", size=len(self.pdf), chat_file="", title="Show", starts_at=begins,
+                venue="Hall", section="Main", seats="12"))
+            self.assertEqual(body, self.pdf)
+
+    def test_private_chat_ref_needs_no_file_read_and_never_retries(self):
+        event = "a" * 32
+        with patch("socket.socket") as socket:
+            client = socket.return_value.__enter__.return_value
+            client.makefile.return_value.__enter__.return_value.readline.side_effect = TimeoutError("private")
+            result = tools.present_ticket("chat", event, "", "Show", "2030-05-01T16:00:00+05:30",
+                                          owner_turn="current")
+            self.assertIn("Do not retry", result["error"])
+            self.assertNotIn("private", result["error"])
+            socket.assert_called_once()
+            client.sendall.assert_called_once()
+            header = json.loads(client.sendall.call_args.args[0])
+            self.assertEqual((header["chat_file"], header["size"], header["mime"]), (event, 0, ""))
+        self.run_cli.assert_not_called()
+
+    def test_ticket_requires_current_turn_and_exact_source_before_download(self):
+        with patch.object(tools, "_request") as request:
+            for source, message, part, turn in [
+                ("gmail", "abcd", "part", ""), ("whatsapp", "A1", "123@lid", "  "),
+                ("chat", "/tmp/example.pdf", "", "current"), ("chat", "a"*32, "part", "current"),
+                ("file", "a"*32, "", "current")]:
+                result = tools.present_ticket(source, message, part, "Show", "2030-05-01T16:00:00+05:30",
+                                              owner_turn=turn)
+                self.assertIn("error", result)
+            request.assert_not_called()
+        self.run_cli.assert_not_called()

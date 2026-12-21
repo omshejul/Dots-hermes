@@ -302,10 +302,87 @@ class PlaceBridge:
             await self.adapter._push(event)
         await self.adapter._push(dict(type="mobile_result", ref=frame.get("ref"), ok=True), ws)
 
+    async def present_ticket(self, args, reader):
+        """Only the live private turn may deliver one pair. Never accept paths or markup."""
+        from .initiative import ticket_card, valid_ticket
+        a = self.adapter
+        hist = a._history
+        turn = args.get("owner_turn")
+
+        def current():
+            if (not turn or a._turns.get("owner") != turn or "owner" in a._rooms
+                    or not self._latest(turn, before_review=True)):
+                return False
+            msg = hist.get(turn)
+            return (msg.get("type") == "message" and msg.get("role") == "user"
+                    and msg.get("chat") == "owner" and not any(
+                        msg.get(k) for k in ("room","speaker","control")))
+
+        if not current():
+            raise ValueError
+        card, until = ticket_card(args, time.time())
+        limit = 8 * 1024 * 1024
+        source = args.get("chat_file")
+        if source:
+            msg = hist.get(source)
+            if (not msg or msg.get("chat") != "owner" or msg.get("role") != "user"
+                    or msg.get("kind") != "file" or msg.get("room") or msg.get("speaker")
+                    or msg.get("control") or args["size"] != 0 or msg["seq"] <= hist.reset_seq):
+                raise ValueError
+            path = a._stored_path(msg)
+            if not path or path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= limit:
+                raise ValueError
+            data, mime = await asyncio.to_thread(path.read_bytes), msg["mime"]
+        else:
+            size, mime = args["size"], args["mime"]
+            if type(size) is not int or not 0 < size <= limit:
+                raise ValueError
+            data = await asyncio.wait_for(reader.readexactly(size), 15)
+        if len(data) > limit or not valid_ticket(data, mime):
+            raise ValueError
+        extension = {"application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png"}[mime]
+        ident = uuid.uuid4().hex
+        stored = a._files_dir / f"{ident}.{extension}"
+
+        def write():
+            with os.fdopen(os.open(stored, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+                out.write(data)
+
+        try:
+            await asyncio.to_thread(write)
+            if not current():
+                raise ValueError
+            previous = hist.seq
+            hist._db.execute("BEGIN IMMEDIATE")
+            try:
+                common = dict(type="message", role="agent", chat="owner", ts=int(time.time()*1000),
+                              reminder=True, final=True, ticket=True, ticket_until=until)
+                summary = hist.add(dict(common, id=uuid.uuid4().hex, text=card))
+                file = hist.add(dict(common, id=ident, kind="file", text="", file=stored.name,
+                                     name="Ticket."+extension, mime=mime, media=mime.split("/")[0], size=len(data)))
+                hist._db.execute("COMMIT")
+            except BaseException:
+                hist._db.execute("ROLLBACK")
+                hist.seq = previous
+                raise
+        except BaseException:
+            stored.unlink(missing_ok=True)
+            raise
+        await a._push(summary)
+        await a._push(file)
+        a._notify("message", ident, "Your ticket is ready")
+        return {"status":"presented"}
+
     async def handle(self, reader, writer):
         try:
             args = json.loads(await asyncio.wait_for(reader.readline(), 3))
-            result = await self.call(args)
+            if args.get("tool") == "present_ticket":
+                try:
+                    result = await self.present_ticket(args, reader)
+                except Exception:
+                    result = {"error":"Ticket not confirmed. Do not retry."}
+            else:
+                result = await self.call(args)
             writer.write(json.dumps(result).encode() + b"\n")
             await writer.drain()
         finally:

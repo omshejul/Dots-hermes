@@ -147,7 +147,7 @@ async def prepare(r, night):
         return ""
     messages = [[m.get("ts"), m["role"], (m.get("text") or m.get("transcript"))[:300]] for m in recent
                 if m.get("role") in ("agent","user") and (m.get("text") or m.get("transcript"))
-                and not m.get("room") and not m.get("speaker") and not m.get("control")]
+                and not m.get("room") and not m.get("speaker") and not m.get("control") and not m.get("ticket")]
     memory = notes(r.home)
     work = initiative.drafts(r.db, now)
     samples = {} if night or mode == "followup" else initiative.habit_samples(r.db, now)

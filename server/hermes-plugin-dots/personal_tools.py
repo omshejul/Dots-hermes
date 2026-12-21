@@ -1,6 +1,11 @@
 """Menaka's phone and heartbeat integrations, served over stdio."""
 import base64
 import json
+import os
+import re
+import stat
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Literal
 
@@ -9,6 +14,7 @@ from mcp.types import ImageContent, TextContent, ToolAnnotations
 from map_links import read_maps_link
 from messaging_diagnostics import technical_request
 from reminders import command, checkin
+from initiative import valid_ticket
 
 app = FastMCP("menaka_personal")
 app.add_tool(read_maps_link, annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False,
@@ -16,6 +22,120 @@ app.add_tool(read_maps_link, annotations=ToolAnnotations(readOnlyHint=True, dest
 HOME = Path.home()
 
 DeviceSection = Literal["status", "usage", "location", "places", "screen"]
+
+_READER = Path("/usr/local/lib/menaka-phone/bin")
+_TICKET_LIMIT = 8 * 1024 * 1024
+
+
+def _ticket_metadata(mime, size):
+    mime = mime.partition(";")[0].strip().lower()
+    if (mime not in ("image/png", "image/jpeg", "application/pdf") or
+            type(size) is not int or not 0 < size <= _TICKET_LIMIT):
+        raise ValueError
+    return mime, size
+
+
+def _ticket_account(mailbox):
+    account = os.environ.get("MENAKA_GOOGLE_ACCOUNT")
+    if not account:
+        import tomllib
+        config = tomllib.loads((HOME / ".hermes/codex/config.toml").read_text())
+        account = config["mcp_servers"]["menaka_personal"]["env"]["MENAKA_GOOGLE_ACCOUNT"]
+    if not account or account != account.strip() or account.startswith("-") or account.lower() == "auto":
+        raise ValueError
+    if mailbox == "" or mailbox.lower() == account.lower():
+        return account
+    if len(mailbox) > 254 or not re.fullmatch(
+            r"[a-zA-Z0-9][a-zA-Z0-9._%+-]{0,63}@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63}", mailbox):
+        raise ValueError
+    state = json.loads((HOME / "Work/work-compass/state.json").read_text())
+    # Only configured top-level mailbox keys qualify. Don't infer aliases from contact data.
+    selected, = (key for key in state.keys() if key.lower() == mailbox.lower())
+    return selected
+
+
+def _ticket_download(source, message_id, attachment_id, dest, mailbox: str = ""):
+    # The reader service enforces a 150s deadline. Wait for it to stop writing before cleanup.
+    def read(*args):
+        result = subprocess.run(list(args), check=True, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=165)
+        return json.loads(result.stdout)
+
+    if source == "gmail" and re.fullmatch(r"[a-fA-F0-9]{1,32}", message_id) and re.fullmatch(
+            r"[A-Za-z0-9_][A-Za-z0-9_-]{0,2047}={0,2}", attachment_id):
+        account = _ticket_account(mailbox)
+        gog = [_READER / "gog", "--account", account, "--no-input", "--json", "--readonly"]
+        # gog's inline limit doesn't bound the download. Check the exact part before fetching.
+        info = read(*gog, "--select=attachments", "gmail", "get", message_id,
+                    "--use-indexed-attachment-ids=false")
+        part, = (p for p in info["attachments"] if p["attachmentId"] == attachment_id)
+        expected = _ticket_metadata(part["mimeType"], part["size"])
+        read(*gog, "gmail", "attachment", message_id, attachment_id,
+             "--use-indexed-attachment-ids=false", "--out", str(dest))
+        return expected
+    if (source == "whatsapp" and mailbox == "" and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,127}", message_id)
+            and re.fullmatch(r"[0-9]{1,20}(?:@s\.whatsapp\.net|@lid|(?:-[0-9]{1,20})?@g\.us)", attachment_id)):
+        result = read(_READER / "wacli", "--json", "media", "download", "--read-only",
+                      "--chat", attachment_id, "--id", message_id, "--output", str(dest),
+                      "--max-size-mb", str(_TICKET_LIMIT // (1024 * 1024)), "--timeout=40s")
+        media = result["data"]
+        if (result["success"] is not True or media["read_only"] is not True or
+                media["chat"] != attachment_id or media["id"] != message_id):
+            raise ValueError
+        return _ticket_metadata(media["mime_type"], media["bytes"])
+    raise ValueError
+
+
+def ticket_bytes(source: str, message_id: str, attachment_id: str, mailbox: str = "") -> tuple[bytes, str]:
+    """Read one Gmail part or WhatsApp message (attachment_id is the chat JID)."""
+    try:
+        with tempfile.TemporaryDirectory(dir=HOME / ".hermes") as folder:
+            # Never use filenames, links or paths from the model, sender or CLI response.
+            dest = Path(folder) / "ticket.bin"
+            mime, size = _ticket_download(source, message_id, attachment_id, dest, mailbox)
+            with os.fdopen(os.open(dest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != size:
+                    raise ValueError
+                data = stream.read(size + 1)
+            if len(data) == size and valid_ticket(data, mime):
+                return data, mime
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
+        # CLI exceptions contain private command arguments. Never surface them to the agent.
+        pass
+    raise ValueError("Ticket unavailable or invalid.")
+
+
+@app.tool()
+def present_ticket(source: Literal["gmail", "whatsapp", "chat"], message_id: str, attachment_id: str,
+                   title: str, starts_at: str, venue: str = "", section: str = "", seats: str = "",
+                   mailbox: str = "", owner_turn: str = "") -> dict:
+    """Show a verified booking only in the private owner chat after she explicitly confirms attendance
+    or asks for the ticket. Use owner_turn from the current private turn and the exact original PDF,
+    PNG or JPEG. Gmail needs message and attachment IDs and optionally the configured mailbox.
+    WhatsApp needs message ID and chat JID as attachment_id. For chat use the private attachment event
+    ID as message_id and leave attachment_id empty. No paths, links, purchases or forwarding.
+    Use ISO time in IST and keep codes out of display fields. Never retry automatically."""
+    failure = {"error": "Ticket unavailable or unconfirmed. Do not retry automatically."}
+    if not owner_turn.strip() or not title.strip() or not starts_at.strip():
+        return failure
+    if source == "chat":
+        if attachment_id or mailbox or not re.fullmatch(r"[0-9a-f]{32}", message_id):
+            return failure
+        data, mime = b"", ""
+    elif source in ("gmail", "whatsapp"):
+        try:
+            data, mime = ticket_bytes(source, message_id, attachment_id, mailbox)
+        except ValueError:
+            return failure
+    else:
+        return failure
+    result = _request(dict(tool="present_ticket", owner_turn=owner_turn, mime=mime, size=len(data),
+                           chat_file=message_id if source == "chat" else "", title=title, starts_at=starts_at,
+                           venue=venue, section=section, seats=seats), data)
+    if not result or "error" in result or result.get("status") == "unconfirmed":
+        return failure
+    return result
 
 
 @app.tool()
@@ -157,7 +277,7 @@ def assess_urgency(situation: Literal["imminent_deadline", "awaiting_reply", "re
     return _request(dict(tool="heartbeat", situation=situation))
 
 
-def _request(args):
+def _request(args, data=b""):
     import socket
     device = args.get("tool") == "get_device_info"
     try:
@@ -165,6 +285,8 @@ def _request(args):
             client.settimeout(97 if args.get("tool") == "prepare_message" else 85 if device else 50)
             client.connect(str(HOME / ".hermes/menaka-places.sock"))
             client.sendall(json.dumps(args, ensure_ascii=False).encode() + b"\n")
+            if data:
+                client.sendall(data)
             with client.makefile("rb") as stream:
                 result = json.loads(stream.readline(1_600_000))
                 if not isinstance(result, dict):

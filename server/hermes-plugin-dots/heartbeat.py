@@ -147,6 +147,11 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
     from . import initiative, followups, commitments
     db = r.db
     candidates = {}
+    db.execute("CREATE TABLE IF NOT EXISTS heartbeat_seen(id TEXT PRIMARY KEY, sent INTEGER)")
+    held = initiative.pending_questions(db, now)
+    inbox = {s: text for s, text in results.get("inbox_context", {}).items()
+             if s.partition(":")[2] not in seen}
+    unlisted = results.get("unlisted", {})
     active = {}
     snapshot = results.get("tasks")
     if isinstance(snapshot, TaskSnapshot):
@@ -175,9 +180,10 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
     known = dict(db.execute("SELECT source,task FROM planned"))
     reviewed = {row[0] for row in db.execute("SELECT source FROM followup_seen")}
     pending = followups.plans(db, now)
+    recent_sources = {}
     for m in recent:
         text = m.get("text") or m.get("transcript")
-        if (not text or m.get("room") or m.get("control") or text.startswith("/")
+        if (not text or m.get("room") or m.get("speaker") or m.get("ticket") or m.get("control") or text.startswith("/")
                 or m.get("chat", "owner") != "owner" or m.get("type","message") != "message"
                 or not now-86400 < m.get("ts",0)/1000 <= now):
             continue
@@ -191,7 +197,7 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
             if m.get("seq") in reviewed:
                 continue
             if not text.lstrip().startswith(">"):
-                candidates[src] = text[:500]
+                recent_sources[src] = text[:500]
             if src not in known and m.get("seq"):
                 replies[src] = m["seq"], m["ts"]/1000
                 if m["ts"]/1000 <= now-300:
@@ -204,8 +210,15 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
             or any(start <= now < end for start,end in getattr(results.get("calendar"), "busy", [])))
     if not can_nudge:
         eligible.clear()
+    last_check = max((m.get("ts", 0) for m in recent if m.get("personal_check")), default=0)
+    can_ask = (can_nudge and "calendar" in results
+               and not db.execute("SELECT 1 FROM tasks WHERE next BETWEEN ? AND ?",
+                                  (now-900, now+900)).fetchone()
+               and (not last_check or any(m.get("role") == "user" and not m.get("room")
+                    and not m.get("control") and m.get("ts", 0) > last_check for m in recent)))
     today = datetime.fromtimestamp(now, IST).date()
-    candidates.update(active)
+    candidates.update(list(reversed(recent_sources.items()))[:16])
+    candidates.update(sorted(active.items(), key=lambda x: x[1][1] or "9999"))
     remaining = 3 - db.execute("SELECT count(*) FROM planned WHERE sent>=?", (int(midnight(now).timestamp()),)).fetchone()[0]
     work = {k:v for k,v in candidates.items() if k in known}
     candidates = dict(list((k,v) for k,v in candidates.items() if k not in known)[:60])
@@ -221,7 +234,8 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
     work = dict(list(work.items())[:20])
     work.update(("open:"+key(line), line) for line in memory["CONTINUITY.md"][:50])
     state = initiative.planning(db, {**work, **candidates},
-                                active if isinstance(snapshot, TaskSnapshot) else None, now)
+                                active if isinstance(snapshot, TaskSnapshot) else None, now,
+                                context=[*inbox, *unlisted])
     existing = list(db.execute("SELECT title,due FROM tasks WHERE next IS NOT NULL ORDER BY due"))
     schedule = getattr(r.a, "heartbeat_schedule", None)
     remaining = 0 if catchup_only else max(0, min(remaining, 2))
@@ -232,6 +246,10 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
                    "or permission. Choose a useful allowed action or stay quiet. The earlier request has "
                    "been consumed. Only ask for another wake if a fresh review would help.")
     payload = json.dumps(dict(now=datetime.fromtimestamp(now, IST).isoformat(), sources=candidates,
+                              inbox=inbox, held_questions=held, can_ask=can_ask,
+                              work_review_unlisted=unlisted,
+                              coverage={k:len(v) for k,v in results.items() if k in (
+                                  "inbox_checked","inbox_unavailable","inbox_partial","inbox_stale")},
                               existing=existing[:80], reminder_limit=remaining,
                               recent_chat=chat, context_only=work, **state, lookback=lookback,
                               can_catch_up=list(eligible), pending_followups=pending,
@@ -264,13 +282,25 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
         if schedule:
             schedule.decide(items.get("next_minutes"))
         initiative.record(db, items, state, now)
+        question = items.get("decision")
+        source = question.get("source") if isinstance(question, dict) else None
+        fresh = (isinstance(source, str) and source in inbox and
+                 not (source.startswith("whatsapp:") and results.get("inbox_stale")))
+        sent = int(time.time())
+        allowed_now = (can_ask and not saved and fresh and 8 <= datetime.fromtimestamp(sent, IST).hour < 22
+                       and not any(a <= sent < b for a,b in getattr(results.get("calendar"), "busy", []))
+                       and not db.execute("SELECT 1 FROM tasks WHERE next BETWEEN ? AND ?",
+                                          (sent-900, sent+900)).fetchone())
+        if await initiative.decide(r, items, inbox, held, sent, allowed_now):
+            saved = True
+            remaining = min(remaining, 1)
         items = items.get("reminders")
     if not isinstance(items, list):
         return saved
     for item in items[:remaining]:
         try:
             source, title, due = item["source"], item["title"].strip(), stamp(item["at"])
-            if source not in candidates or not 0 < len(title) <= 120 or not now+120 <= due <= now+604800:
+            if source in inbox or source in held or source not in candidates or not 0 < len(title) <= 120 or not now+120 <= due <= now+604800:
                 continue
             if source.startswith(("task:", "event:")) and candidates[source][1] and datetime.fromtimestamp(due, IST).date().isoformat() > max(today.isoformat(), candidates[source][1]):
                 continue
@@ -296,7 +326,10 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
 
 
 def tasks(home, now):
-    rows = google(home, "tasks", "list", "@default", "--all")["tasks"] or []
+    lists = google(home, "tasks", "lists", "list", "--all").get("tasklists") or []
+    rows = []
+    for list_id in [row["id"] for row in lists] or ["@default"]:
+        rows.extend(google(home, "tasks", "list", list_id, "--show-assigned", "--all")["tasks"] or [])
     result = []
     for row in rows:
         due = (row.get("due") or "")[:10]
@@ -357,10 +390,18 @@ def review(rows, answer):
     return list(items.values())
 
 
-def gmail(home, now, since, seen):
+def _mail_search(home, since, account=None):
     query = f"in:inbox after:{since} -from:me -category:promotions -category:social"
-    data = google(home, "gmail", "messages", "search", query, "--max=50",
-                  "--include-body", "--sanitize-content")
+    args = ("gmail", "messages", "search", query, "--include-body", "--sanitize-content")
+    if account is None:
+        return google(home, *args, "--max=50")
+    return read("gog", "--account", account, "--json", "--no-input", "--readonly", *args,
+                "--max=20", "--timezone=Asia/Kolkata", "--include-attachments",
+                "--headers=List-Id,Precedence", timeout=25)
+
+
+def gmail(home, now, since, seen):
+    data = _mail_search(home, since)
     rows = []
     for m in data["messages"] or []:
         ident = key("gmail", m["id"])
@@ -372,10 +413,15 @@ def gmail(home, now, since, seen):
     return rows
 
 
-def whatsapp(home, now, since=None, seen=()):
-    subprocess.run([BIN / "wacli", "--json", "sync", "--once", "--idle-exit", "10s",
+def _sync_whatsapp():
+    subprocess.run([BIN / "wacli", "--json", "--lock-wait", "15s", "sync", "--once", "--idle-exit", "10s",
                     "--presence-mode", "quiet", "--download-media=false"],
                    capture_output=True, check=True, timeout=90)
+
+
+def whatsapp(home, now, since=None, seen=(), *, live=False):
+    if not live:
+        _sync_whatsapp()
     args = ["--read-only", "--json", "messages", "list", "--after",
             (datetime.fromtimestamp(since, IST) if since else now - timedelta(minutes=40)).isoformat(), "--limit", "100"]
     messages = []
@@ -395,13 +441,164 @@ def whatsapp(home, now, since=None, seen=()):
         elif (chat not in answered and (chat.endswith(("@s.whatsapp.net", "@lid"))
               or (since and chat.endswith("@g.us")))
               and not m.get("Revoked") and not m.get("DeletedForMe") and not m.get("IsForwarded")
-              and m.get("Text") and not m.get("ReactionToID")):
+              and not m.get("ReactionToID")):
+            text = m.get("Text") or ""
+            if live and m.get("MediaType"):
+                text = text or m.get("MediaCaption") or ""
+                if text or m["MediaType"] == "document":
+                    text = "[attachment] " + text
+            if not text or not m.get("MsgID"):
+                continue
             ident = key("wa", chat, m["MsgID"])
             if ident not in seen:
-                candidates.append((ident, m.get("ChatName") or m.get("SenderName") or "",
+                name = m.get("ChatName") or m.get("SenderName") or ""
+                if live and chat.endswith("@g.us"):
+                    name = m.get("SenderName") or name
+                candidates.append((ident, name,
                                    [m["Timestamp"], "group" if chat.endswith("@g.us") else "direct",
-                                    m["Text"][:320]]))
+                                    text[:320]]))
+    if live:
+        return candidates, data["page"]["has_more"]
     return candidates[:60]
+
+
+def inbox_excerpt(sender, sent, text, *, after=None):
+    """Short untrusted planning evidence only. Never put this in an alert or handoff."""
+    if not sent or not text:
+        return ""
+    try:
+        stamp = datetime.fromisoformat(sent) if isinstance(sent, str) else sent
+        local = stamp.astimezone(IST) if stamp.tzinfo else stamp.replace(tzinfo=IST)
+        if after is not None and local.timestamp() <= after:
+            return ""
+    except (AttributeError, ValueError, OverflowError):
+        return ""
+    name = label(sender or "")[:40]
+    if not name or not all(c.isalpha() or c in " .'-" for c in name):
+        name = "Sender"
+    text = " ".join("".join(c if c.isprintable() else " " for c in text[:1200]).split())
+    if re.search(r"\b(otp|password|passcode|pin|verification code|security code|login code|"
+                 r"one.time|secret|token|bearer|api[-_ ]?key|cvv|bank|balance|debit|credit card|aadhaar|"
+                 r"prescription|diagnosis|patient|newsletter|promo code|limited time offer)\b",
+                 name + " " + text, re.I):
+        return ""
+    text = re.split(r"(?i)\b(?:on .{1,120} wrote:|original message\b|unsubscribe\b)", text, 1)[0]
+    text = re.sub(r"(?i)(?:https?://|www\.)\S+|\S+@\S+|\[url removed\]|\b[\w-]{24,}\b", " ", text)
+    text = re.sub(r"(?i)\b(?:pnr|(?:booking|ticket|reservation|meeting) (?:id|ref(?:erence)?|code|number))"
+                  r"\s*[:#-]?\s*\S+|\+?\d{2,4}[ .-]\d{3,5}[ .-]\d{3,5}\b|\+?\b\d{5,}\b", " ", text)
+    text = " ".join(text.split())[:300]
+    return f"{local:%Y-%m-%d %H:%M} IST · {name} · {text}" if text else ""
+
+
+def _live_mail(home, account, source, since, seen, *, held=(), cutoff=None):
+    data = _mail_search(home, since, account)
+    messages = data["messages"] or []
+    # Read only sent metadata. A reply before an incoming change must not hide the change.
+    replied = {}
+    partial = bool(data.get("nextPageToken") or len(messages) >= 20)
+    if messages:
+        outbox = read("gog", "--account", account, "--json", "--no-input", "--readonly",
+                      "gmail", "messages", "search", f"in:sent after:{since}", "--timezone=Asia/Kolkata",
+                      "--sanitize-content", "--max=20", timeout=15)
+        sent = outbox["messages"] or []
+        partial |= bool(outbox.get("nextPageToken") or len(sent) >= 20)
+        for m in sent:
+            if m.get("threadId") and m.get("date"):
+                replied.setdefault(m["threadId"], m["date"])
+    contexts = {}
+    reviewed = set()
+    for m in messages:
+        thread = m.get("threadId") or m["id"]
+        if thread in reviewed or (thread in replied and replied[thread] >= (m.get("date") or "")):
+            continue
+        reviewed.add(thread)
+        ident = key(source, m["id"])
+        headers = m.get("headers") or {}
+        if ident in seen or headers.get("List-Id") or headers.get("Precedence", "").lower() in ("bulk", "list", "junk"):
+            continue
+        sender = parseaddr(m.get("from") or "")[0]
+        attachments = m.get("attachments") or []
+        cue = ""
+        if attachments:
+            calendar_file = any(a.get("mimeType") == "text/calendar" or
+                                (a.get("filename") or "").lower().endswith(".ics") for a in attachments)
+            cue = "[calendar invite attached]" if calendar_file else "[attachment]"
+        text = f"{cue} {m.get('subject') or ''} {(m.get('body') or '')[:900]}"
+        ref = "gmail:" + ident
+        excerpt = inbox_excerpt(sender, m.get("date"), text, after=None if ref in held else cutoff)
+        if excerpt:
+            contexts[ref] = excerpt
+    return contexts, partial
+
+
+def live_inbox(home, now, since, seen, held=()):
+    """Check each source independently. Only fresh reads may advance that source's cursor."""
+    contexts, checked, stale, partial, unavailable = {}, [], [], [], []
+    stamp = int(now.timestamp())
+    held = set(held)
+    recheck = {s.partition(":")[0] for s in held}
+    seen = set(seen) - {s.partition(":")[2] for s in held}
+
+    def window(source):
+        # Preserve each cursor. Only a held source can cross its normal cutoff.
+        cutoff = max(stamp - 86400, since.get(source, stamp - 7200))
+        if source.partition("-")[0] in recheck:
+            return stamp - 86400, cutoff
+        return cutoff, None
+
+    def add(source, items, capped, fresh=True):
+        (checked if fresh else stale).append(source)
+        limit = 12 if source == "whatsapp" else 6
+        if capped or len(items) > limit or since.get(source, stamp) < stamp - 86400:
+            partial.append(source)
+        for ref in sorted(items, key=lambda s: s not in held)[:limit]:
+            contexts[ref] = items[ref]
+
+    try:
+        _sync_whatsapp()
+        fresh = True
+    except Exception:
+        fresh = False
+    try:
+        start, cutoff = window("whatsapp")
+        rows, capped = whatsapp(home, now, start, seen, live=True)
+        items = {}
+        for ident, sender, (sent, kind, text) in rows:
+            if kind == "group" and not re.search(
+                    r"\d\s*(?:am|pm|baje)|\d:\d|today|tomorrow|tonight|kal\b|aaj|आज|कल|meet|cancel|"
+                    r"schedul|invite|plan|book|reserv|ticket|deadline|venue|postpon|moved|class|event|"
+                    r"shift|confirm|due\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday", text, re.I):
+                continue
+            ref = "whatsapp:" + ident
+            excerpt = inbox_excerpt(sender, sent, text, after=None if ref in held else cutoff)
+            if excerpt:
+                items[ref] = f"{kind} · {excerpt}"
+        add("whatsapp", items, capped, fresh)
+    except Exception:
+        unavailable.append("whatsapp")
+
+    accounts = {}
+    try:
+        accounts[google_account(home).strip().casefold()] = "gmail"
+    except Exception:
+        unavailable.append("gmail")
+    try:
+        state = json.loads((home.parent / "Work/work-compass/state.json").read_text())
+        for address in state.keys():
+            address = address.strip().casefold()
+            if re.fullmatch(r"[a-z0-9][a-z0-9._+-]*@[a-z0-9.-]+\.[a-z]{2,}", address):
+                accounts.setdefault(address, "gmail-" + key(address)[:12])
+    except (OSError, ValueError, AttributeError):
+        unavailable.append("work_review")
+    for account, source in accounts.items():
+        try:
+            start, cutoff = window(source)
+            items, capped = _live_mail(home, account, source, start, seen, held=held, cutoff=cutoff)
+            add(source, items, capped)
+        except Exception:
+            unavailable.append(source)
+    return dict(inbox_context=contexts, inbox_checked=checked, inbox_stale=stale,
+                inbox_partial=partial, inbox_unavailable=unavailable)
 
 
 def proposed_time(source, content):
@@ -534,8 +731,32 @@ def check_inbox_thread(home, now):
     return results
 
 
-def collect(home, now):
+def work_review(home):
+    """Only pending summaries cross the boundary. Source references stay with Work Review."""
+    pending = json.loads((home.parent / "Work/work-compass/review.json").read_text())["pending"]
+    backlog = {}
+    for ident, row in pending.items():
+        if not isinstance(row, dict) or not isinstance(row.get("title"), str):
+            continue
+        title = label(row["title"])
+        if title:
+            backlog["review:"+key(ident)] = [title, str(row.get("original_deadline") or "")[:32],
+                                            label(str(row.get("reason") or "")),
+                                            str(row.get("next_review_date") or "")[:10]]
+    return backlog
+
+
+def collect(home, now, since=None, seen=(), held=()):
     results = {}
+    if since is not None:
+        try:
+            results.update(live_inbox(home, now, since, seen, held=held))
+        except Exception as exc:
+            log.warning("Live inbox unavailable (%s)", type(exc).__name__)
+        try:
+            results["unlisted"] = work_review(home)
+        except Exception as exc:
+            log.warning("Work Review unavailable (%s)", type(exc).__name__)
     for source in (calendar, tasks, delegated):
         try:
             results[source.__name__] = source(home, now)
@@ -578,17 +799,22 @@ async def tick(r):
     if not await asyncio.to_thread(allowed):
         unlock.take(r.db, int(time.time()))
         return
-    if r.busy():
-        r.a.heartbeat_schedule.decide(10)
-        return
     seq = r.hist.seq
     now = int(time.time())
     db = r.db
     db.execute("CREATE TABLE IF NOT EXISTS heartbeat_seen(id TEXT PRIMARY KEY, sent INTEGER)")
     db.execute("DELETE FROM heartbeat_seen WHERE sent < ?", (now - 14 * 86400,))
     seen = {row[0] for row in db.execute("SELECT id FROM heartbeat_seen")}
-    results = await asyncio.to_thread(collect, r.home, datetime.fromtimestamp(now, IST))
+    # Overlap short collection races. Recheck held items against current inbox replies before asking.
+    cursors = {k:t-180 for k,t in db.execute("SELECT source,checked FROM inbox_cursor")}
+    held = {s for s, in db.execute(
+            "SELECT source FROM decisions WHERE asked=0 AND expires>?", (now,))}
+    collected = now
+    results = await asyncio.to_thread(collect, r.home, datetime.fromtimestamp(now, IST), cursors, seen, held)
     log.info("Menaka heartbeat checked %s", ",".join(results))
+    if "inbox_checked" in results:
+        log.info("Heartbeat sources fresh=%d partial=%d stale=%d unavailable=%d",
+                 *(len(results.get("inbox_"+k, ())) for k in ("checked","partial","stale","unavailable")))
     if r.busy() or seq != r.hist.seq:
         if hasattr(r.a, "heartbeat_schedule"):
             r.a.heartbeat_schedule.decide(10)
@@ -596,13 +822,16 @@ async def tick(r):
     now = int(time.time())
     if hasattr(r.a, "heartbeat_schedule"):
         r.a.heartbeat_schedule.observe(results, now)
-    recent = r.hist.page("owner", None, 40)[0]
+    recent = r.hist.page("owner", None, 240)[0]
     # Time-sensitive alerts should not wait on inference or a quiet chat.
     urgent_item = choose(results, datetime.fromtimestamp(now, IST), seen, False)
     if not urgent_item and hasattr(r, "wake"):
         reason = unlock.take(db, now)
         try:
             saved = await plan(r, results, recent, now, seen, wake_reason=reason)
+            if not r.busy() and (r.hist.seq == seq or saved is True):
+                db.executemany("INSERT OR REPLACE INTO inbox_cursor VALUES (?,?)",
+                               [(k, collected) for k in results.get("inbox_checked", ())])
             if saved or reason:
                 return  # A quiet unlock review must not fall through to a generic nudge.
         except Exception as exc:
@@ -612,6 +841,8 @@ async def tick(r):
             if reason:
                 return
         seen.update(row[0] for row in db.execute("SELECT id FROM heartbeat_seen"))
+        seen.update(s.partition(":")[2] for s, in db.execute(
+            "SELECT source FROM decisions WHERE asked=0 AND expires>?", (now,)))
         if r.busy() or seq != r.hist.seq:
             if hasattr(r.a, "heartbeat_schedule"):
                 r.a.heartbeat_schedule.decide(10)
@@ -620,7 +851,8 @@ async def tick(r):
         return
     count, last = db.execute("SELECT sum(sent>=?),max(sent) FROM nudges WHERE casual=1",
                              (int(midnight(now).timestamp()),)).fetchone()
-    casual = (count or 0) < 3 and now - (last or 0) >= 7200
+    casual = ((count or 0) < 3 and now - (last or 0) >= 7200 and not any(
+        start <= now < end for start,end in getattr(results.get("calendar"), "busy", [])))
     item = urgent_item or choose(results, datetime.fromtimestamp(now, IST), seen, casual)
     selected = [item] if item else []
     if item:
@@ -637,6 +869,8 @@ async def tick(r):
             return
         db.executemany("INSERT OR IGNORE INTO heartbeat_seen VALUES (?,?)",
                        [(k, now) for k, _, _ in selected[1:]])
+        db.executemany("DELETE FROM decisions WHERE source IN (?,?)",
+                       [("whatsapp:"+k, "gmail:"+k) for k, _, _ in selected])
         db.execute("INSERT INTO nudges VALUES (?,?,?)", (ident, now, int(not urgent)))
     await r.a.send("owner", body)
 

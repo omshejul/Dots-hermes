@@ -1339,6 +1339,20 @@ class DotsAdapter(BasePlatformAdapter):
     def _t(self, key: str, **args: Any) -> str:
         return _text(self._lang, key, **args)
 
+    def _ticket_context(self, event):
+        """Turn-scoped references, separate from Hermes' cached channel prompt."""
+        if (event.get("chat") != OWNER or event.get("room") or event.get("control")
+                or (event.get("text") or "").startswith("/") or not hasattr(self, "reminders")):
+            return None
+        files = [m for m in self._history.page(OWNER, None, 80)[0]
+                 if m.get("role") == "user" and m.get("type") == "message" and m.get("kind") == "file"
+                 and m.get("mime") in ("application/pdf", "image/jpeg", "image/png")
+                 and not any(m.get(k) for k in ("room", "speaker", "control"))]
+        refs = [dict(id=m["id"], mime=m["mime"], ts=m["ts"], quoted=m["id"] == event.get("reply_to"))
+                for m in files if m in files[-5:] or m["id"] == event.get("reply_to")]
+        return "Private references for present_ticket only. Never display. " + json.dumps(
+            dict(owner_turn=event["id"], chat_files_oldest_first=refs))
+
     def _channel_prompt(self, chat: str) -> Optional[str]:
         """A sub-dot's identity, as Hermes' per-channel prompt: applied on every call, never stored."""
         if chat == OWNER and hasattr(self, "reminders"):
@@ -1427,7 +1441,8 @@ class DotsAdapter(BasePlatformAdapter):
             return
         await self.handle_message(MessageEvent(
             text=text, message_type=MessageType.TEXT, source=self._source(chat, event["id"]), message_id=event["id"],
-            raw_message=frame, timestamp=datetime.now(tz=UTC), channel_prompt=self._channel_prompt(chat)))
+            raw_message=frame, timestamp=datetime.now(tz=UTC), channel_prompt=self._channel_prompt(chat),
+            channel_context=self._ticket_context(event)))
 
     # -- Group room (sub-dots invited into a conversation) ---------------------------------------
 
@@ -1491,7 +1506,7 @@ class DotsAdapter(BasePlatformAdapter):
         """The room since ``since`` as a transcript, without what ``exclude`` said itself (it knows)."""
         lines = []
         for event in self._history.after(host, since, ROOM_CONTEXT_EVENTS):
-            if (event.get("type") != "message" or event.get("control") or event.get("personal_check")
+            if (event.get("type") != "message" or event.get("control") or event.get("personal_check") or event.get("ticket")
                     or (exclude and event.get("speaker") == exclude)):
                 continue
             text = str(event.get("text") or event.get("transcript") or "").strip()
@@ -1611,7 +1626,8 @@ class DotsAdapter(BasePlatformAdapter):
         await self.handle_message(MessageEvent(
             text="", message_type=MessageType.VOICE, source=self._source(chat, event_id), message_id=event_id,
             media_urls=[str(path)], media_types=[mime], raw_message={"type": "voice"},
-            timestamp=datetime.now(tz=UTC), channel_prompt=self._channel_prompt(chat)))
+            timestamp=datetime.now(tz=UTC), channel_prompt=self._channel_prompt(chat),
+            channel_context=self._ticket_context(event)))
 
     def _stored_path(self, event: dict[str, Any]) -> Optional[Path]:
         """File behind a voice note or attachment event, confined to the plugin's own folders."""
@@ -1685,7 +1701,8 @@ class DotsAdapter(BasePlatformAdapter):
         await self.handle_message(MessageEvent(
             text=caption, message_type=_MEDIA_MESSAGE_TYPES.get(cached.kind, MessageType.DOCUMENT), source=self._source(chat, event_id),
             message_id=event_id, media_urls=[str(cached.path)], media_types=[event["mime"]], media_text_inlined=[False],
-            raw_message={"type": "file", "name": name}, timestamp=datetime.now(tz=UTC), channel_prompt=self._channel_prompt(chat)))
+            raw_message={"type": "file", "name": name}, timestamp=datetime.now(tz=UTC), channel_prompt=self._channel_prompt(chat),
+            channel_context=self._ticket_context(event)))
 
     async def _send_file(self, path: Optional[str], caption: Optional[str], *, name: Optional[str] = None,
                          data: Optional[bytes] = None, mime: Optional[str] = None, voice: bool = False,

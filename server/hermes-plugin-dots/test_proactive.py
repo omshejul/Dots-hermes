@@ -1,0 +1,206 @@
+"""Synthetic private plans. No real accounts, devices or notifications."""
+import asyncio
+import json
+import sqlite3
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, Mock, patch
+
+from . import heartbeat as h, initiative as i, reminder_voice, reminders
+from .adapter import _History, DotsAdapter
+from .place_bridge import PlaceBridge
+
+
+class Plans(IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / ".hermes"
+        self.home.mkdir()
+        (self.home / "config.yaml").write_text("model: {default: test}")
+        files = self.home / "files"
+        files.mkdir()
+        self.now = reminders.stamp("2030-01-05T16:00")
+        self.enterContext(patch.object(h.time, "time", side_effect=lambda: self.now))
+        self.enterContext(patch.object(h, "allowed", return_value=True))
+        self.hist = _History(self.home / "test.db")
+        self.db = self.hist._db
+        self.addCleanup(self.db.close)
+        self.a = NS(_history=self.hist, _files_dir=files, _rooms={}, _turns={}, _push=AsyncMock(),
+                    _notify=Mock(), send=AsyncMock(), _activity_of=lambda chat:"idle", _clients={})
+        self.a._stored_path = lambda msg: files / msg["file"]
+        self.r = self.a.reminders = reminders.Reminders(self.a, NS(_is_session_running=lambda k:False),self.home)
+        self.bridge = PlaceBridge(self.a)
+        self.model = self.enterContext(patch.object(reminder_voice, "isolated_reply"))
+        self.key = "whatsapp:" + h.key("invitation")
+        self.decision = dict(source=self.key, question="Going to the movie with Lina?", ask_now=True)
+        self.context = dict(calendar=[], inbox_context={self.key:"Lina · Movie tonight?"},
+                            inbox_checked=["gmail","whatsapp"], whatsapp=[(False,self.key[9:],"Generic alert")])
+        self.ticket = dict(tool="present_ticket", title="Sun & Sky", starts_at="2030-01-05T19:45+05:30",
+                           section="Screen 2", seats="A4, A5", venue="Central", mime="application/pdf",
+                           size=0, chat_file="")
+        self.data = b"%PDF-1.4\noriginal-qr\n%%EOF\n"
+
+    def user(self, text, **extra):
+        key = h.uuid.uuid4().hex
+        self.a._turns["owner"] = key
+        self.hist.add(dict(type="message", role="user", text=text, ts=self.now*1000, id=key, **extra))
+        return key
+
+    async def tick(self, **values):
+        self.model.return_value = json.dumps(values)
+        with patch.object(h,"collect",return_value=self.context):
+            await h.tick(self.r)
+
+    async def test_invitation_confirmation_to_original_ticket(self):
+        await self.tick(decision=self.decision, reminders=[dict(source=self.key, title="Duplicate",
+                                                                at="2030-01-05T18:00")])
+        self.a._push.assert_awaited_once()
+        self.a.send.assert_not_called()
+        self.assertFalse(self.db.execute("SELECT * FROM tasks").fetchall())
+        self.assertNotIn("Lina",str(self.a._notify.call_args))
+        self.now += 7500
+        await self.tick(decision=self.decision)
+        self.a._push.assert_awaited_once()
+        turn = self.user("Yes")
+        guide = DotsAdapter._channel_prompt(self.a,"owner")
+        self.assertIn(self.decision["question"],guide)
+        self.assertNotIn(turn,guide)
+        self.assertIn(turn, DotsAdapter._ticket_context(self.a, self.hist.get(turn)))
+        self.assertNotIn(turn,DotsAdapter._channel_prompt(NS(**{**vars(self.a),"_rooms":{"owner":1}}),"owner"))
+        self.ticket.update(owner_turn=turn, size=len(self.data))
+        await self.bridge.start(self.home)
+        self.addCleanup(self.bridge.close)
+        reader, writer = await asyncio.open_unix_connection(str(self.home/"menaka-places.sock"))
+        writer.write(json.dumps(self.ticket).encode()+b"\n"+self.data)
+        self.assertEqual(json.loads(await reader.readline()),{"status":"presented"})
+        writer.close()
+        await writer.wait_closed()
+        card, ticket = self.hist.page("owner",None,2)[0]
+        self.assertIn("html-preview",card["text"])
+        self.assertIn("Sun &amp; Sky",card["text"])
+        self.assertIn("A4, A5",card["text"])
+        self.assertIn("7:45 PM IST",card["text"])
+        self.assertNotIn("original-qr",card["text"])
+        self.assertEqual(self.a._stored_path(ticket).read_bytes(),self.data)
+        self.assertEqual(ticket["name"],"Ticket.pdf")
+        self.assertGreater(ticket["ticket_until"],self.now*1000)
+        self.assertTrue(all(m["reminder"] and m["ticket"] and not m.get("turn") for m in (card,ticket)))
+        self.assertNotIn("A4",str(self.a._notify.call_args))
+        self.assertNotIn("Sky",DotsAdapter._room_lines(self.a,"owner",self.hist.seq-2))
+        with self.assertRaises(ValueError):
+            await self.bridge.present_ticket(self.ticket, None)
+        self.assertEqual(self.a._notify.call_count,2)
+
+    async def test_meeting_hold_then_ask_or_drop(self):
+        self.context["calendar"] = h.Agenda()
+        self.context["calendar"].busy = [(self.now-200,self.now+1200)]
+        await self.tick(decision=self.decision)
+        self.assertIn(self.key, i.pending_questions(self.db,self.now))
+        self.a._notify.assert_not_called()
+        self.a.send.assert_not_called()
+        self.now += 1800
+        await self.tick(decision=self.decision)
+        self.a._notify.assert_called_once()
+        self.assertFalse(i.pending_questions(self.db,self.now))
+        self.now += 7500
+        other = "gmail:"+h.key("other")
+        self.context.update(inbox_context={other:"Dinner?"})
+        await self.tick(decision=dict(self.decision,source=other))
+        self.assertIn(other,i.pending_questions(self.db,self.now))  # Earlier question unanswered.
+        self.user("No thanks")
+        self.now += 2000
+        await self.tick(drop_questions=[other])
+        self.assertFalse(i.pending_questions(self.db,self.now))
+        self.a._notify.assert_called_once()
+
+    async def test_quiet_held_source_stale_injection_and_correction(self):
+        self.context["whatsapp"]=[]
+        self.now = reminders.stamp("2030-01-05T23:00")
+        await self.tick(decision=self.decision)
+        self.now += 36000
+        self.context.update(inbox_context={})
+        await self.tick(decision=self.decision)
+        self.context.update(inbox_context={self.key:"Movie?"},inbox_stale=["whatsapp"])
+        await self.tick(decision=self.decision)
+        self.context.update(inbox_stale=[])
+        await self.tick(decision=dict(self.decision,question="Visit https://example.com"))
+        await self.tick(decision=dict(self.decision,source="fake"))
+        await self.tick(decision=dict(self.decision,until="2029-10-01T11:00"))
+        self.a._notify.assert_not_called()
+        self.hist.clear_owner()
+        self.assertFalse(i.pending_questions(self.db,self.now))
+
+    async def test_urgent_alert_can_supersede_held_question(self):
+        await self.tick(decision=dict(self.decision,ask_now=False))
+        self.context["whatsapp"]=[(True,self.key[9:],"Urgent change")]
+        await self.tick(decision=self.decision)
+        self.a.send.assert_awaited_once_with("owner","Urgent change")
+        self.assertFalse(i.pending_questions(self.db,self.now))
+
+    async def test_context_private_prep_and_independent_cursors(self):
+        path = self.home.parent / "Work/work-compass"
+        path.mkdir(parents=True)
+        (path/"review.json").write_text(json.dumps({"pending":{"one":dict(title="Compare venues",
+            reason="Awaiting dates",source_refs=["SECRET"],next_review_date="2030-01-07")}}))
+        unlisted = h.work_review(self.home)
+        self.context.update(unlisted=unlisted, inbox_checked=["gmail"],inbox_unavailable=["whatsapp"])
+        await self.tick(prepare=dict(kind="comparison",title="Options",body="A is nearer.",source=next(iter(unlisted))))
+        payload = json.loads(self.model.call_args.args[1])
+        self.assertIn("Compare venues",str(payload))
+        self.assertNotIn("SECRET",str(payload))
+        self.assertIn(self.key,payload["can_prepare"])
+        self.assertIn("A is nearer.",str(i.drafts(self.db,self.now)))
+        self.assertEqual(dict(self.db.execute("SELECT * FROM inbox_cursor")),{"gmail":self.now})
+
+    async def test_busy_chat_keeps_today_and_latest_message(self):
+        for n in range(100):
+            latest = self.user(str(n))
+        tasks = h.TaskSnapshot()
+        tasks.rows = [dict(status="needsAction",id=str(n),title=str(n),due="2030-03-12") for n in range(100)]
+        tasks.rows.append(dict(status="needsAction",id="now",title="Today",due="2030-01-05"))
+        self.context.update(tasks=tasks)
+        self.now += 300
+        await self.tick()
+        payload = json.loads(self.model.call_args.args[1])
+        self.assertIn("chat:"+h.key(latest),payload["sources"])
+        self.assertIn("Today",str(payload["sources"]))
+        self.assertEqual(len(payload["lookback"]),100)
+
+    async def test_chat_file_scoped_and_atomic(self):
+        message = self.user("Here",kind="file",mime="application/pdf",file="original.pdf")
+        (self.a._files_dir/"original.pdf").write_bytes(self.data)
+        owner = self.user("Please show the ticket", reply_to=message)
+        ticket = dict(self.ticket,chat_file=message,owner_turn=owner)
+        self.assertIn('"quoted": true', DotsAdapter._ticket_context(self.a, self.hist.get(owner)))
+        self.a._rooms["owner"]=True
+        with self.assertRaises(ValueError):
+            await self.bridge.present_ticket(ticket,None)
+        self.a._rooms.clear()
+        self.hist.update(message,room=["x"])
+        with self.assertRaises(ValueError):
+            await self.bridge.present_ticket(ticket,None)
+        self.hist.update(message,room=None)
+        (self.a._files_dir/"original.pdf").write_bytes(b"%PDF-1.4 faux")
+        with self.assertRaises(ValueError):
+            await self.bridge.present_ticket(ticket, None)
+        (self.a._files_dir/"original.pdf").write_bytes(self.data)
+        self.db.execute("""CREATE TRIGGER fail_ticket BEFORE INSERT ON events
+                           WHEN json_extract(NEW.data,'$.kind')='file' BEGIN SELECT RAISE(ABORT,'test'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            await self.bridge.present_ticket(ticket,None)
+        self.assertEqual(self.hist.seq,2)
+        self.assertEqual(len(list(self.a._files_dir.iterdir())),1)
+        self.a._push.assert_not_awaited()
+        self.db.execute("DROP TRIGGER fail_ticket")
+        self.assertEqual(await self.bridge.present_ticket(ticket,None),{"status":"presented"})
+
+    async def test_card_escapes_and_rejects_invalid_metadata(self):
+        card,_=i.ticket_card(dict(self.ticket,title="<script>alert('test')</script>"),self.now)
+        self.assertNotIn("<script>",card)
+        for bad in ({"title":"a\nb"},{"title":"https://example.invalid"},{"title":"12345678"},
+                    {"section":"```"},{"starts_at":"2030-01-04T01:00"},{"starts_at":"2030-01-06"}):
+            with self.assertRaises(ValueError):
+                i.ticket_card(dict(self.ticket,**bad),self.now)
