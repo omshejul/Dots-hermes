@@ -809,6 +809,8 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def disconnect(self) -> None:
         self._running = False
+        if hasattr(self, "_link_previews"):
+            await self._link_previews.close()
         if getattr(self, "places", None):
             self.places.close()
         if getattr(self, "_reminder_loop", None):
@@ -984,6 +986,13 @@ class DotsAdapter(BasePlatformAdapter):
         kind = frame.get("type")
         if kind in ("message", "voice", "file", "file_part", "clear_main") and hasattr(self, "morning"):
             await self.morning.yield_to_chat()
+        if kind == "link_preview":
+            if ws in self._clients:
+                if not hasattr(self, "_link_previews"):
+                    from .link_preview import LinkPreviews
+                    self._link_previews = LinkPreviews()
+                await self._link_previews.request(frame, ws, self._push)
+            return
         if kind == "draft_question" and hasattr(self, "places"):
             await self.places.question(ws, frame)
             return

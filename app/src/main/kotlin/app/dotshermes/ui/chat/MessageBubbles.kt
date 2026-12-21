@@ -131,6 +131,7 @@ internal fun MessageRow(
     onReply: (String) -> Unit,
     timeReveal: TimestampReveal,
     mediaMenu: Boolean = false,
+    previews: app.dotshermes.data.gateway.LinkPreviews? = null,
 ) {
     val message = row.message
     val fromUser = message.sender == Sender.User
@@ -233,7 +234,7 @@ internal fun MessageRow(
             speakerLook?.let { SpeakerHeader(it) }
             when (val content = message.content) {
                 is MessageContent.Text -> TextBubble(headerHeightPx, message, content.text, fromUser,
-                    row.groupedWithPrev, row.groupedWithNext, onReact, onMenu, footer)
+                    row.groupedWithPrev, row.groupedWithNext, onReact, onMenu, footer, previews)
                 is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Action -> Unit // Has its own row, without message gestures.
@@ -247,7 +248,9 @@ internal fun MessageRow(
                         if (content is MessageContent.Voice) {
                             VoiceBubble(message.id, content, fromUser, playback, onToggleVoice, onSeekVoice, footer, hold)
                         } else if (content is MessageContent.File && attachments != null) {
-                            FileBubble(message.id, content, fromUser, attachments, footer, hold)
+                            FileBubble(message.id, content, fromUser, attachments, footer, hold) {
+                                MessageLinkCards(previews, message, content.caption)
+                            }
                         }
                     }
                 }
@@ -309,6 +312,7 @@ private fun TextBubble(
     onReact: (String) -> Unit,
     onMenu: (MessageTarget) -> Unit,
     footer: (@Composable () -> Unit)?,
+    previews: app.dotshermes.data.gateway.LinkPreviews?,
 ) {
     val palette = LocalDotPalette.current
 
@@ -393,6 +397,7 @@ private fun TextBubble(
                         style = MaterialTheme.typography.labelLarge, color = if (fromUser) ink else palette.deep,
                         modifier = Modifier.clickable { pending = !expanded; expanded = !expanded }.padding(top = 10.dp, bottom = 4.dp, end = 12.dp))
                 }
+                if (!literal && (!long || expanded)) MessageLinkCards(previews, message, body)
                 footer?.invoke()
             }
         }

@@ -268,6 +268,8 @@ internal object GatewayProtocol {
             seq = event.optLong("seq", 0).takeIf { it > 0 },
             speaker = speakerOf(event),
             speakerName = speakerOf(event, "speaker_name"),
+            clientId = (event.opt("client_id") as? String)?.takeIf { sender == Sender.User },
+            isFinal = event.optBoolean("final", true),
         )
     }
 

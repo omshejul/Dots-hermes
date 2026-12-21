@@ -176,7 +176,7 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
                 when (kind) {
                     "read" -> event.put("read", true)
                     "transcript" -> event.put("transcript", frame.optString("text"))
-                    "edit" -> event.put("text", frame.optString("text"))
+                    "edit" -> event.put("text", frame.optString("text")).put("final", frame.optBoolean("final", true))
                     "approval_resolved" -> event.put("resolved", frame.optString("choice"))
                     "takeover_done" -> event.put("status", "done")
                     "tool_update" -> event.put("state", frame.optString("state")).put("duration_ms", frame.optLong("duration_ms"))

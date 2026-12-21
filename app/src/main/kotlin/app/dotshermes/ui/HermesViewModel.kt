@@ -246,14 +246,14 @@ class HermesViewModel(
     fun seekVoice(messageId: String, fraction: Float) = player.seek(messageId, fraction)
 
     /** Fichier choisi sur le téléphone : copié en privé puis envoyé, avec le brouillon comme légende. */
-    fun sendAttachment(uri: Uri, caption: String, onTooBig: () -> Unit, saved: (Boolean) -> Unit) {
+    fun sendAttachment(uri: Uri, caption: String, dismissPreview: Boolean, onTooBig: () -> Unit, saved: (Boolean) -> Unit) {
         val target = agents.activeId.value?.let(agents::repo)
         val chat = activeChat.value
         viewModelScope.launch {
             val file = runCatching { attachments.import(uri, onTooBig) }.getOrNull()
             when {
                 file == null -> saved(false)
-                target != null -> target.sendAttachment(chat, file.file, file.name, file.mime, caption.trim(), saved)
+                target != null -> target.sendAttachment(chat, file.file, file.name, file.mime, caption.trim(), dismissPreview, saved)
                 else -> {
                     repository.sendFile(file.file, file.name, file.mime, caption.trim())
                     saved(true)

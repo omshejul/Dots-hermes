@@ -86,6 +86,8 @@ data class ChatMessage(
     val speaker: String? = null,
     /** Son nom au moment où il a parlé : le fil le montre encore une fois ce sous-dot fermé. */
     val speakerName: String? = null,
+    val clientId: String? = null,
+    val isFinal: Boolean = true,
 )
 
 enum class ToolState { Running, Done, Error }

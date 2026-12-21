@@ -72,6 +72,7 @@ fun FileBubble(
     controls: AttachmentControls,
     footer: (@Composable () -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    linkCards: @Composable () -> Unit = {},
 ) {
     val palette = LocalDotPalette.current
     val context = LocalContext.current
@@ -150,6 +151,7 @@ fun FileBubble(
                     Text(attachment.caption, style = MaterialTheme.typography.bodyMedium, color = ink,
                         modifier = Modifier.padding(top = 6.dp))
                 }
+                linkCards()
                 footer?.invoke()
             }
         }

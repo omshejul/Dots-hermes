@@ -191,10 +191,10 @@ fun ChatScreen(
     activeChat: String = MAIN_CHAT,
     canRead: Boolean = false,
     chatLoaded: Boolean = true,
-    onQueue: ((String, String?, (Boolean) -> Unit) -> Unit)? = null,
+    onQueue: ((String, String?, Boolean, (Boolean) -> Unit) -> Unit)? = null,
     chatUnread: Int = 0,
     onSwitchDot: (String) -> Unit = {},
-    onSendFile: (uri: Uri, caption: String, onTooBig: () -> Unit, saved: (Boolean) -> Unit) -> Unit = { _, _, _, saved -> saved(false) },
+    onSendFile: (uri: Uri, caption: String, dismissPreview: Boolean, onTooBig: () -> Unit, saved: (Boolean) -> Unit) -> Unit = { _, _, _, _, saved -> saved(false) },
     attachments: AttachmentControls? = null,
     /** Salon de groupe : invite ces sous-dots dans la conversation affichée (liste vide : salon fermé). */
     onSetRoom: (List<String>) -> Unit = {},
@@ -218,6 +218,15 @@ fun ChatScreen(
     fun withReply(body: String) = reply?.let { it.prependIndent("> ") + "\n\n" + body } ?: body
     var draft by rememberSaveable(agent, activeChat) {
         mutableStateOf(if (activeChat == MAIN_CHAT) prefs.getString("draft-$agent", "").orEmpty() else "")
+    }
+    val previews = remember(agent, connection?.demo) {
+        agent?.takeUnless { connection?.demo == true }?.let { AppContainer.agents.repo(it).previews }
+    }
+    val link = remember(draft) { app.dotshermes.data.gateway.previewLinks(draft, 1).firstOrNull() }
+    var dismissed by rememberSaveable(agent, activeChat, link?.url) { mutableStateOf(false) }
+    var edited by remember(agent, activeChat) { mutableStateOf(false) }
+    fun previewOnSend() {
+        if (!dismissed && link != null) previews?.request(link)
     }
     val audio = remember(revision, agent) { prefs.getString("audio-$agent", null) }
     val phase by remember(voice.recording, audio, revision, agent, activeChat) {
@@ -335,7 +344,8 @@ fun ChatScreen(
         val caption = withReply(draft)
         attachmentsOpen = false
         committing = true
-        onSendFile(uri, caption, {
+        previewOnSend()
+        onSendFile(uri, caption, dismissed, {
             Toast.makeText(context, R.string.chat_file_too_big, Toast.LENGTH_SHORT).show()
         }) { ok ->
             committing = false
@@ -396,7 +406,8 @@ fun ChatScreen(
                 val shown = minOf(item.offset + item.size, layout.viewportEndOffset - headerHeightPx) - maxOf(item.offset, 0)
                 row?.message?.remoteId?.takeIf { it.startsWith("review-") && row.key == item.key && shown >= minOf(item.size, threshold) }
             } else null
-        if (onQueue != null) onQueue(outgoing, visibleReview, ::saved)
+        if (text == typed) previewOnSend()
+        if (onQueue != null) onQueue(outgoing, visibleReview, text == typed && dismissed, ::saved)
         else {
             onSend(outgoing)
             saved(true)
@@ -526,6 +537,7 @@ fun ChatScreen(
                             is ChatRow.Bubble -> MessageRow(
                                 headerHeightPx = headerHeightPx,
                                 row = row,
+                                previews = previews,
                                 onMenu = { menu = it },
                                 mediaMenu = onReport != null && row.message.speaker == null,
                                 onReply = ::beginReply,
@@ -622,10 +634,13 @@ fun ChatScreen(
                 }
                 val file = photo
                 val composer: @Composable () -> Unit = {
+                    if (previews != null && link != null && !dismissed) {
+                        DraftLinkCard(previews, link, edited && canRead && connection?.online == true) { dismissed = true }
+                    }
                     Composer(
                         inputFocus = inputFocus,
                         draft = draft,
-                        onDraftChange = { draft = it },
+                        onDraftChange = { edited = true; draft = it },
                         agentName = state.agentName,
                         onSend = { if (file == null) submit(it) else sendPhoto(file) },
                         voice = voice,
@@ -670,8 +685,10 @@ fun ChatScreen(
                     val caption = withReply(draft)
                     attachmentsOpen = false
                     uploading = true
+                    previewOnSend()
+                    val hidePreview = dismissed
                     scope.launch {
-                        if (app.dotshermes.attach.sendAlbum(context, id, uris, caption)) {
+                        if (app.dotshermes.attach.sendAlbum(context, id, uris, caption, hidePreview)) {
                             sentReply()
                             if (withReply(draft) == caption) { draft = ""; reply = null }
                         } else Toast.makeText(context, "Couldn’t save those photos. Please try again.", Toast.LENGTH_LONG).show()
