@@ -1,9 +1,13 @@
 package app.dotshermes.ui.chat
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Color
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import app.dotshermes.AppContainer
@@ -173,5 +177,86 @@ class LinkCardsTest {
         ui.onNodeWithText("Paper").assertDoesNotExist()
         ui.onNodeWithText("second.org").assertDoesNotExist()
         assertTrue(frames.isEmpty())
+    }
+
+    @Test fun bareLinkIsShownOnceAndFailedLookupCanBeRetriedWithoutLosingTheOriginal() {
+        val target = "https://www.instagram.com/share/fixture#local"
+        val caption = "Save this for Saturday."
+        val text = "$target\n\n$caption"
+        val link = previewLinks(text).single()
+        val message = ChatMessage("mine", Sender.User, MessageContent.Text(text), Instant.EPOCH)
+        var opened: String? = null
+        var menu: MessageTarget? = null
+        val handler = object : UriHandler { override fun openUri(uri: String) { opened = uri } }
+        previews.request(link)
+        previews.receive(frames.single().put("error", "unavailable"))
+        ui.setContent {
+            DotsTheme(DotAppearance().palette, dark = true) {
+                CompositionLocalProvider(LocalUriHandler provides handler) {
+                    MessageRow(0, ChatRow.Bubble(message, false, false, true, true), {}, {}, {},
+                        replySource = null, agentName = "Menaka", nav = ChatNavigation(null, "owner"),
+                        onMenu = { menu = it }, onReply = {}, timeReveal = remember { TimestampReveal(scope, 60f) },
+                        previews = previews)
+                }
+            }
+        }
+        ui.onNodeWithText(caption).assertIsDisplayed()
+        ui.onNodeWithText(target, substring = true).assertDoesNotExist()
+        ui.onNodeWithText("instagram.com").performClick()
+        assertEquals(target, opened)
+        ui.onNodeWithContentDescription("Retry preview for instagram.com").performClick()
+        assertEquals(2, frames.size)
+        assertEquals(target.substringBefore("#"), frames.last().getString("url"))
+        ui.runOnIdle {
+            previews.receive(frames.last().put("title", "Chef on Instagram: \"Weekend lunch #food #friends\"")
+                .put("description", "20 likes - Weekend lunch"))
+        }
+        ui.onNodeWithText("Weekend lunch").assertIsDisplayed()
+        ui.onNodeWithText("20 likes", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("instagram.com").performTouchInput { longClick() }
+        ui.runOnIdle { assertEquals(text, menu?.text) }
+        ui.runOnIdle { previews.enable(false) }
+        ui.onNodeWithText(target, substring = true).assertIsDisplayed()
+    }
+
+    @Test fun replaceOnlyTheExactStandaloneUrlRepresentedByTheCard() {
+        val links = previewLinks(url)
+        assertEquals("", url.previewCaption(links))
+        assertEquals("Look", "Look\n\n$url".previewCaption(links))
+        assertEquals("Look", "$url\r\n\r\nLook".previewCaption(links))
+        assertEquals(url, url.previewCaption(emptyList()))
+        listOf("Look $url", "[$url]($url)", "More\n$url\nHere", "$url!", "> $url", "$url#section").forEach {
+            assertEquals(it, it.previewCaption(links))
+        }
+    }
+
+    @Test fun aSendRetriesAFailedDraftOnceButSharesTheInFlightAndCompletedResults() {
+        val link = previewLinks(url).single()
+        previews.request(link)
+        previews.receive(frames.single().put("error", "unavailable"))
+        previews.request(link)
+        assertEquals(1, frames.size)
+        repeat(2) { previews.onSend(link) }
+        assertEquals(2, frames.size)
+        previews.receive(frames.last().put("title", "Report"))
+        previews.onSend(link)
+        assertEquals(2, frames.size)
+        previews.enable(false)
+        previews.onSend(link)
+        assertEquals(2, frames.size)
+    }
+
+    @Test fun trimOnlyLetterboxedVideoThumbnails() {
+        val bitmap = Bitmap.createBitmap(144, 256, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.BLACK)
+        assertSame(bitmap, bitmap.withoutLetterbox())
+        val canvas = android.graphics.Canvas(bitmap)
+        canvas.drawRect(0f, 88f, 144f, 168f, android.graphics.Paint().apply { color = Color.BLUE })
+        val trimmed = bitmap.withoutLetterbox()
+        assertEquals(80, trimmed.height)
+        assertEquals(Color.BLUE, trimmed.getPixel(1, 1))
+        canvas.drawRect(0f, 0f, 144f, 40f, android.graphics.Paint().apply { color = Color.BLUE })
+        assertSame(bitmap, bitmap.withoutLetterbox())
+        assertNull(decodeThumbnail("not-jpeg"))
     }
 }

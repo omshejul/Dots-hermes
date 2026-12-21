@@ -119,7 +119,7 @@ class WidgetReminderTest {
         val expected = "> Reminder · Due 22 Dec 2026\n> Book the site visit\n\nCan we do this on Friday instead?"
         assertEquals(listOf(expected, expected), queued)
         input.assertTextEquals("")
-        rule.onNodeWithText("Cancel").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Cancel reply").assertDoesNotExist()
         rule.onNodeWithText(task.title).assertIsDisplayed()
         rule.onNodeWithText("Can we do this on Friday instead?").assertIsDisplayed()
         capture("widget-message-sent")
@@ -135,7 +135,7 @@ class WidgetReminderTest {
         open(other.key)
         rule.onNodeWithText("Reminder").assertIsDisplayed()
         input.assertTextEquals("Keep this draft")
-        rule.onNodeWithText("Cancel").performClick()
+        rule.onNodeWithContentDescription("Cancel reply").performClick()
         rule.mainClock.advanceTimeBy(400)
         rule.onNodeWithText(task.title).assertDoesNotExist()
         input.assertTextEquals("Keep this draft")

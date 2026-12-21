@@ -16,7 +16,9 @@ internal data class LinkMetadata(
     val image: String = "",
     val loading: Boolean = false,
     val expires: Long = 0,
-)
+) {
+    val empty get() = title.isBlank() && description.isBlank() && image.isEmpty()
+}
 
 /** A small private cache per pairing. Reading a conversation can only read the cache. */
 internal class LinkPreviews(
@@ -51,6 +53,10 @@ internal class LinkPreviews(
     // Only opaque outbox ids are persisted. Identical text sent again gets its own choice.
     fun dismiss(client: String) = prefs.edit().putBoolean("dismissed-$client", true).apply()
     fun dismissed(client: String) = prefs.getBoolean("dismissed-$client", false)
+
+    // A failed draft lookup (including a lost connection) must not suppress the send.
+    @Synchronized
+    fun onSend(link: PreviewLink) = request(link, retry = entries.value[link.lookup]?.empty == true)
 
     @Synchronized
     fun request(link: PreviewLink, retry: Boolean = false) {

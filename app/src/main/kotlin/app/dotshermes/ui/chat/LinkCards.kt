@@ -1,20 +1,30 @@
 package app.dotshermes.ui.chat
 
-import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Preview
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.NorthEast
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -34,10 +44,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -52,7 +64,6 @@ import app.dotshermes.ui.theme.Ink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.util.Base64
 
 @Composable
 internal fun LinkPreviewSetting(previews: LinkPreviews) {
@@ -85,31 +96,35 @@ internal fun DraftLinkCard(previews: LinkPreviews, link: PreviewLink, auto: Bool
 }
 
 @Composable
-internal fun MessageLinkCards(previews: LinkPreviews?, message: ChatMessage, body: String) {
-    if (previews == null || !message.isFinal || !body.contains("https://", true)) return
+internal fun messagePreviewLinks(previews: LinkPreviews?, message: ChatMessage, body: String): List<PreviewLink> {
+    if (previews == null || !message.isFinal || !body.contains("https://", true)) return emptyList()
     val enabled by previews.enabled.collectAsStateWithLifecycle()
     val mine = message.sender == Sender.User
-    if (!enabled || (mine && previews.dismissed(message.clientId ?: message.id))) return
-    val links = remember(body, mine) {
-        // A quoted message is not part of the owner's draft.
+    if (!enabled || (mine && previews.dismissed(message.clientId ?: message.id))) return emptyList()
+    return remember(body, mine) {
         val source = if (mine && body.startsWith("> ")) body.substringAfter("\n\n", body) else body
         previewLinks(source, if (mine) 1 else 3)
     }
-    if (links.isEmpty()) return
+}
+
+@Composable
+internal fun MessageLinkCards(
+    previews: LinkPreviews?,
+    links: List<PreviewLink>,
+    above: Boolean = true,
+    labelInBody: Boolean = false,
+    onHold: () -> Unit,
+) {
+    if (previews == null || links.isEmpty()) return
     val entries by previews.entries.collectAsStateWithLifecycle()
-    for (link in links) key(link.url) {
-        LinkCard(link, entries[link.lookup], Modifier.padding(top = 7.dp), load = { previews.request(link, retry = true) })
+    for ((index, link) in links.withIndex()) key(link.url) {
+        val source = if (labelInBody && link.label.isNotEmpty()) link.copy(label = "") else link
+        LinkCard(source, entries[link.lookup], Modifier.padding(top = if (above || index > 0) 7.dp else 0.dp, bottom = 3.dp),
+            load = { previews.request(link, retry = true) }, onHold = onHold)
     }
 }
 
-private fun decodeThumbnail(data: String): ImageBitmap? = runCatching {
-    val bytes = Base64.getDecoder().decode(data.substringAfter(','))
-    val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, info)
-    if (info.outMimeType != "image/jpeg" || info.outWidth !in 1..256 || info.outHeight !in 1..256) return null
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-}.getOrNull()
-
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun LinkCard(
     link: PreviewLink,
@@ -117,51 +132,85 @@ private fun LinkCard(
     modifier: Modifier,
     dismiss: (() -> Unit)? = null,
     load: (() -> Unit)? = null,
+    onHold: (() -> Unit)? = null,
 ) {
     val uri = LocalUriHandler.current
     val context = LocalContext.current
-    val title = metadata?.title.orEmpty().ifBlank { link.label }
-    val description = metadata?.description.orEmpty()
+    val title = remember(metadata, link) { link.cardTitle(metadata) }
+    val description = metadata?.description.orEmpty().takeUnless {
+        it.equals(title, true) || (link.instagram && title.isNotBlank())
+    }.orEmpty()
     val image = metadata?.image.orEmpty()
+    val thumbnail = if (image.isEmpty()) null else key(image) {
+        produceState<ImageBitmap?>(null) {
+            value = withContext(Dispatchers.Default) { decodeThumbnail(image)?.asImageBitmap() }
+        }.value
+    }
     val loading = metadata?.loading == true
-    val empty = metadata?.title.isNullOrBlank() && description.isBlank() && image.isEmpty()
-    Row(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(if (dismiss == null) Ink.Raised else Ink.Fill)
-            .clickable(onClickLabel = stringResource(R.string.link_preview_open, link.domain)) {
-                runCatching { uri.openUri(link.url) }.onFailure {
-                    Toast.makeText(context, R.string.link_preview_open_failed, Toast.LENGTH_SHORT).show()
+    val empty = metadata == null || metadata.empty
+    val compact = dismiss != null
+    val muted = Ink.Primary.copy(alpha = .74f)
+    val icon = when {
+        link.instagram -> Icons.Rounded.PhotoCamera
+        link.domain == "maps.google.com" || link.domain == "maps.app.goo.gl" -> Icons.Rounded.LocationOn
+        else -> Icons.Rounded.Link
+    }
+    BoxWithConstraints(modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        .background(if (compact) Ink.Fill else Ink.Raised)) {
+        val small = maxWidth < 246.dp || LocalDensity.current.fontScale > 1.2f
+        val thumbWidth = when {
+            compact -> 52.dp
+            small -> 60.dp
+            else -> 86.dp
+        }
+        Row(
+            Modifier.fillMaxWidth().height(IntrinsicSize.Min)
+                .combinedClickable(onClickLabel = stringResource(R.string.link_preview_open, link.domain),
+                    onLongClick = onHold, onClick = {
+                        runCatching { uri.openUri(link.url) }.onFailure {
+                            Toast.makeText(context, R.string.link_preview_open_failed, Toast.LENGTH_SHORT).show()
+                        }
+                    }),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (thumbnail != null) Image(thumbnail, null, Modifier.width(thumbWidth).fillMaxHeight(),
+                contentScale = ContentScale.Crop)
+            Column(Modifier.weight(1f).heightIn(min = if (thumbnail != null && !compact) 80.dp else 48.dp)
+                .padding(start = 10.dp, end = if (empty || compact) 0.dp else 10.dp, top = 8.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (!small || !empty) Icon(icon, null, Modifier.size(15.dp), tint = muted)
+                    val host = link.hostLabel
+                    Text(if (host.length > 32) "…" + host.takeLast(31) else host, Modifier.weight(1f),
+                        style = if (!small && title.isBlank() && description.isBlank()) MaterialTheme.typography.bodyMedium
+                            else MaterialTheme.typography.labelMedium,
+                        color = if (title.isBlank()) Ink.Primary else muted)
+                    if (!compact && !empty) Icon(Icons.Rounded.NorthEast, null, Modifier.size(14.dp), tint = muted)
                 }
-            }.padding(start = 10.dp, end = if (dismiss != null || empty) 0.dp else 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (image.isNotEmpty()) key(image) {
-            val bitmap by produceState<ImageBitmap?>(null) {
-                value = withContext(Dispatchers.Default) { decodeThumbnail(image) }
+                if (title.isNotBlank()) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+                        color = Ink.Primary, maxLines = if (compact) 1 else if (small) 3 else 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (description.isNotBlank() && (title.isBlank() || (!compact && image.isEmpty()))) {
+                    Text(description, style = MaterialTheme.typography.bodySmall, color = muted,
+                        maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
+                }
             }
-            bitmap?.let {
-                Image(it, null, Modifier.padding(end = 9.dp, top = 7.dp, bottom = 7.dp).size(52.dp)
-                    .clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
-            }
-        }
-        Column(Modifier.weight(1f).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(link.domain, style = MaterialTheme.typography.labelMedium, color = Ink.Primary.copy(alpha = .76f),
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (title.isNotBlank() && title != link.domain) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = Ink.Primary,
-                    maxLines = if (dismiss == null) 2 else 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (description.isNotBlank() && description != title) {
-                Text(description, style = MaterialTheme.typography.bodySmall, color = Ink.Primary.copy(alpha = .8f),
-                    maxLines = if (dismiss == null) 2 else 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        if (loading) CircularProgressIndicator(Modifier.padding(12.dp).size(16.dp), color = Ink.Primary, strokeWidth = 2.dp)
-        if (dismiss != null) {
-            IconButton(onClick = dismiss) { Icon(Icons.Rounded.Close, stringResource(R.string.link_preview_remove), tint = Ink.Primary) }
-        } else if (empty && !loading && load != null) {
-            IconButton(onClick = load) {
-                Icon(Icons.Rounded.Preview, stringResource(R.string.link_preview_load, link.domain), tint = Ink.Primary)
+            if (loading) CircularProgressIndicator(Modifier.padding(14.dp).size(18.dp), color = Ink.Primary, strokeWidth = 2.dp)
+            if (dismiss != null) {
+                IconButton(onClick = dismiss) { Icon(Icons.Rounded.Close, stringResource(R.string.link_preview_remove), tint = Ink.Primary) }
+            } else if (empty && !loading && load != null) {
+                if (metadata != null) {
+                    IconButton(onClick = load) {
+                        Icon(Icons.Rounded.Refresh, stringResource(R.string.link_preview_retry, link.hostLabel), tint = Ink.Primary)
+                    }
+                } else {
+                    val label = stringResource(R.string.link_preview_load, link.domain)
+                    Text(stringResource(R.string.link_preview_show),
+                        Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = load)
+                            .semantics { contentDescription = label }.padding(horizontal = 10.dp, vertical = 14.dp),
+                        style = MaterialTheme.typography.labelMedium, color = Ink.Primary)
+                }
             }
         }
     }

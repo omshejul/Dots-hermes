@@ -5,4 +5,6 @@
     <string name="link_preview_open">Open %1$s</string>
     <string name="link_preview_open_failed">Couldn’t open this link</string>
     <string name="link_preview_load">Load preview for %1$s</string>
+    <string name="link_preview_show">Preview</string>
+    <string name="link_preview_retry">Retry preview for %1$s</string>
 </resources>

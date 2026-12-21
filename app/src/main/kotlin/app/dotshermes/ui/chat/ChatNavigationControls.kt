@@ -4,16 +4,13 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.*
@@ -21,14 +18,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.Delivery
@@ -46,26 +40,6 @@ internal fun NavigationButtons(nav: ChatNavigation) {
         if (nav.pins.isNotEmpty()) {
             CircleIconButton(Icons.Rounded.PushPin, "Pinned messages", { nav.browser = ChatFilter.Pinned },
                 Modifier.shadow(2.dp, CircleShape))
-        }
-    }
-}
-
-@Composable
-internal fun ReplyExcerpt(source: ChatMessage?, agent: String, ink: Color, onJump: () -> Unit) {
-    Row(Modifier.padding(bottom = 6.dp).clip(RoundedCornerShape(10.dp))
-        .background(ink.copy(alpha = .12f)).clickable(onClickLabel = "Jump to original", onClick = onJump)
-        .padding(9.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Icon(Icons.AutoMirrored.Rounded.Reply, "Jump to original", Modifier.size(18.dp), tint = ink)
-        Column(Modifier.weight(1f, fill = false)) {
-            val who = when (source?.sender) {
-                Sender.User -> "You"
-                Sender.Agent -> source.speakerName ?: agent
-                null -> "View original"
-            }
-            Text(who, style = MaterialTheme.typography.labelMedium, color = ink, maxLines = 1,
-                overflow = TextOverflow.Ellipsis)
-            if (source != null) Text(source.quote(), style = MaterialTheme.typography.bodyMedium, color = ink,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

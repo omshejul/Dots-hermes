@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
 import app.dotshermes.AppContainer
 import app.dotshermes.BuildConfig
 import app.dotshermes.data.AgentLink
@@ -16,6 +17,7 @@ import app.dotshermes.data.model.*
 import app.dotshermes.push.Notifications
 import app.dotshermes.ui.ChatUiState
 import app.dotshermes.ui.DotAppearance
+import app.dotshermes.ui.theme.DotPalettes
 import app.dotshermes.ui.theme.DotsTheme
 import app.dotshermes.voice.Playback
 import org.junit.*
@@ -88,6 +90,29 @@ class ChatNavigationUiTest {
 
     private fun click(label: String) = ui.onNodeWithContentDescription(label).performClick()
 
+    @Test fun replyBarJumpsFromThePlainLabelAndHasASeparateCancelTarget() {
+        val source = note(1, "Meet at [the market](https://maps.example/search?q=food).").copy(speakerName = "Maya")
+        var jumped: String? = null
+        var cancelled = false
+        ui.setContent {
+            DotsTheme(DotPalettes.custom("#000000")!!, dark = true) {
+                ReplyBar(source.replyPreview("Menaka"), onJump = { jumped = it }, onCancel = { cancelled = true })
+            }
+        }
+        ui.onNode(hasText("Maya") and hasText("Meet at the market.")).assertIsDisplayed().performClick()
+        ui.runOnIdle {
+            assertEquals("remote-1", jumped)
+            assertFalse(cancelled)
+            jumped = null
+        }
+        ui.onNodeWithContentDescription("Cancel reply").assertWidthIsEqualTo(48.dp)
+            .assertHeightIsEqualTo(48.dp).performClick()
+        ui.runOnIdle {
+            assertTrue(cancelled)
+            assertNull(jumped)
+        }
+    }
+
     @Test fun jumpFromLinkedReplyPagesToRemoteIdAcrossTwoOlderPages() {
         messages = (21..49).map { note(it) } + note(50, "> Hidden fallback\n\nMy answer", Sender.User).copy(replyTo = "remote-2")
         more = true
@@ -102,7 +127,7 @@ class ChatNavigationUiTest {
         }
         ui.onNodeWithText("My answer").assertIsDisplayed()
         ui.onNodeWithText("Hidden fallback", substring = true).assertDoesNotExist()
-        click("Jump to original")
+        ui.onNodeWithText("View original").performClick()
         ui.mainClock.advanceTimeBy(900)
         ui.onNodeWithText("Message 2").assertIsDisplayed()
         ui.runOnIdle { assertEquals(2, pages) }
@@ -113,7 +138,7 @@ class ChatNavigationUiTest {
         open()
         ui.onNodeWithText("budget.pdf").performTouchInput { swipeRight() }
         ui.onNodeWithText("budget.pdf · April report").assertIsDisplayed()
-        ui.onNodeWithText("Cancel").performClick()
+        click("Cancel reply")
         ui.onNodeWithText("budget.pdf").performTouchInput { longClick() }
         ui.onNodeWithText("Reply").performClick()
         ui.onNode(hasSetTextAction()).performTextInput("Yes")
@@ -219,7 +244,7 @@ class ChatNavigationUiTest {
     @Test fun deletingSourceRemovesExcerptButLeavesReplyBody() {
         messages = listOf(note(1, "Secret"), note(2, "> Secret\n\nAnswer", Sender.User).copy(replyTo = "remote-1"))
         open()
-        ui.onNodeWithContentDescription("Jump to original").assertIsDisplayed()
+        ui.onNode(hasText("Secret") and hasText("Menaka")).assertIsDisplayed().assertHasClickAction()
         ui.runOnIdle { receipts.deleteForMe(MAIN_CHAT, 1) }
         ui.onNodeWithText("Secret", substring = true).assertDoesNotExist()
         ui.onNodeWithText("View original").assertIsDisplayed()

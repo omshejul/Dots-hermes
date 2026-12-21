@@ -76,6 +76,7 @@ fun FileBubble(
     onLongClick: (() -> Unit)? = null,
     excerpt: (@Composable () -> Unit)? = null,
     avoidJump: Boolean = false,
+    displayCaption: String = attachment.caption,
     linkCards: @Composable () -> Unit = {},
 ) {
     val palette = LocalDotPalette.current
@@ -171,9 +172,9 @@ fun FileBubble(
         if (excerpt != null) Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) { excerpt() }
         if (!attachment.isImage || attachment.caption.isNotBlank() || footer != null) {
             Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 7.dp)) {
-                if (attachment.caption.isNotBlank()) {
-                    val caption = remember(attachment.caption, fromUser, ink, palette.deep) {
-                        linkedText(attachment.caption, if (fromUser) ink else palette.deep)
+                if (displayCaption.isNotBlank()) {
+                    val caption = remember(displayCaption, fromUser, ink, palette.deep) {
+                        linkedText(displayCaption, if (fromUser) ink else palette.deep)
                     }
                     Text(caption, style = MaterialTheme.typography.bodyMedium, color = ink,
                         modifier = Modifier.padding(top = 6.dp))

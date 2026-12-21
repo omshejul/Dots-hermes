@@ -516,7 +516,7 @@ class ZenRenderTest {
                 rule.onNodeWithText(time).assertIsDisplayed()
                 rule.onNodeWithText("$next · $read").assertIsDisplayed()
                 rule.onNodeWithText(next).assertDoesNotExist()
-                rule.onNodeWithText("Replying to").assertDoesNotExist()
+                rule.onNodeWithContentDescription("Cancel reply").assertDoesNotExist()
             }
 
             root.performTouchInput { down(touch) }
@@ -612,7 +612,7 @@ class ZenRenderTest {
             .format(java.util.Date.from(at))
         Assert.assertTrue(rule.onAllNodesWithText(time).fetchSemanticsNodes().size <= 1)
         rule.onRoot().performTouchInput { up() }
-        rule.onNodeWithText("Replying to").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Cancel reply").assertDoesNotExist()
     }
 
     @Test fun coveredChatDoesNotClearNewReplies() {
@@ -930,9 +930,9 @@ class ZenRenderTest {
         rule.onNode(hasSetTextAction()).performTextInput("Draft")
         rule.onNodeWithText("How about three?").performTouchInput { swipeRight() }
         rule.mainClock.advanceTimeBy(600)
-        rule.onNodeWithText("Replying to").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Cancel reply").assertIsDisplayed()
         rule.onNode(hasSetTextAction()).assertIsFocused().assertTextEquals("Draft")
-        rule.onNodeWithText("Cancel").performClick()
+        rule.onNodeWithContentDescription("Cancel reply").performClick()
         rule.mainClock.advanceTimeBy(600)
         rule.onNode(hasSetTextAction()).performTextClearance()
         rule.onNodeWithText("Lunch?").performTouchInput { click() }
@@ -943,12 +943,12 @@ class ZenRenderTest {
         rule.onNodeWithText("How about three?").performTouchInput { click() }
         rule.mainClock.advanceTimeBy(600)
         rule.onNodeWithText("Reply").performClick()
-        rule.onNodeWithText("Replying to").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Cancel reply").assertIsDisplayed()
         rule.onNode(hasSetTextAction()).performTextInput("Perfect")
         rule.mainClock.advanceTimeBy(600)
         captureView(view, "reply")
         rule.onNodeWithContentDescription("Send").performClick()
-        rule.onNodeWithText("Replying to").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Cancel reply").assertDoesNotExist()
         Assert.assertEquals("> How about three?\n\nPerfect", sent)
     }
 

@@ -256,7 +256,7 @@ fun ChatScreen(
     var dismissed by rememberSaveable(agent, activeChat, link?.url) { mutableStateOf(false) }
     var edited by remember(agent, activeChat) { mutableStateOf(false) }
     fun previewOnSend() {
-        if (!dismissed && link != null) previews?.request(link)
+        if (!dismissed && link != null) previews?.onSend(link)
     }
     val audio = remember(revision, agent) { prefs.getString("audio-$agent", null) }
     val phase by remember(voice.recording, audio, revision, agent, activeChat) {
@@ -708,23 +708,15 @@ fun ChatScreen(
                 }
                 if (uploading) Text("Sending photos…", Modifier.padding(12.dp), color = Ink.Secondary)
                 AnimatedContent(
-                    targetState = reply ?: replyId?.let { "Original message unavailable" },
+                    targetState = remember(source, state.agentName, reminderQuote, replyId) {
+                        source?.replyPreview(state.agentName)
+                            ?: reminderQuote?.let { ReplyPreview(it.substringBefore('\n'), it.substringAfter('\n')) }
+                            ?: replyId?.let { ReplyPreview("Original message unavailable", null, it) }
+                    },
                     transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(100)) },
                     label = "reply-preview",
-                ) { quote ->
-                    if (quote == null) return@AnimatedContent
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
-                        .background(Ink.AgentBubble, RoundedCornerShape(16.dp)).padding(start = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f).then(replyId?.let { id ->
-                            Modifier.clickable(onClickLabel = "Jump to original") { nav.jump(id) }
-                        } ?: Modifier).padding(vertical = 8.dp)) {
-                            Text(quote.substringBefore('\n', "Replying to"), style = MaterialTheme.typography.labelMedium, color = palette.deep)
-                            Text(quote.substringAfter('\n'), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodyMedium, color = Ink.Primary)
-                        }
-                        androidx.compose.material3.TextButton(onClick = ::clearReply) { Text("Cancel", color = palette.deep) }
-                    }
+                ) { preview ->
+                    if (preview != null) ReplyBar(preview, onJump = nav::jump, onCancel = ::clearReply)
                 }
                 val file = photo
                 val composer: @Composable () -> Unit = {
