@@ -21,7 +21,7 @@ sealed interface MessageContent {
     /** Read-only record. Never a reply, a command or a pending approval. */
     data class Action(val label: String, val detail: String) : MessageContent
 
-    data class Text(val text: String) : MessageContent
+    data class Text(val text: String, val isFinal: Boolean = true) : MessageContent
 
     /** Travail de fond de l'agent, affiché comme une carte de progression. */
     data class Task(val title: String, val steps: List<TaskStep>) : MessageContent {

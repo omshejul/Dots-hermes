@@ -1124,7 +1124,7 @@ class GatewayChatRepository(
                 audioRequests.remove(frame.optString("id"))?.complete(bytes)
             }
             "edit" -> updateWhere({ it.remoteId == frame.optString("id") }) {
-                it.copy(content = MessageContent.Text(frame.optString("text")))
+                it.copy(content = GatewayProtocol.textContent(frame))
             }
             "reaction", "reaction_ack" -> {
                 if (frame.optString("type") == "reaction_ack") sentReactions.remove(frame.optString("client_id"))

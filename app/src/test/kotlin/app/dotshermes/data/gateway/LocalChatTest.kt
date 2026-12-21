@@ -125,6 +125,27 @@ class LocalChatTest {
         db.close()
     }
 
+    @Test fun streamedEditsKeepFinalStateWhenReopenedOffline() {
+        val original = row(1).put("role", "agent")
+        assertEquals(MessageContent.Text("same"), GatewayProtocol.toMessage(original)?.content)
+        val source = "```html\n<h1>Hello</h1>\n```"
+        val edit = JSONObject().put("type", "edit").put("id", "remote1").put("text", source)
+        val first = db()
+        try {
+            val chat = LocalChat(first, "main", link)
+            chat.record(replay(1, original))
+            chat.record(edit.put("final", false))
+        } finally { first.close() }
+        val reopened = db()
+        try {
+            val chat = LocalChat(reopened, "main", link)
+            fun saved() = GatewayProtocol.toMessages(chat.page(MAIN_CHAT).rows("events")).single().content
+            assertEquals(MessageContent.Text(source, false), saved())
+            chat.record(edit.put("final", true))
+            assertEquals(MessageContent.Text(source, true), saved())
+        } finally { reopened.close() }
+    }
+
     @Test fun pagesEditsAndOfflineMedia() {
         val db = db()
         val a = LocalChat(db,"main",link)

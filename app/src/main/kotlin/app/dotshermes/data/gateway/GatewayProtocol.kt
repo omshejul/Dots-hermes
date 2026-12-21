@@ -218,6 +218,11 @@ internal object GatewayProtocol {
         }
     }
 
+    // Old gateways omitted final. Live edits and history must agree about unfinished replies.
+    fun textContent(event: JSONObject) = MessageContent.Text(
+        event.optString("text"), isFinal = !event.has("final") || event.optBoolean("final"),
+    )
+
     /** Événement d'historique ou trame live (`message`, `approval`, `clarify`) → message ; `null` sinon. */
     fun toMessage(event: JSONObject): ChatMessage? {
         val id = event.optString("id").ifEmpty { return null }
@@ -242,7 +247,7 @@ internal object GatewayProtocol {
                         transcript = event.optString("transcript").takeIf { it.isNotBlank() },
                     )
                 } else {
-                    MessageContent.Text(event.optString("text"))
+                    textContent(event)
                 }
                 if (event.optString("role") == "user") sender = Sender.User
             }

@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.animation.core.animateFloatAsState
@@ -343,7 +345,21 @@ private fun TextBubble(
     // pas la largeur de la bulle, et surtout ne pas toucher à l'alignement Start/End
     // de la Column parente (une bulle fillMaxWidth() casserait l'alignement à droite).
     val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
-    val bubbleMaxWidth = if (screenWidthDp < 600.dp) 296.dp else (screenWidthDp * 0.72f).coerceIn(296.dp, 720.dp)
+    val ink = if (fromUser) palette.onBase else Ink.Primary
+    val literal = message.remoteId?.startsWith("review-") == true
+    val reminder = remember(text, fromUser, literal) { if (fromUser && !literal) reminderAttachment(text) else null }
+    val body = if (reminder == null) text else text.substringAfter("\n\n")
+    val isFinal = (message.content as MessageContent.Text).isFinal
+    val colors = MdColors(ink, if (fromUser) ink else palette.deep)
+    val blocks = remember(body, colors, literal, fromUser, isFinal) {
+        if (fromUser || literal) null else parseMarkdown(body, colors, isFinal)
+    }
+    val html = remember(blocks) { blocks?.hasHtmlPreview() == true }
+    val bubbleMaxWidth = when {
+        html -> (screenWidthDp - 24.dp).coerceAtMost(720.dp)
+        screenWidthDp < 600.dp -> 296.dp
+        else -> (screenWidthDp * 0.72f).coerceIn(296.dp, 720.dp)
+    }
 
     var bounds by remember { mutableStateOf(Rect.Zero) }
     fun openMenu() = onMenu(MessageTarget(message, text, bounds))
@@ -365,11 +381,7 @@ private fun TextBubble(
                 )
                 .padding(horizontal = 14.dp, vertical = 9.dp),
         ) {
-            val ink = if (fromUser) palette.onBase else Ink.Primary
-            val reminder = remember(text, fromUser) { if (fromUser) reminderAttachment(text) else null }
-            val body = if (reminder == null) text else text.substringAfter("\n\n")
-            val literal = message.remoteId?.startsWith("review-") == true
-            val long = !literal && remember(body) { body.length > 360 || body.count { it == '\n' } >= 8 }
+            val long = !literal && !html && isFinal && remember(body) { body.length > 360 || body.count { it == '\n' } >= 8 }
             var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
             val top = remember { BringIntoViewRequester() }
             var reveal by remember { mutableStateOf(false) }
@@ -382,7 +394,7 @@ private fun TextBubble(
             }
             Column(if (long) Modifier.bringIntoViewRequester(top).animateContentSize(
                 finishedListener = { initial, target -> if (pending && target.height > initial.height) { pending = false; reveal = true } }
-            ) else Modifier) {
+            ) else if (!isFinal) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier) {
                 excerpt?.invoke()
                 if (reminder != null) {
                     Column(Modifier.padding(bottom = 6.dp).background(ink.copy(alpha = .15f), RoundedCornerShape(10.dp))
@@ -392,19 +404,18 @@ private fun TextBubble(
                             maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (long && !expanded) {
-                    val preview = remember(body, ink, palette.deep) {
-                        val prefix = body.take(240).lineSequence().take(8).joinToString("\n")
-                            .dropLastWhile { it.isHighSurrogate() || it.isWhitespace() }
-                        val short = prefix.substringBeforeLast(' ', prefix)
-                            .takeIf { prefix.length == 240 && it.length >= 195 } ?: prefix
-                        if (fromUser) androidx.compose.ui.text.AnnotatedString(short + "…")
-                        else inlineMarkdown(short + "…", MdColors(ink, palette.deep, ink.copy(alpha = 0.09f)))
+                val collapsed = long && !expanded
+                when {
+                    literal -> Text(body, style = MaterialTheme.typography.bodyLarge, color = ink)
+                    blocks != null && !collapsed -> MarkdownText(blocks, colors, message.id)
+                    else -> {
+                        val value = remember(body, blocks, ink, collapsed) {
+                            blocks?.preview() ?: linkedText(body, ink).let { if (collapsed) it.shortPreview() else it }
+                        }
+                        Text(value, style = MaterialTheme.typography.bodyLarge, color = ink,
+                            maxLines = if (collapsed) 8 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                     }
-                    Text(preview, style = MaterialTheme.typography.bodyLarge, color = ink,
-                        maxLines = 8, overflow = TextOverflow.Ellipsis)
-                } else if (fromUser || literal) Text(body, style = MaterialTheme.typography.bodyLarge, color = ink)
-                else MarkdownText(text, ink = ink, link = palette.deep)
+                }
                 if (long) {
                     Text(if (expanded) "Show less" else "Read more",
                         style = MaterialTheme.typography.labelLarge, color = if (fromUser) ink else palette.deep,

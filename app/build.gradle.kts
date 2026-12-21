@@ -101,6 +101,14 @@ dependencies {
     // Firebase tire une vieille version de fragment (< 1.3) ; celle-ci gère correctement les demandes de permission.
     implementation(libs.androidx.fragment)
     implementation(libs.okhttp)
+    implementation("io.coil-kt:coil-compose:2.7.0")
+    val commonmark = "0.33.0"
+    implementation("org.commonmark:commonmark:$commonmark")
+    implementation("org.commonmark:commonmark-ext-gfm-tables:$commonmark")
+    implementation("org.commonmark:commonmark-ext-gfm-strikethrough:$commonmark")
+    implementation("org.commonmark:commonmark-ext-task-list-items:$commonmark")
+    implementation("dev.snipme:highlights:1.0.0")
+    implementation("ru.noties:jlatexmath-android:0.2.0")
     implementation(libs.androidx.work.runtime)
     implementation("androidx.room:room-runtime:2.6.1")
     annotationProcessor("androidx.room:room-compiler:2.6.1")
