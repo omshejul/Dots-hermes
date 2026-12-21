@@ -38,7 +38,7 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
 
     fun enqueue(chat: String, item: ChatMessage, room: List<String>, album: List<File> = emptyList()) {
         val data = JSONObject().put("type","message").put("id",item.id).put("client_id",item.id)
-            .put("role","user").put("chat",chat).put("ts",item.sentAt.toEpochMilli())
+            .put("role","user").put("reply_to",item.replyTo).put("chat",chat).put("ts",item.sentAt.toEpochMilli())
         when (val body = item.content) {
             is MessageContent.Text -> data.put("text", body.text).put("room", JSONArray(room))
             is MessageContent.File -> data.put("kind","file").put("name",body.name).put("mime",body.mime)

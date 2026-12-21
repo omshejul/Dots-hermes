@@ -72,6 +72,7 @@ fun FileBubble(
     controls: AttachmentControls,
     footer: (@Composable () -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    excerpt: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalDotPalette.current
     val context = LocalContext.current
@@ -144,6 +145,7 @@ fun FileBubble(
                 }
             }
         }
+        if (excerpt != null) Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) { excerpt() }
         if (!attachment.isImage || attachment.caption.isNotBlank() || footer != null) {
             Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 7.dp)) {
                 if (attachment.caption.isNotBlank()) {

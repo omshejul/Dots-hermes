@@ -228,8 +228,8 @@ class HermesViewModel(
         agents.activeId.value?.let(agents::remove)
     }
 
-    fun send(text: String) {
-        if (text.isNotBlank()) repository.send(text.trim())
+    fun send(text: String, replyTo: String? = null) {
+        if (text.isNotBlank()) repository.send(text.trim(), replyTo)
     }
 
     /** Lecture d'un vocal : fichier local tout de suite, sinon téléchargé une fois auprès du gateway. */
@@ -246,16 +246,16 @@ class HermesViewModel(
     fun seekVoice(messageId: String, fraction: Float) = player.seek(messageId, fraction)
 
     /** Fichier choisi sur le téléphone : copié en privé puis envoyé, avec le brouillon comme légende. */
-    fun sendAttachment(uri: Uri, caption: String, onTooBig: () -> Unit, saved: (Boolean) -> Unit) {
+    fun sendAttachment(uri: Uri, caption: String, replyTo: String?, onTooBig: () -> Unit, saved: (Boolean) -> Unit) {
         val target = agents.activeId.value?.let(agents::repo)
         val chat = activeChat.value
         viewModelScope.launch {
             val file = runCatching { attachments.import(uri, onTooBig) }.getOrNull()
             when {
                 file == null -> saved(false)
-                target != null -> target.sendAttachment(chat, file.file, file.name, file.mime, caption.trim(), saved)
+                target != null -> target.sendAttachment(chat, file.file, file.name, file.mime, caption.trim(), replyTo, saved)
                 else -> {
-                    repository.sendFile(file.file, file.name, file.mime, caption.trim())
+                    repository.sendFile(file.file, file.name, file.mime, caption.trim(), replyTo)
                     saved(true)
                 }
             }

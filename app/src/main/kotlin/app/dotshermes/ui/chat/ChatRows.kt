@@ -111,7 +111,7 @@ fun buildChatRows(
         // Collapse repeated clock labels even when a conversation alternates speakers.
         val endsMinute = next == null || next.content is MessageContent.Action || message.sentAt.truncatedTo(ChronoUnit.MINUTES) != next.sentAt.truncatedTo(ChronoUnit.MINUTES)
         rows += ChatRow.Bubble(
-            message = message,
+            message = message.withoutReplyFallback(),
             groupedWithPrev = tools == null && previous != null && sameGroup(previous, message, zone),
             groupedWithNext = next != null && sameGroup(message, next, zone) && trail.isEmptyBefore(next.turn, next.sentAt),
             showTime = endsMinute,

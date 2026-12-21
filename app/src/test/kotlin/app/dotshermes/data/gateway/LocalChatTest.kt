@@ -27,6 +27,37 @@ class LocalChatTest {
     private fun replay(seq: Int, vararg rows: JSONObject) = JSONObject().put("type","welcome")
         .put("history",JSONArray(rows.toList())).put("seq",seq).put("revision",14).put("dots",JSONArray())
 
+    @Test fun replySurvivesOfflineQueueAckAndHydrationWithLegacyText() {
+        val body = "> Original\n\nMy answer"
+        val source = "remote1"
+        val text = JSONObject(GatewayProtocol.message("local", body, replyTo = source))
+        assertEquals(source, text.getString("reply_to"))
+        assertEquals(body, text.getString("text"))
+        assertFalse(JSONObject(GatewayProtocol.message("local", "plain")).has("reply_to"))
+        assertFalse(text.has("review_id"))
+        assertEquals(source, JSONObject(GatewayProtocol.file("f", byteArrayOf(1), "photo.jpg",
+            "image/jpeg", body, replyTo = source)).getString("reply_to"))
+        val one = db()
+        val queue = LocalChat(one, "main", link)
+        queue.record(replay(1, row(1)))
+        queue.enqueue(MAIN_CHAT, message("local", MessageContent.Text(body)).copy(replyTo = source), emptyList())
+        queue.enqueue(MAIN_CHAT, message("pic", MessageContent.File("a.jpg", "image/jpeg", 8, "/a", body))
+            .copy(replyTo = source), emptyList())
+        one.close()
+        val two = db()
+        val restored = LocalChat(two, "main", link)
+        assertEquals(listOf(source, source), restored.pending().map { restored.decode(it).replyTo })
+        restored.record(row(2).put("type","ack").put("client_id","local"))
+        restored.record(row(3).put("type","ack").put("client_id","pic"))
+        val rows = GatewayProtocol.toMessages(restored.page(MAIN_CHAT).rows("events"))
+        assertEquals(listOf(null, source, source), rows.map { it.replyTo })
+        assertEquals(body, (rows[1].content as MessageContent.Text).text)
+        assertEquals(body, (rows[2].content as MessageContent.File).caption)
+        assertNull(GatewayProtocol.toMessage(row(3).put("reply_to", 9))!!.replyTo)
+        assertNull(GatewayProtocol.toMessage(row(4).put("role","agent").put("reply_to",source))!!.replyTo)
+        two.close()
+    }
+
     @Test fun actionSurvivesOfflineReplayWithoutReadingOrAnsweringMessages() {
         val one = db()
         val owner = LocalChat(one, "main", link)

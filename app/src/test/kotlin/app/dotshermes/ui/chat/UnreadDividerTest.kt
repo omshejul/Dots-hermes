@@ -72,7 +72,7 @@ class UnreadDividerTest {
                     ConnectionState.Connected("fixture", 0), DotAppearance(zenMode = true),
                     {}, {_,_->}, {_,_->}, {_,_->}, {},
                     VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}),
-                    canRead = true, chatLoaded = ready, onQueue = { _, review, complete -> marked = review; complete(saved) },
+                    canRead = true, chatLoaded = ready, onQueue = { _, review, _, complete -> marked = review; complete(saved) },
                 )
             }
         }

@@ -231,18 +231,18 @@ fun HermesApp(
                     connection = connection as? ConnectionState.Connected,
                     appearance = look.appearance,
                     onSend = viewModel::send,
-                    onQueue = { text, visibleReview, complete ->
-                        if (!demo && (connection as? ConnectionState.Connected)?.online != true && activeChat == app.dotshermes.data.model.MAIN_CHAT &&
+                    onQueue = { text, visibleReview, replyTo, complete ->
+                        if (replyTo == null && !demo && (connection as? ConnectionState.Connected)?.online != true && activeChat == app.dotshermes.data.model.MAIN_CHAT &&
                             app.dotshermes.places.parsePlaceCommand(text) != null) {
                             placeInput = text
                             complete(true)
                         } else if (demo) {
-                            viewModel.send(text)
+                            viewModel.send(text, replyTo)
                             complete(true)
                         } else {
                             val id = activeAgent
                             if (id != null && paired.any { it.id == id })
-                                AppContainer.agents.repo(id).sendTyped(activeChat, text.trim(), visibleReview, complete)
+                                AppContainer.agents.repo(id).sendTyped(activeChat, text.trim(), visibleReview, replyTo, complete)
                             else complete(false)
                         }
                     },

@@ -28,6 +28,13 @@ internal class ChatReceipts(
         counts.value = sequences.value.mapValues { it.value.size }
     }
 
+    // Store only IDs in the agent's existing private preferences, cleared on unpair.
+    fun marks(chat: String, kind: String) = prefs.getStringSet("$kind:$chat", emptySet()).orEmpty()
+
+    @Synchronized fun saveMarks(chat: String, kind: String, ids: Set<String>) {
+        if (!removed) prefs.edit().putStringSet("$kind:$chat", ids).apply()
+    }
+
     val hidden = MutableStateFlow(prefs.getStringSet("hidden", emptySet()).orEmpty())
 
     @Synchronized fun deleteForMe(chat: String, seq: Long) {

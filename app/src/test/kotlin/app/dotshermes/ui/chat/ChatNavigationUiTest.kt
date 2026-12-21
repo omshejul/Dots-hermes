@@ -1,0 +1,228 @@
+package app.dotshermes.ui.chat
+
+import android.app.Application
+import android.app.DatePickerDialog
+import android.content.DialogInterface
+import android.content.ClipboardManager
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import app.dotshermes.AppContainer
+import app.dotshermes.BuildConfig
+import app.dotshermes.data.AgentLink
+import app.dotshermes.data.model.*
+import app.dotshermes.push.Notifications
+import app.dotshermes.ui.ChatUiState
+import app.dotshermes.ui.DotAppearance
+import app.dotshermes.ui.theme.DotsTheme
+import app.dotshermes.voice.Playback
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+import java.time.Instant
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, qualifiers = "w390dp-h820dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ChatNavigationUiTest {
+    @get:Rule val ui = createComposeRule()
+    private val agent = "navigation"
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val receipts get() = AppContainer.agents.repo(agent).receipts
+    private val time = Instant.parse("2026-12-21T11:42:00Z")
+    private var messages by mutableStateOf(emptyList<ChatMessage>())
+    private var more by mutableStateOf(false)
+    private var sent: Triple<String, String?, String?>? = null
+    private var openedUrl: String? = null
+    private val document = MessageContent.File("budget.pdf", "application/pdf", 3600, caption = "April report")
+
+    private fun note(i: Int, text: String = "Message $i", sender: Sender = Sender.Agent) =
+        ChatMessage("local-$i", sender, MessageContent.Text(text), time.plusSeconds(i.toLong()),
+            remoteId = "remote-$i", seq = i.toLong())
+
+    @Before fun setup() {
+        AppContainer.init(app)
+        AppContainer.agents.store.upsert(AgentLink(agent, BuildConfig.DEFAULT_GATEWAY_URL, "test"))
+        AppContainer.agents.select(agent)
+        Notifications.requestedChat.value = null
+    }
+
+    @After fun teardown() {
+        AppContainer.agents.remove(agent)
+        Notifications.requestedChat.value = null
+    }
+
+    private fun open(onLoadOlder: () -> Unit = {}) {
+        ui.setContent {
+            val hidden by receipts.hidden.collectAsState()
+            val visible = messages.filterNot { "$MAIN_CHAT:${it.seq}" in hidden }
+            val links = object : UriHandler {
+                override fun openUri(uri: String) { openedUrl = uri }
+            }
+            CompositionLocalProvider(LocalUriHandler provides links) {
+                DotsTheme(DotAppearance().palette, dark = true) {
+                    ChatScreen(ChatUiState(rows = buildChatRows(visible, AgentActivity.Idle, hasOlder = more, zenMode = true)),
+                        ConnectionState.Connected("fixture", 4), DotAppearance(zenMode = true),
+                        {}, { _, _ -> }, { _, _ -> }, { _, _ -> }, {},
+                        VoiceControls(mutableStateOf(null), Playback(), { true }, {}, {}, {}, { _, _ -> }),
+                        canRead = true, onLoadOlder = onLoadOlder,
+                        attachments = AttachmentControls(load = { id ->
+                            if (id == "local-7") app.cacheDir.resolve("a.txt").apply { writeText("Opened content") }
+                            else null
+                        }, open = { _, _ -> }),
+                        onQueue = { text, review, target, saved ->
+                            sent = Triple(text, review, target)
+                            saved(true)
+                        })
+                }
+            }
+        }
+    }
+
+    private fun click(label: String) = ui.onNodeWithContentDescription(label).performClick()
+
+    @Test fun jumpFromLinkedReplyPagesToRemoteIdAcrossTwoOlderPages() {
+        messages = (21..49).map { note(it) } + note(50, "> Hidden fallback\n\nMy answer", Sender.User).copy(replyTo = "remote-2")
+        more = true
+        var pages = 0
+        open {
+            pages++
+            if (pages == 1) messages = (11..20).map { note(it) } + messages
+            else {
+                more = false
+                messages = (1..10).map { note(it) } + messages
+            }
+        }
+        ui.onNodeWithText("My answer").assertIsDisplayed()
+        ui.onNodeWithText("Hidden fallback", substring = true).assertDoesNotExist()
+        click("Jump to original")
+        ui.mainClock.advanceTimeBy(900)
+        ui.onNodeWithText("Message 2").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(2, pages) }
+    }
+
+    @Test fun swipeAndLongPressMediaQuoteUseRemoteIdAndNeverAuthorizeReview() {
+        messages = listOf(note(1).copy(content = document), note(2, "Send it?").copy(remoteId = "review-q"))
+        open()
+        ui.onNodeWithText("budget.pdf").performTouchInput { swipeRight() }
+        ui.onNodeWithText("budget.pdf · April report").assertIsDisplayed()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.onNodeWithText("budget.pdf").performTouchInput { longClick() }
+        ui.onNodeWithText("Reply").performClick()
+        ui.onNode(hasSetTextAction()).performTextInput("Yes")
+        click("Send")
+        ui.runOnIdle { assertEquals(Triple("> budget.pdf · April report\n\nYes", null, "remote-1"), sent) }
+    }
+
+    @Test fun pinStarAndBulkActionsPersistOnlyForTheCurrentChat() {
+        messages = listOf(note(1, "First"), note(2, "Second"))
+        open()
+        ui.onNodeWithText("First").performTouchInput { longClick() }
+        click("Pin")
+        click("Pinned messages")
+        ui.waitUntil(5000) { ui.onAllNodesWithText("First").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("First").assertIsDisplayed()
+        ui.onNodeWithText("Second").assertDoesNotExist()
+        click("Close search")
+        fun selectBoth() {
+            ui.onNodeWithText("Second").performTouchInput { longClick() }
+            click("Select messages")
+            click("First")
+        }
+        selectBoth()
+        click("Copy selected")
+        ui.runOnIdle {
+            val clipboard = app.getSystemService(ClipboardManager::class.java)
+            assertEquals("First\n\nSecond", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        }
+        selectBoth()
+        click("Star")
+        ui.runOnIdle {
+            val restored = ChatNavigation(receipts, MAIN_CHAT)
+            assertEquals(setOf("remote-1", "remote-2"), restored.stars)
+            assertEquals(setOf("remote-1"), restored.pins)
+            assertTrue(ChatNavigation(receipts, "other").stars.isEmpty())
+        }
+        selectBoth()
+        click("Delete selected for me")
+        ui.onNodeWithText("Delete").performClick()
+        ui.onNodeWithText("First").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Pinned messages").assertDoesNotExist()
+        ui.runOnIdle {
+            assertTrue(ChatNavigation(receipts, MAIN_CHAT).stars.isEmpty())
+            assertEquals(setOf("$MAIN_CHAT:1", "$MAIN_CHAT:2"), receipts.hidden.value)
+        }
+    }
+
+    @Test fun searchLoadsOlderPagesAndJumpsWhileExcludingLocalDeletes() {
+        more = true
+        receipts.deleteForMe(MAIN_CHAT, 3)
+        messages = (30..60).map { note(it) }
+        open {
+            more = false
+            messages = listOf(note(2, "Needle visible"), note(3, "Needle hidden")) + messages
+        }
+        click("Search chat")
+        ui.onNodeWithContentDescription("Search messages").performTextInput("needle")
+        ui.waitUntil(5000) { ui.onAllNodesWithText("Needle visible").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Needle hidden").assertDoesNotExist()
+        ui.onNodeWithText("Needle visible").performClick()
+        ui.mainClock.advanceTimeBy(600)
+        ui.onNodeWithText("Needle visible").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Close search").assertDoesNotExist()
+    }
+
+    @Test fun galleryOpensExactFileAndLinkAndJumpsBackToSource() {
+        messages = listOf(note(7).copy(content = document.copy(name = "a.txt", mime = "text/plain")),
+            note(8, "Try https://example.org/menu."))
+        open()
+        click("Search chat")
+        ui.onNodeWithText("Files").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("a.txt · April report").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("a.txt · April report").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("Opened content").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Close").performClick()
+        ui.onNodeWithText("Links").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("https://example.org/menu").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("https://example.org/menu").performClick()
+        ui.runOnIdle { assertEquals("https://example.org/menu", openedUrl) }
+        click("Show in chat")
+        ui.onNodeWithContentDescription("Search messages").assertDoesNotExist()
+        ui.onNodeWithText("Try https://example.org/menu.").assertIsDisplayed()
+    }
+
+    @Test fun datePickerFiltersAndClearsWithoutChangingQuery() {
+        messages = listOf(note(1,"Coffee yesterday").copy(sentAt = time.minusSeconds(86400)), note(2,"Coffee today"))
+        open()
+        click("Search chat")
+        ui.onNodeWithContentDescription("Search messages").performTextInput("Coffee")
+        click("Filter by date")
+        ui.runOnIdle {
+            val picker = ShadowDialog.getLatestDialog() as DatePickerDialog
+            picker.updateDate(2026, 11, 21)
+            picker.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        }
+        ui.waitUntil(5000) { ui.onAllNodesWithText("Coffee today").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Coffee yesterday").assertDoesNotExist()
+        click("Clear date")
+        ui.waitUntil(5000) { ui.onAllNodesWithText("Coffee yesterday").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("Search messages").assertTextEquals("Coffee")
+    }
+
+    @Test fun deletingSourceRemovesExcerptButLeavesReplyBody() {
+        messages = listOf(note(1, "Secret"), note(2, "> Secret\n\nAnswer", Sender.User).copy(replyTo = "remote-1"))
+        open()
+        ui.onNodeWithContentDescription("Jump to original").assertIsDisplayed()
+        ui.runOnIdle { receipts.deleteForMe(MAIN_CHAT, 1) }
+        ui.onNodeWithText("Secret", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("View original").assertIsDisplayed()
+        ui.onNodeWithText("Answer").assertIsDisplayed()
+    }
+}

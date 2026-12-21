@@ -81,12 +81,12 @@ class RoutingChatRepository(
     }
 
     override fun disconnect() = active.value.disconnect()
-    override fun send(text: String) = active.value.send(text)
+    override fun send(text: String, replyTo: String?) = active.value.send(text, replyTo)
     override fun toggleReaction(messageId: String, emoji: String) = active.value.toggleReaction(messageId, emoji)
     override fun answerApproval(messageId: String, approved: Boolean) = active.value.answerApproval(messageId, approved)
     override fun answerClarify(messageId: String, response: String) = active.value.answerClarify(messageId, response)
     override fun sendVoice(file: File, durationMs: Long, waveform: List<Float>) = active.value.sendVoice(file, durationMs, waveform)
-    override fun sendFile(file: File, name: String, mime: String, caption: String) = active.value.sendFile(file, name, mime, caption)
+    override fun sendFile(file: File, name: String, mime: String, caption: String, replyTo: String?) = active.value.sendFile(file, name, mime, caption, replyTo)
     override suspend fun attachmentFile(messageId: String): File? = active.value.attachmentFile(messageId)
     override fun watchScreen(on: Boolean, takeover: Boolean) = active.value.watchScreen(on, takeover)
     override fun screenInput(input: ScreenInput) = active.value.screenInput(input)

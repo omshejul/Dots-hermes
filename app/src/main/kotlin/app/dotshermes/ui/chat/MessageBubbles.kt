@@ -65,7 +65,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
-import app.dotshermes.device.supportPreview
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -128,32 +129,44 @@ internal fun MessageRow(
     /** Salon de groupe : la mascotte de qui parle, posée au-dessus de la bulle ; null hors salon. */
     speakerLook: DotAppearance? = null,
     onMenu: (MessageTarget) -> Unit,
-    onReply: (String) -> Unit,
+    onReply: (ChatMessage) -> Unit,
+    replySource: ChatMessage?,
+    agentName: String,
+    nav: ChatNavigation,
     timeReveal: TimestampReveal,
-    mediaMenu: Boolean = false,
 ) {
     val message = row.message
     val fromUser = message.sender == Sender.User
-    val body = (message.content as? MessageContent.Text)?.text
-    val latestBody by rememberUpdatedState(body)
+    val latestBody by rememberUpdatedState(message.takeIf {
+        it.content is MessageContent.Text || it.content is MessageContent.Voice || it.content is MessageContent.File
+    })
+    val pinned = message.reference in nav.pins
+    val starred = message.reference in nav.stars
+    val excerpt: (@Composable () -> Unit)? = message.replyTo?.let { id ->
+        @Composable { ReplyExcerpt(replySource, agentName, if (fromUser) LocalDotPalette.current.onBase else Ink.Primary) { nav.jump(id) } }
+    }
     val reply by rememberUpdatedState(onReply)
     val showingTimes by remember(timeReveal) { derivedStateOf { timeReveal.offset > 0f } }
     val time = formatTime(message.sentAt)
     val receipt = if (row.showReceipt) receiptLabel(message) else null
     val labelStyle = MaterialTheme.typography.labelSmall
     val labelColor = Ink.Primary.copy(alpha = 0.62f)
-    val footer: (@Composable () -> Unit)? = if (!row.showTime && receipt == null) null else {
+    val footer: (@Composable () -> Unit)? = if (!row.showTime && receipt == null && !pinned && !starred) null else {
         @Composable {
             val label = when {
-                receipt == null -> time
+                receipt == null -> if (row.showTime) time else ""
                 !row.showTime -> receipt
                 else -> "$time · $receipt"
             }
             val ink = if (fromUser) LocalDotPalette.current.onBase.copy(alpha = 0.92f) else labelColor
-            Text(label, style = labelStyle, color = ink,
-                modifier = Modifier.padding(top = 2.dp)
-                    .graphicsLayer { alpha = (1f - 2f * timeReveal.fraction).coerceAtLeast(0f) }
-                    .then(if (showingTimes) Modifier.clearAndSetSemantics {} else Modifier))
+            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (pinned) Icon(Icons.Rounded.PushPin, "Pinned", Modifier.size(14.dp), tint = ink)
+                if (starred) Icon(Icons.Rounded.Star, "Starred", Modifier.size(14.dp), tint = ink)
+                if (label.isNotEmpty()) Text(label, style = labelStyle, color = ink,
+                    modifier = Modifier.graphicsLayer { alpha = (1f - 2f * timeReveal.fraction).coerceAtLeast(0f) }
+                        .then(if (showingTimes) Modifier.clearAndSetSemantics {} else Modifier))
+            }
         }
     }
     val haptic = LocalHapticFeedback.current
@@ -233,21 +246,19 @@ internal fun MessageRow(
             speakerLook?.let { SpeakerHeader(it) }
             when (val content = message.content) {
                 is MessageContent.Text -> TextBubble(headerHeightPx, message, content.text, fromUser,
-                    row.groupedWithPrev, row.groupedWithNext, onReact, onMenu, footer)
+                    row.groupedWithPrev, row.groupedWithNext, onReact, onMenu, footer, excerpt)
                 is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Action -> Unit // Has its own row, without message gestures.
                 is MessageContent.Clarify -> ClarifyCard(content, onClarify, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Voice, is MessageContent.File -> {
                     var bounds by remember { mutableStateOf(Rect.Zero) }
-                    val hold: (() -> Unit)? = if (!mediaMenu) null else ({
-                        onMenu(MessageTarget(message, supportPreview(content).orEmpty(), bounds))
-                    })
+                    val hold = { onMenu(MessageTarget(message, message.quote(), bounds)) }
                     Box(Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }) {
                         if (content is MessageContent.Voice) {
                             VoiceBubble(message.id, content, fromUser, playback, onToggleVoice, onSeekVoice, footer, hold)
                         } else if (content is MessageContent.File && attachments != null) {
-                            FileBubble(message.id, content, fromUser, attachments, footer, hold)
+                            FileBubble(message.id, content, fromUser, attachments, footer, hold, excerpt)
                         }
                     }
                 }
@@ -309,6 +320,7 @@ private fun TextBubble(
     onReact: (String) -> Unit,
     onMenu: (MessageTarget) -> Unit,
     footer: (@Composable () -> Unit)?,
+    excerpt: (@Composable () -> Unit)?,
 ) {
     val palette = LocalDotPalette.current
 
@@ -367,6 +379,7 @@ private fun TextBubble(
             Column(if (long) Modifier.bringIntoViewRequester(top).animateContentSize(
                 finishedListener = { initial, target -> if (pending && target.height > initial.height) { pending = false; reveal = true } }
             ) else Modifier) {
+                excerpt?.invoke()
                 if (reminder != null) {
                     Column(Modifier.padding(bottom = 6.dp).background(ink.copy(alpha = .15f), RoundedCornerShape(10.dp))
                         .padding(horizontal = 10.dp, vertical = 6.dp)) {

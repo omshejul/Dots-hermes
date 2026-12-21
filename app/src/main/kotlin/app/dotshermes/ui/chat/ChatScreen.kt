@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.outlined.Mic
@@ -191,10 +192,10 @@ fun ChatScreen(
     activeChat: String = MAIN_CHAT,
     canRead: Boolean = false,
     chatLoaded: Boolean = true,
-    onQueue: ((String, String?, (Boolean) -> Unit) -> Unit)? = null,
+    onQueue: ((String, String?, String?, (Boolean) -> Unit) -> Unit)? = null,
     chatUnread: Int = 0,
     onSwitchDot: (String) -> Unit = {},
-    onSendFile: (uri: Uri, caption: String, onTooBig: () -> Unit, saved: (Boolean) -> Unit) -> Unit = { _, _, _, saved -> saved(false) },
+    onSendFile: (uri: Uri, caption: String, replyTo: String?, onTooBig: () -> Unit, saved: (Boolean) -> Unit) -> Unit = { _, _, _, _, saved -> saved(false) },
     attachments: AttachmentControls? = null,
     /** Salon de groupe : invite ces sous-dots dans la conversation affichée (liste vide : salon fermé). */
     onSetRoom: (List<String>) -> Unit = {},
@@ -214,7 +215,36 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     var uploading by remember { mutableStateOf(false) }
     var menu by remember(agent, activeChat) { mutableStateOf<MessageTarget?>(null) }
-    var reply by rememberSaveable(agent, activeChat) { mutableStateOf<String?>(null) }
+    val repo = remember(agent, connection?.demo) { agent?.takeUnless { connection?.demo == true }?.let(AppContainer.agents::repo) }
+    val receipts = repo?.receipts
+    val nav = remember(repo, activeChat) { ChatNavigation(receipts, activeChat) }
+    val messages = remember(state.rows) { state.rows.navigableMessages() }
+    val byReference = remember(messages) { messages.associateBy { it.reference } }
+    val selection = remember(messages, nav.selected) {
+        if (nav.selected.isEmpty()) emptyList() else messages.filter { it.id in nav.selected }
+    }
+    LaunchedEffect(nav, messages) {
+        if (selection.size != nav.selected.size) nav.selected = selection.mapTo(mutableSetOf()) { it.id }
+        if (menu?.message?.let { target -> messages.none { it.id == target.id } } == true) menu = null
+    }
+    val selecting = selection.isNotEmpty()
+    val more = (state.rows.lastOrNull() as? ChatRow.Older)?.hasMore == true
+    val cursor = repo?.oldestSeq?.collectAsStateWithLifecycle()?.value?.takeIf { it > 0 } ?: messages.lastOrNull()?.seq
+    val online = connection?.online == true
+
+    // Keep only the reference for a linked draft. The widget uses its own two-line reminder.
+    var replyId by key(agent, activeChat) { rememberSaveable { mutableStateOf<String?>(null) } }
+    var reminderQuote by key(agent, activeChat) { rememberSaveable { mutableStateOf<String?>(null) } }
+    val source = replyId?.let { id -> byReference[id] ?: messages.find { it.id == id } }
+    val replyTo = source?.remoteId ?: source?.id?.takeIf { connection?.demo == true }
+    val reply = remember(source, reminderQuote) { source?.quote() ?: reminderQuote }
+    fun clearReply() { replyId = null; reminderQuote = null }
+    // Never convert a reply into a direct answer when history is cleared or still loading.
+    fun missingSource(): Boolean {
+        if (replyId == null || source != null) return false
+        Toast.makeText(context, "Original message unavailable. Cancel the reply to send separately.", Toast.LENGTH_SHORT).show()
+        return true
+    }
     fun withReply(body: String) = reply?.let { it.prependIndent("> ") + "\n\n" + body } ?: body
     var draft by rememberSaveable(agent, activeChat) {
         mutableStateOf(if (activeChat == MAIN_CHAT) prefs.getString("draft-$agent", "").orEmpty() else "")
@@ -252,7 +282,6 @@ fun ChatScreen(
     val listState = key(agent, activeChat) { rememberLazyListState() }
     val lifecycle by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val started = lifecycle.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
-    val receipts = remember(agent) { agent?.let { AppContainer.agents.repo(it).receipts } }
     val pending = key(agent) { receipts?.unread?.collectAsStateWithLifecycle()?.value?.get(activeChat).orEmpty() }
     val unread = remember(agent, activeChat, started) { UnreadSession() }
     val ids = unread.targets(pending)
@@ -260,7 +289,7 @@ fun ChatScreen(
     val today = rememberToday()
     val marker = timeline.divider
     val dragging by listState.interactionSource.collectIsDraggedAsState()
-    LaunchedEffect(timeline.loadBefore, connection?.online, started) {
+    LaunchedEffect(timeline.loadBefore, cursor, connection?.online, started) {
         if (started && timeline.loadBefore != null) onLoadOlder()
     }
     val timeWidth = with(LocalDensity.current) { 76.sp.toPx() }
@@ -271,6 +300,11 @@ fun ChatScreen(
     }
     LaunchedEffect(requested, agent, activeChat, state.rows.isEmpty(), canRead, pending.isEmpty()) {
         val target = requested ?: return@LaunchedEffect
+        if (target.agent == agent && target.chat == activeChat) {
+            nav.browser = null
+            nav.selected = emptySet()
+            nav.destination = null
+        }
         if (target.addReminder || target.reminderKey != null) return@LaunchedEffect
         if (widgetRequest != null) {
             menu = null
@@ -296,9 +330,9 @@ fun ChatScreen(
 
     val inputFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    fun beginReply(source: String) {
-        val text = source.lineSequence().joinToString(" ") { it.trim() }.trim()
-        reply = if (text.length > 240) text.take(240) + "…" else text
+    fun beginReply(source: ChatMessage) {
+        reminderQuote = null
+        replyId = source.reference
         attachmentsOpen = false
         if (phase != DictationPhase.Recording) {
             inputFocus.requestFocus()
@@ -319,7 +353,7 @@ fun ChatScreen(
     }
     // Capture the old viewport before the reverse list anchors to a new first row.
     val newestKey = state.rows.firstOrNull()?.key
-    val follow = remember(newestKey) { atLatest && menu == null && !listState.isScrollInProgress }
+    val follow = remember(newestKey) { atLatest && menu == null && nav.browser == null && !selecting && nav.destination == null && !listState.isScrollInProgress }
     LaunchedEffect(newestKey) {
         if (follow && menu == null && !listState.isScrollInProgress && widgetRequest == null &&
             pending.isEmpty() && timeline.loadBefore == null)
@@ -331,17 +365,22 @@ fun ChatScreen(
 
     var committing by remember(agent, activeChat) { mutableStateOf(false) }
     fun attach(uri: Uri) {
-        if (committing) return
+        if (committing || missingSource()) return
         val caption = withReply(draft)
+        val quoted = replyId
+        val task = reminderQuote
         attachmentsOpen = false
         committing = true
-        onSendFile(uri, caption, {
+        onSendFile(uri, caption, replyTo, {
             Toast.makeText(context, R.string.chat_file_too_big, Toast.LENGTH_SHORT).show()
         }) { ok ->
             committing = false
             if (ok) {
                 sentReply()
-                if (withReply(draft) == caption) { draft = ""; reply = null }
+                if (replyId == quoted && reminderQuote == task && withReply(draft) == caption) {
+                    draft = ""
+                    clearReply()
+                }
             }
         }
     }
@@ -366,10 +405,13 @@ fun ChatScreen(
     val composerHeight = with(LocalDensity.current) { composerHeightPx.toDp() }
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val visible = canRead && focused && lifecycle == androidx.lifecycle.Lifecycle.State.RESUMED &&
-        menu == null && !roomSheetOpen && !attachmentsOpen && photo == null
+        menu == null && !roomSheetOpen && !attachmentsOpen && photo == null &&
+        nav.browser == null && !selecting && nav.destination == null
+
+    JumpToMessage(nav, timeline.rows, listState, headerHeightPx, cursor, more, online, onLoadOlder)
 
     fun submit(text: String) {
-        if (committing || uploading) return
+        if (committing || uploading || selecting || nav.browser != null || missingSource()) return
         val outgoing = withReply(text)
         if (outgoing.length > 16000) {
             Toast.makeText(context, "Please send this in shorter parts. Your draft is still here.", Toast.LENGTH_LONG).show()
@@ -378,25 +420,27 @@ fun ChatScreen(
         committing = true
         val typed = draft
         val quote = reply
+        val quoteId = replyId
+        val widgetQuote = reminderQuote
         fun saved(ok: Boolean) {
             committing = false
             if (ok) {
                 sentReply()
-                if (reply == quote) reply = null
+                if (replyId == quoteId && reminderQuote == widgetQuote) clearReply()
                 if (draft == typed) draft = ""
                 attachmentsOpen = false
             }
         }
         // Only a visible review answered directly from the private composer can authorize.
         val layout = listState.layoutInfo
-        val visibleReview = if (visible && chatLoaded && activeChat == MAIN_CHAT && quote == null && widgetRequest == null &&
+        val visibleReview = if (visible && chatLoaded && activeChat == MAIN_CHAT && quote == null && quoteId == null && widgetRequest == null &&
             !listState.isScrollInProgress && text == typed && state.room.isEmpty())
             layout.visibleItemsInfo.firstNotNullOfOrNull { item ->
                 val row = timeline.rows.getOrNull(item.index) as? ChatRow.Bubble
                 val shown = minOf(item.offset + item.size, layout.viewportEndOffset - headerHeightPx) - maxOf(item.offset, 0)
                 row?.message?.remoteId?.takeIf { it.startsWith("review-") && row.key == item.key && shown >= minOf(item.size, threshold) }
             } else null
-        if (onQueue != null) onQueue(outgoing, visibleReview, ::saved)
+        if (onQueue != null) onQueue(outgoing, visibleReview, replyTo, ::saved)
         else {
             onSend(outgoing)
             saved(true)
@@ -421,7 +465,8 @@ fun ChatScreen(
                 return@LaunchedEffect
             }
             onSetRoom(emptyList())
-            reply = task.reminderQuote()
+            replyId = null
+            reminderQuote = task.reminderQuote()
         } else if (draft.isBlank() && reply == null) draft = "Add reminder "
         inputFocus.requestFocus()
         keyboard?.show()
@@ -443,7 +488,7 @@ fun ChatScreen(
         if (!ready || marker == null || (!needsPosition && open == null)) return@LaunchedEffect
         // Opening a notification takes priority. Never move someone already browsing older messages.
         if (widgetRequest == null && !dragging && !listState.isScrollInProgress &&
-            (wasAtLatest || atLatest || open != null)) {
+            nav.highlight == null && (wasAtLatest || atLatest || open != null)) {
             listState.showUnread(timeline, headerHeightPx, animate = false)
         }
         unread.positioned = marker.first
@@ -501,7 +546,7 @@ fun ChatScreen(
     Box(Modifier.fillMaxSize().background(Ink.Surface)) {
         ChatDoodles(appearance.doodles)
         Box(Modifier.fillMaxSize().imePadding()
-            .then(if (menu != null || attachmentsOpen) Modifier.clearAndSetSemantics {} else Modifier)) {
+            .then(if (menu != null || attachmentsOpen || nav.browser != null) Modifier.clearAndSetSemantics {} else Modifier)) {
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
@@ -518,42 +563,54 @@ fun ChatScreen(
                         row is ChatRow.Unread -> Modifier
                         else -> Modifier.animateItem()
                     }
-                    Box(movement.fillMaxWidth().then(fade)) {
+                    val bubble = (row as? ChatRow.Bubble)?.message
+                    val highlighted = bubble != null && bubble.reference == nav.highlight
+                    val chosen = bubble != null && bubble.id in nav.selected
+                    val selectable = selecting && bubble != null && bubble.reference in byReference
+                    val tint = if (highlighted || chosen) palette.deep.copy(alpha = .26f) else Color.Transparent
+                    Box(movement.fillMaxWidth().then(fade).background(tint, RoundedCornerShape(18.dp))
+                        .then(if (highlighted) Modifier.semantics { stateDescription = "Highlighted message" } else Modifier)) {
                         when (row) {
                             is ChatRow.Unread -> UnreadDivider(row.count, reveal)
                             is ChatRow.Action -> ActionPill(row)
                             is ChatRow.Day -> DaySeparator(dayLabel(row.date, today))
-                            is ChatRow.Bubble -> MessageRow(
-                                headerHeightPx = headerHeightPx,
-                                row = row,
-                                onMenu = { menu = it },
-                                mediaMenu = onReport != null && row.message.speaker == null,
-                                onReply = ::beginReply,
-                                timeReveal = timeReveal,
-                                speakerLook = if (row.showSpeaker) lookFor(row.message) else null,
-                                onReact = { emoji -> onReact(row.message.id, emoji) },
-                                onApproval = { approved -> onApproval(row.message.id, approved) },
-                                onClarify = { response -> onClarify(row.message.id, response) },
-                                playback = voice.playback,
-                                onToggleVoice = { voice.onToggle(row.message.id) },
-                                onSeekVoice = { fraction -> voice.onSeek(row.message.id, fraction) },
-                                attachments = attachments,
-                                onTakeover = onTakeover,
-                            )
+                            is ChatRow.Bubble -> Box(if (selectable) Modifier.clearAndSetSemantics {} else Modifier) {
+                                MessageRow(
+                                    headerHeightPx = headerHeightPx,
+                                    row = row,
+                                    onMenu = { menu = it },
+                                    nav = nav,
+                                    replySource = byReference[row.message.replyTo],
+                                    agentName = state.agentName,
+                                    onReply = ::beginReply,
+                                    timeReveal = timeReveal,
+                                    speakerLook = if (row.showSpeaker) lookFor(row.message) else null,
+                                    onReact = { emoji -> onReact(row.message.id, emoji) },
+                                    onApproval = { approved -> onApproval(row.message.id, approved) },
+                                    onClarify = { response -> onClarify(row.message.id, response) },
+                                    playback = voice.playback,
+                                    onToggleVoice = { voice.onToggle(row.message.id) },
+                                    onSeekVoice = { fraction -> voice.onSeek(row.message.id, fraction) },
+                                    attachments = attachments,
+                                    onTakeover = onTakeover,
+                                )
+                            }
                             is ChatRow.Tools -> ToolTrail(
                                 row,
                                 screen = screen.takeIf { row.key == newestToolsKey && row.calls.any { it.kind == ToolKind.Web } },
                                 onOpenScreen = onOpenScreen,
                             )
                             is ChatRow.Typing -> TypingBubble(speaker = row.speaker?.let { id -> state.speakerLooks[id] })
-                            is ChatRow.Older -> OlderMessages(row.hasMore, state.messageCount, onLoadOlder)
+                            is ChatRow.Older -> OlderMessages(row.hasMore, cursor, onLoadOlder)
                         }
+                        if (selectable) SelectionOverlay(requireNotNull(bubble), nav)
                     }
                 }
             }
-            ChatHeader(
+            if (selecting) SelectionBar(nav, selection, receipts != null, Modifier.onSizeChanged { headerHeightPx = it.height })
+            else ChatHeader(
                 state.agentName, state.activity, connection, appearance, onOpenAgent,
-                portraitTop, headerGlass, Modifier.onSizeChanged { headerHeightPx = it.height },
+                portraitTop, headerGlass, nav, Modifier.onSizeChanged { headerHeightPx = it.height },
                 updateState = updateState,
                 onUpdate = onUpdate,
                 onOpenActivity = onOpenActivity,
@@ -567,7 +624,7 @@ fun ChatScreen(
                 otherAgentsUnread = otherAgentsUnread,
             )
             AnimatedVisibility(
-                visible = !atLatest && menu == null && !attachmentsOpen,
+                visible = !atLatest && menu == null && !attachmentsOpen && nav.destination == null,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = composerHeight + 6.dp),
                 enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.75f),
                 exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.75f),
@@ -585,8 +642,16 @@ fun ChatScreen(
                         modifier = Modifier.shadow(4.dp, CircleShape), size = 48.dp, container = Ink.Raised)
                 }
             }
+            if (nav.destination != null && nav.destination !in byReference && more) {
+                androidx.activity.compose.BackHandler { nav.destination = null }
+                androidx.compose.material3.TextButton({ nav.destination = null },
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = composerHeight + 8.dp)
+                        .background(Ink.Raised, CircleShape)) {
+                    Text("Cancel jump to original", color = Ink.Primary)
+                }
+            }
             BrowsingPill(
-                visible = !appearance.zenMode && browsing && screen.hasFrame,
+                visible = nav.destination == null && !appearance.zenMode && browsing && screen.hasFrame,
                 agentName = state.agentName,
                 onClick = onOpenScreen,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = composerHeight + 4.dp),
@@ -602,9 +667,13 @@ fun ChatScreen(
                     ))
                     .padding(top = 8.dp),
             ) {
+                if (selecting) {
+                    Spacer(Modifier.navigationBarsPadding())
+                    return@Column
+                }
                 if (uploading) Text("Sending photos…", Modifier.padding(12.dp), color = Ink.Secondary)
                 AnimatedContent(
-                    targetState = reply,
+                    targetState = reply ?: replyId?.let { "Original message unavailable" },
                     transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(100)) },
                     label = "reply-preview",
                 ) { quote ->
@@ -612,12 +681,14 @@ fun ChatScreen(
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
                         .background(Ink.AgentBubble, RoundedCornerShape(16.dp)).padding(start = 14.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                        Column(Modifier.weight(1f).then(replyId?.let { id ->
+                            Modifier.clickable(onClickLabel = "Jump to original") { nav.jump(id) }
+                        } ?: Modifier).padding(vertical = 8.dp)) {
                             Text(quote.substringBefore('\n', "Replying to"), style = MaterialTheme.typography.labelMedium, color = palette.deep)
                             Text(quote.substringAfter('\n'), maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodyMedium, color = Ink.Primary)
                         }
-                        androidx.compose.material3.TextButton(onClick = { reply = null }) { Text("Cancel", color = palette.deep) }
+                        androidx.compose.material3.TextButton(onClick = ::clearReply) { Text("Cancel", color = palette.deep) }
                     }
                 }
                 val file = photo
@@ -656,7 +727,7 @@ fun ChatScreen(
                 }
             }
         }
-        ComposerMenu(
+        if (!selecting) ComposerMenu(
             expanded = attachmentsOpen,
             onExpandedChange = { attachmentsOpen = it },
             zenSettings = if (appearance.zenMode) onOpenAgent else null,
@@ -666,31 +737,37 @@ fun ChatScreen(
             onCamera = takePhoto.takeUnless { phase == DictationPhase.Recording || phase == DictationPhase.Finishing },
             onAlbum = { uris ->
                 val id = agent
-                if (id != null && !uploading && activeChat == MAIN_CHAT) {
+                if (id != null && !uploading && activeChat == MAIN_CHAT && !missingSource()) {
                     val caption = withReply(draft)
+                    val quoted = replyId
+                    val task = reminderQuote
                     attachmentsOpen = false
                     uploading = true
                     scope.launch {
-                        if (app.dotshermes.attach.sendAlbum(context, id, uris, caption)) {
+                        if (app.dotshermes.attach.sendAlbum(context, id, uris, caption, replyTo)) {
                             sentReply()
-                            if (withReply(draft) == caption) { draft = ""; reply = null }
+                            if (replyId == quoted && reminderQuote == task && withReply(draft) == caption) {
+                                draft = ""
+                                clearReply()
+                            }
                         } else Toast.makeText(context, "Couldn’t save those photos. Please try again.", Toast.LENGTH_LONG).show()
                         uploading = false
                     }
                 }
             },
         )
+        ChatBrowser(nav, messages, state.agentName, attachments, cursor, more, online, onLoadOlder)
         menu?.let { target ->
             val owner = agent
             val seq = target.message.seq
-            MessageActions(target,
+            MessageActions(target, nav,
                 onReport = if (onReport == null || target.message.speaker != null) null else ({ onReport(target.message) }),
-                onDelete = if (owner == null || seq == null) null else ({
-                    AppContainer.agents.repo(owner).receipts.deleteForMe(activeChat, seq)
+                onDelete = if (owner == null || receipts == null || seq == null) null else ({
+                    nav.delete(listOf(target.message))
                 }),
                 onDismiss = { menu = null },
                 onReact = { onReact(target.message.id, it) },
-                onReply = { beginReply(target.text) },
+                onReply = { beginReply(target.message) },
             )
         }
     }
@@ -719,6 +796,7 @@ private fun ChatHeader(
     onOpenAgent: () -> Unit,
     portraitTop: Dp,
     glass: GraphicsLayer,
+    nav: ChatNavigation,
     modifier: Modifier = Modifier,
     updateState: UpdateState,
     onUpdate: () -> Unit,
@@ -745,9 +823,13 @@ private fun ChatHeader(
                 .padding(top = if (appearance.zenMode) 7.dp else 50.dp)
                 .widthIn(max = if (appearance.zenMode) 108.dp else 88.dp))
         }
+        Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            NavigationButtons(nav)
+            if (!appearance.zenMode) Box(Modifier.widthIn(max = 104.dp)) { ConnectionPill(connection) }
+        }
         if (!appearance.zenMode) {
             Row(Modifier.fillMaxWidth().height(PortraitSize), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { ConnectionPill(connection) }
+                Spacer(Modifier.weight(1f))
                 Spacer(Modifier.width(PortraitSize + 12.dp))
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                     val button = Modifier.shadow(2.dp, CircleShape)
@@ -1036,14 +1118,13 @@ private fun BrowsingPill(visible: Boolean, agentName: String, onClick: () -> Uni
 }
 
 /**
- * Tête du fil. Tant qu'il reste de l'historique, sa simple apparition à l'écran demande la page
- * précédente ; la clé sur le nombre de messages relance la demande après chaque page reçue.
+ * A page of tools or hidden rows still advances the sequence cursor.
  */
 @Composable
-private fun OlderMessages(hasMore: Boolean, messageCount: Int, onLoadOlder: () -> Unit) {
+private fun OlderMessages(hasMore: Boolean, cursor: Long?, onLoadOlder: () -> Unit) {
     val palette = LocalDotPalette.current
     if (hasMore) {
-        LaunchedEffect(messageCount) { onLoadOlder() }
+        LaunchedEffect(cursor) { onLoadOlder() }
         Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(Modifier.size(18.dp), color = palette.base, strokeWidth = 2.dp)
         }

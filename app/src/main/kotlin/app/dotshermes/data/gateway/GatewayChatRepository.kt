@@ -136,6 +136,8 @@ class GatewayChatRepository(
         }.stateIn(scope, SharingStarted.Eagerly, emptyList())
     override val tools: StateFlow<List<ToolCall>> = ofActive { it.tools }
     override val activity: StateFlow<AgentActivity> = ofActive { it.activity }
+    // A page may consist solely of tools or hidden messages. Its cursor still advances.
+    internal val oldestSeq: StateFlow<Long> = ofActive { it.oldestSeq }
     override val hasOlder: StateFlow<Boolean> = ofActive { it.hasOlder }
     override val room: StateFlow<List<String>> = ofActive { it.room }
     override val speaker: StateFlow<String?> = ofActive { it.speaker }
@@ -347,10 +349,10 @@ class GatewayChatRepository(
 
     // -- Envoi --------------------------------------------------------------------------------------
 
-    override fun send(text: String) = sendTo(_activeChat.value, text)
+    override fun send(text: String, replyTo: String?) = enqueue(_activeChat.value, MessageContent.Text(text), replyTo = replyTo)
 
-    internal fun sendTyped(chat: String, text: String, visible: String?, saved: (Boolean) -> Unit) =
-        enqueue(chat, MessageContent.Text(text), saved, visibleReview = visible)
+    internal fun sendTyped(chat: String, text: String, visible: String?, replyTo: String? = null, saved: (Boolean) -> Unit) =
+        enqueue(chat, MessageContent.Text(text), saved, visibleReview = visible, replyTo = replyTo)
 
     internal fun sendTo(chat: String, text: String, saved: (Boolean) -> Unit = {}) =
         enqueue(chat, MessageContent.Text(text), saved)
@@ -358,23 +360,23 @@ class GatewayChatRepository(
     override fun sendVoice(file: File, durationMs: Long, waveform: List<Float>) =
         enqueue(_activeChat.value, MessageContent.Voice(durationMs, waveform, localPath = file.path))
 
-    override fun sendFile(file: File, name: String, mime: String, caption: String) =
-        enqueue(_activeChat.value, MessageContent.File(name, mime, file.length(), localPath = file.path, caption = caption))
+    override fun sendFile(file: File, name: String, mime: String, caption: String, replyTo: String?) =
+        enqueue(_activeChat.value, MessageContent.File(name, mime, file.length(), localPath = file.path, caption = caption), replyTo = replyTo)
 
     internal fun sendAttachment(chat: String, file: File, name: String, mime: String, caption: String,
-                                saved: (Boolean) -> Unit) =
-        enqueue(chat, MessageContent.File(name, mime, file.length(), file.path, caption), saved)
+                                replyTo: String? = null, saved: (Boolean) -> Unit) =
+        enqueue(chat, MessageContent.File(name, mime, file.length(), file.path, caption), saved, replyTo = replyTo)
 
-    internal fun sendAlbum(photos: List<File>, caption: String, saved: (Boolean) -> Unit) {
+    internal fun sendAlbum(photos: List<File>, caption: String, replyTo: String? = null, saved: (Boolean) -> Unit) {
         require(photos.size in 2..10)
         val first = photos.first()
         enqueue(MAIN_CHAT, MessageContent.File(first.name, "image/jpeg", first.length(), first.path, caption),
-            saved, photos)
+            saved, photos, replyTo = replyTo)
     }
 
     private fun enqueue(chat: String, body: MessageContent, saved: (Boolean) -> Unit = {},
-                        album: List<File> = emptyList(), visibleReview: String? = null) {
-        val message = userMessage(body)
+                        album: List<File> = emptyList(), visibleReview: String? = null, replyTo: String? = null) {
+        val message = userMessage(body).copy(replyTo = replyTo)
         val room = chats.value[chat]?.room.orEmpty()
         val owner = config
         scope.launch(serial) {
@@ -391,7 +393,7 @@ class GatewayChatRepository(
                 }
                 return@launch
             }
-            if (visibleReview != null && chat == MAIN_CHAT && room.isEmpty() && body is MessageContent.Text &&
+            if (visibleReview != null && replyTo == null && chat == MAIN_CHAT && room.isEmpty() && body is MessageContent.Text &&
                 shown && foreground && context.inUse() && _activeChat.value == MAIN_CHAT) {
                 val latest = chats.value[chat]?.messages?.lastOrNull { it.content !is MessageContent.Action }
                 if (latest?.remoteId == visibleReview && latest.sender == Sender.Agent)
@@ -436,7 +438,7 @@ class GatewayChatRepository(
             try {
                 val sent = when (val body = message.content) {
                     is MessageContent.Text -> {
-                        val frame = JSONObject(GatewayProtocol.message(item.client, body.text, item.chat))
+                        val frame = JSONObject(GatewayProtocol.message(item.client, body.text, item.chat, replyTo = message.replyTo))
                         frame.put("room", JSONObject(item.json).optJSONArray("room"))
                         consent?.marker(item.client)?.let { frame.put("review_id", it) }
                         ws.send(frame.toString())
@@ -453,7 +455,7 @@ class GatewayChatRepository(
                                 photos.put(java.util.Base64.getEncoder().encodeToString(data))
                             }
                             ws.send(JSONObject().put("type", "album").put("client_id", item.client)
-                                .put("caption", body.caption).put("photos", photos).toString())
+                                .put("reply_to", message.replyTo).put("caption", body.caption).put("photos", photos).toString())
                         }
                     }
                     else -> false
@@ -489,7 +491,7 @@ class GatewayChatRepository(
             repeat(count) { index ->
                 val bytes = ByteArray(minOf(PART_BYTES.toLong(), file.length() - index * PART_BYTES).toInt())
                 stream.readFully(bytes)
-                val packet = GatewayProtocol.file(message.id, bytes, attachment.name, attachment.mime, attachment.caption, chat)
+                val packet = GatewayProtocol.file(message.id, bytes, attachment.name, attachment.mime, attachment.caption, chat, message.replyTo)
                 val wire = if (count == 1) packet else JSONObject(packet).put("type", "file_part")
                     .put("part", index).put("count", count).toString()
                 while (socket === ws && ws.queueSize() > 4_000_000) delay(100)

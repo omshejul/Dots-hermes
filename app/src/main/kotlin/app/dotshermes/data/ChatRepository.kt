@@ -72,7 +72,7 @@ interface ChatRepository {
 
     suspend fun connect(config: GatewayConfig)
     fun disconnect()
-    fun send(text: String)
+    fun send(text: String, replyTo: String? = null)
     fun toggleReaction(messageId: String, emoji: String)
     fun answerApproval(messageId: String, approved: Boolean)
     fun answerClarify(messageId: String, response: String)
@@ -81,7 +81,7 @@ interface ChatRepository {
     fun sendVoice(file: File, durationMs: Long, waveform: List<Float>)
 
     /** Pièce jointe envoyée par l'utilisateur ; [caption] part avec elle comme texte du message. */
-    fun sendFile(file: File, name: String, mime: String, caption: String)
+    fun sendFile(file: File, name: String, mime: String, caption: String, replyTo: String? = null)
 
     /** Fichier d'un vocal ou d'une pièce jointe : local, ou téléchargé depuis le gateway ; null si introuvable. */
     suspend fun attachmentFile(messageId: String): File?

@@ -105,7 +105,7 @@ fun decodePreview(file: File, maxSide: Int = 720): Bitmap? {
 fun formatSize(context: Context, bytes: Long): String = Formatter.formatShortFileSize(context, bytes)
 
 /** Bound decoded dimensions and total frame size for OkHttp's outgoing queue. */
-suspend fun sendAlbum(context: Context, agent: String, photos: List<Uri>, caption: String) = withContext(Dispatchers.IO) {
+suspend fun sendAlbum(context: Context, agent: String, photos: List<Uri>, caption: String, replyTo: String? = null) = withContext(Dispatchers.IO) {
     val repo = app.dotshermes.AppContainer.agents.repo(agent)
     val dir = File(context.filesDir, "attachments/${UUID.randomUUID()}")
     val files = mutableListOf<File>()
@@ -136,6 +136,6 @@ suspend fun sendAlbum(context: Context, agent: String, photos: List<Uri>, captio
         return@withContext false
     }
     val committed = kotlinx.coroutines.CompletableDeferred<Boolean>()
-    repo.sendAlbum(files, caption) { committed.complete(it) }
+    repo.sendAlbum(files, caption, replyTo) { committed.complete(it) }
     committed.await().also { if (!it) dir.deleteRecursively() }
 }

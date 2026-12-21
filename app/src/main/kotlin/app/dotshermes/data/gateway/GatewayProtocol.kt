@@ -41,9 +41,9 @@ internal object GatewayProtocol {
         .put("audio", Base64.getEncoder().encodeToString(audio))
         .toString()
 
-    fun file(clientId: String, data: ByteArray, name: String, mime: String, caption: String, chat: String = MAIN_CHAT): String = JSONObject()
+    fun file(clientId: String, data: ByteArray, name: String, mime: String, caption: String, chat: String = MAIN_CHAT, replyTo: String? = null): String = JSONObject()
         .put("type", "file").put("client_id", clientId).put("chat", chat).put("name", name).put("mime", mime).put("caption", caption)
-        .put("data", Base64.getEncoder().encodeToString(data))
+        .put("reply_to", replyTo).put("data", Base64.getEncoder().encodeToString(data))
         .toString()
 
     fun fileGet(remoteId: String): String = JSONObject().put("type", "file_get").put("id", remoteId).toString()
@@ -174,8 +174,9 @@ internal object GatewayProtocol {
     fun pushToken(token: String): String = JSONObject().put("type", "push_token").put("token", token).toString()
 
     /** [room] non vide : salon de groupe, ces sous-dots débattent puis le dot de la conversation conclut. */
-    fun message(clientId: String, text: String, chat: String = MAIN_CHAT, room: List<String> = emptyList()): String =
+    fun message(clientId: String, text: String, chat: String = MAIN_CHAT, room: List<String> = emptyList(), replyTo: String? = null): String =
         JSONObject().put("type", "message").put("client_id", clientId).put("text", text).put("chat", chat)
+            .put("reply_to", replyTo)
             .apply { if (room.isNotEmpty()) put("room", JSONArray(room)) }
             .toString()
 
@@ -268,6 +269,9 @@ internal object GatewayProtocol {
             seq = event.optLong("seq", 0).takeIf { it > 0 },
             speaker = speakerOf(event),
             speakerName = speakerOf(event, "speaker_name"),
+            replyTo = (event.opt("reply_to") as? String)?.takeIf {
+                sender == Sender.User && it.isNotBlank() && it.length <= 256 && it != id
+            },
         )
     }
 

@@ -139,11 +139,11 @@ class MockChatRepository(
         _connection.value = ConnectionState.Disconnected
     }
 
-    override fun send(text: String) {
+    override fun send(text: String, replyTo: String?) {
         val message = ChatMessage(
             id = newId(),
             sender = Sender.User,
-            content = MessageContent.Text(text),
+            content = MessageContent.Text(text), replyTo = replyTo,
             sentAt = clock(),
             delivery = Delivery.Sending,
         )
@@ -176,10 +176,10 @@ class MockChatRepository(
         turns.trySend(Turn.UserText(message.id, MockScript.VOICE))
     }
 
-    override fun sendFile(file: File, name: String, mime: String, caption: String) {
+    override fun sendFile(file: File, name: String, mime: String, caption: String, replyTo: String?) {
         val message = ChatMessage(
             id = newId(), sender = Sender.User,
-            content = MessageContent.File(name, mime, file.length(), localPath = file.path, caption = caption),
+            content = MessageContent.File(name, mime, file.length(), localPath = file.path, caption = caption), replyTo = replyTo,
             sentAt = clock(), delivery = Delivery.Sending,
         )
         _messages.update { it + message }

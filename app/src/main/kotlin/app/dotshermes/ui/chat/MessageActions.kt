@@ -16,6 +16,7 @@ import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -52,7 +53,7 @@ data class MessageTarget(val message: ChatMessage, val text: String, val bounds:
 private val quickReactions = listOf("❤️", "👍", "👎", "😂", "😮", "😢")
 
 @Composable
-fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (String) -> Unit,
+internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismiss: () -> Unit, onReact: (String) -> Unit,
                    onDelete: (() -> Unit)? = null, onReport: (() -> Unit)? = null, onReply: () -> Unit) {
     var confirming by remember(target) { mutableStateOf(false) }
     val context = LocalContext.current
@@ -173,8 +174,8 @@ fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (Strin
                                 .padding(horizontal = 14.dp, vertical = 9.dp))
                         Column(Modifier.reveal(0.35f, 0f).width(if (onReport != null) 228.dp else 202.dp)
                             .clip(RoundedCornerShape(22.dp)).background(Ink.Raised).padding(vertical = 4.dp)) {
+                            Action("Reply", Icons.AutoMirrored.Rounded.Reply) { close(onReply) }
                             if (target.message.content is MessageContent.Text) {
-                                Action("Reply", Icons.AutoMirrored.Rounded.Reply) { close(onReply) }
                                 Action("Copy", Icons.Rounded.ContentCopy) { copy(export) }
                                 Action("Select text", Icons.Rounded.SelectAll) { selecting = true }
                                 Action("Share", Icons.Rounded.Share) {
@@ -186,6 +187,13 @@ fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (Strin
                                 }
                             }
                             if (onReport != null) Action("Report a problem", Icons.Rounded.Flag) { close(onReport) }
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly) {
+                                IconButton({ close { nav.select(target.message.id) } }) {
+                                    Icon(Icons.Rounded.Checklist, "Select messages", tint = Ink.Primary)
+                                }
+                                MarkButtons(nav, listOf(target.message), ::close)
+                            }
                             if (onDelete != null) Action("Delete for me", Icons.Rounded.DeleteOutline, MaterialTheme.colorScheme.error) {
                                 confirming = true
                             }
