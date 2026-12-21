@@ -336,6 +336,17 @@ class _History:
         row = self._db.execute("SELECT data FROM events WHERE id = ? ORDER BY seq DESC LIMIT 1", (event_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def reply_link(self, frame: dict[str, Any], chat: str) -> dict[str, str]:
+        """Keep only an ID in the same conversation. Never expand a quote from server history."""
+        target = frame.get("reply_to")
+        if not isinstance(target, str) or not 1 <= len(target) <= 256:
+            return {}
+        source = self.get(target)
+        if (not source or source.get("chat", OWNER) != chat or source.get("type") != "message"
+                or source.get("kind") == "takeover" or source.get("role") not in ("agent", "user")):
+            return {}
+        return {"reply_to": target}
+
     def update(self, event_id: str, **fields: Any) -> Optional[dict[str, Any]]:
         """Patch a stored event in place (streamed edits, tool outcome, transcript, approval)."""
         event = self.get(event_id)
@@ -1341,6 +1352,7 @@ class DotsAdapter(BasePlatformAdapter):
         event = self._history.add({
             "client_id": client_id,
             "type": "message", "id": uuid.uuid4().hex, "role": "user", "text": text, "ts": _now_ms(), "final": True, "chat": chat,
+            **self._history.reply_link(frame, chat),
             **({"room": [d["id"] for d in speakers]} if speakers else {}),
         })
         response = None
@@ -1606,6 +1618,7 @@ class DotsAdapter(BasePlatformAdapter):
             "type": "message", "id": event_id, "role": "user", "kind": "file", "text": caption, "ts": _now_ms(), "chat": chat,
             "final": True, "file": stored.name, "name": name, "mime": cached.media_type or mime,
             "media": cached.kind, "size": len(data),
+            **self._history.reply_link(frame, chat),
         })
         await self._ack(self._history.receipt(client_id), ws)
         await self._push_others(event, ws)

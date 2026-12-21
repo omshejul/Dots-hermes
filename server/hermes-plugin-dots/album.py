@@ -58,6 +58,7 @@ async def album(adapter, frame, origin=None):
                 (adapter._files_dir / event["file"]).unlink(missing_ok=True)
             return
         prepared[0][1]["client_id"] = client
+        prepared[0][1].update(history.reply_link(frame, "owner"))
         previous = history.seq
         try:
             # One album, one receipt. There must be no await inside this transaction.

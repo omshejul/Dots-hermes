@@ -74,7 +74,7 @@ class ChatConfirmation(IsolatedAsyncioTestCase):
         await self.begin()
         a = self.adapter
         for change in (dict(review_id=""), dict(review_id="review-old"), dict(chat="other"),
-                       dict(room=["other"]), dict(text="> yes"), dict(text="yes if she asks"),
+                       dict(reply_to=self.marker), dict(reply_to=None), dict(room=["other"]), dict(text="> yes"), dict(text="yes if she asks"),
                        dict(text="yes\nnot now"), dict(client_id=None)):
             self.assertIsNone(a.places.take_answer(self.phone, {**self.reply, **change}))
         self.assertIsNone(a.places.take_answer(Phone(), self.reply))

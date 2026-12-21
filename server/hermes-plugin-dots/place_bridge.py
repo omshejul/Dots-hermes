@@ -120,7 +120,7 @@ class PlaceBridge:
         review = self.review
         if not review or not review.get("question") or review["future"].done() or review.get("answered"):
             return None
-        if (ws is not review["ws"] or frame.get("chat") != "owner" or frame.get("room")
+        if (ws is not review["ws"] or frame.get("chat") != "owner" or frame.get("room") or "reply_to" in frame
                 or not frame.get("client_id") or frame.get("review_id") != review["question"]):
             return None
         client = self.adapter._clients.get(ws, {})
