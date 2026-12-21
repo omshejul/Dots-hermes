@@ -63,7 +63,7 @@ class WorkReturns(IsolatedAsyncioTestCase):
         reply = await d.work(self.r, self.args)
         self.assertEqual(reply["status"], "acknowledged")
         self.assertTrue(reply["job"])
-        self.a._working.assert_awaited_once_with(self.turn, "review", self.args["update"])
+        self.a._working.assert_awaited_once_with(self.turn, self.args["kind"], self.args["update"])
         self.start.assert_called_once()
         self.inspect.assert_not_called()
         self.handle.assert_not_called()

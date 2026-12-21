@@ -2253,6 +2253,8 @@ class DotsAdapter(BasePlatformAdapter):
                 else:
                     work.finish(self.reminders, "skipped" if status == "success" else "cancelled")
             finally:
+                if self._turns.get(OWNER) == work.message_id:
+                    self._activities[OWNER] = "idle"  # The phone stayed idle throughout.
                 self._work_return = None
         if event.message_id and event.message_id == self._work_turn:
             self._end_work(cancel=str(getattr(outcome, "value", outcome)).lower() in
