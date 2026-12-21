@@ -18,6 +18,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import html
 import json
 import logging
 import re
@@ -134,6 +135,7 @@ _TEXTS: dict[str, dict[str, str]] = {
         "tool": "Tool",
         "approval_title": "Command to approve",
         "voice_message": "🎙️ Voice message",
+        "card": "View card in chat",
         "file": "file",
         "file_too_big": "(file too large for the app: {mb} MB)",
         "takeover_reason": "Take over my browser.",
@@ -148,6 +150,7 @@ _TEXTS: dict[str, dict[str, str]] = {
         "tool": "Outil",
         "approval_title": "Commande à approuver",
         "voice_message": "🎙️ Message vocal",
+        "card": "Ouvre la conversation pour voir la carte",
         "file": "fichier",
         "file_too_big": "(fichier trop lourd pour l'app : {mb} Mo)",
         "takeover_reason": "Prends la main sur mon navigateur.",
@@ -158,6 +161,48 @@ _TEXTS: dict[str, dict[str, str]] = {
         "work_other": "Je m’en occupe. Je te tiens au courant dès que c’est prêt.",
     },
 }
+
+
+# Match NotificationCardText.kt, including legacy pushes without the fence.
+_CARD_MARKUP = re.compile(
+    r"(?im)(?:```|~~~)[ \t]*html\b|^[ \t>]*html-preview\b|<!doctype\b|<!--|"
+    r"(?<!\w)</?[a-z][a-z0-9-]*(?=[\s>…]|/>|$)")
+
+
+def _card_caption(body: str, start: int, fallback: str) -> str:
+    # FCM is plain text, including on older phones. Never truncate the source into a preview.
+    title = re.search(r"(?i)<title(?:\s[^<>]*)?>([^<>]{1,256})</title\s*>", body)
+    for candidate in (body[:start], title[1] if title else ""):
+        line = html.unescape(candidate).strip().partition("\n")[0].strip("#* \t\r")
+        if line and line.lower() != "html" and not re.search(r"[<>{}`~]|html-preview", line, re.I):
+            return line if len(line) <= 120 else line[:119].rstrip() + "…"
+    return fallback
+
+
+def _notification_card(event: Optional[dict], chat: str) -> bool:
+    """Only an ordinary final agent reply may supply a notification image."""
+    if (not event or event.get("chat") != chat or ROOM_SEP in chat or event.get("type") != "message"
+            or event.get("role") != "agent" or event.get("final") is not True
+            or event.get("kind") not in (None, "text") or not isinstance(event.get("text"), str)
+            or any(event.get(key) for key in ("speaker", "room", "reminder", "personal_check", "control",
+                                               "ticket", "work_result", "hidden", "deleted"))):
+        return False
+    # Android applies the full Markdown rules. Skip quoted, nested and unfinished fences here.
+    fence, card, content = "", False, False
+    for line in event["text"].splitlines():
+        match = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
+        if not match:
+            if card and line.strip():
+                content = True
+            continue
+        marker, info = match[1], match[2].strip()
+        if not fence:
+            fence, card = marker, info.lower() in ("html", "html-preview")
+        elif marker.startswith(fence) and not info:
+            if card:
+                return content and "\0" not in event["text"]
+            fence = ""
+    return False
 
 
 def _language(value: Any) -> str:
@@ -1138,6 +1183,21 @@ class DotsAdapter(BasePlatformAdapter):
                         await self._push({"type": "read", "id": message_id}, ws)
             if self._clients[ws]["profile_reminders"] and hasattr(self, "reminders"):
                 await self._push(self.reminders.profile(), ws)
+        elif kind == "notification_card":
+            client = self._clients.get(ws, {})
+            ref, ident, seq, chat = (frame.get(k) for k in ("ref", "id", "seq", "chat"))
+            valid_ref = isinstance(ref, str) and ref.isascii() and 0 < len(ref) <= 128
+            result = dict(type="mobile_result", ref=ref if valid_ref else None, ok=False)
+            if client.get("native") is True and client.get("web") is None:
+                client["foreground"] = False  # Background one-shot, without a history replay.
+                if (valid_ref and isinstance(ident, str) and ident.isascii() and 0 < len(ident) <= 256
+                        and type(seq) is int and seq > 0 and isinstance(chat, str) and ROOM_SEP not in chat
+                        and self._known(chat) == chat):
+                    event = self._history.get(ident)
+                    if (event and event.get("id") == ident and event.get("seq") == seq
+                            and _notification_card(event, chat)):
+                        result.update(ok=True, text=event["text"])
+            await self._push(result, ws)
         elif kind == "phone_action":
             client = self._clients[ws]
             if (client.get("native") is not True or client.get("web") is not None or
@@ -2386,6 +2446,11 @@ class DotsAdapter(BasePlatformAdapter):
                 data["body"] = data["body"].encode()[:-excess].decode("utf-8", "ignore")
         if kind == "message":
             event = self._history.get(event_id)
+            markup = _CARD_MARKUP.search(body)
+            if markup:
+                data["body"] = _card_caption(body, markup.start(), self._t("card"))
+                if _notification_card(event, chat) and event["text"] == body[:MAX_MESSAGE_LENGTH]:
+                    data["html_card"] = "true"
             if event:
                 data["seq"] = str(event["seq"])
                 if chat == OWNER and event.get("personal_check"):
@@ -2696,7 +2761,8 @@ def register(ctx) -> None:
             "private conversation on their phone. Write like a thoughtful personal assistant in a "
             "chat with short paragraphs and standard Markdown. "
             "For an inline visual, use a fenced html-preview block with a complete, self-contained "
-            "static HTML document. Fit the phone width using the theme CSS variables and inline styles. "
+            "static HTML document. Fit the phone width. Inherit the chat font, text and transparent background. "
+            "Use var(--accent), var(--muted-foreground) and var(--border) for emphasis, details and rules. "
             "Keep cards display-only, without scripts, controls, tappable cues or external content. "
             "Both html and html-preview render automatically. Use a text fence for requested source examples. "
             "You may message them first when something matters. Some messages are voice notes, "
