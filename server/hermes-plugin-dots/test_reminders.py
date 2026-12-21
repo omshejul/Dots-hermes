@@ -1,3 +1,5 @@
+import asyncio
+import json
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -229,16 +231,17 @@ class Tests(IsolatedAsyncioTestCase):
 
     async def test_planner_links_only_normal_reminders_and_reconciles(self):
         from . import heartbeat as h
-        import json
         rows = [dict(id="a",title="Pick up keys",status="needsAction",due="2030-02-01")]
         source = "task:"+h.key("a","2030-02-01","Pick up keys",None)
-        reply = json.dumps([dict(source=source,title="Keys",at="2030-02-01T10:00",urgent=True)])
+        choices = dict(question="Got them?", options=["Yes", "Not yet"])
+        reply = json.dumps([dict(source=source,title="Keys",at="2030-02-01T10:00",urgent=True, **choices)])
         with patch.object(reminder_voice, "isolated_reply", return_value=reply):
             for _ in range(2):
                 await h.plan(self.s, {"tasks": rows}, [], self.now)
             items = r.manage(self.db,{"action":"list"})["tasks"]
             self.assertEqual(len(items),1)
             self.assertFalse(items[0]["urgent"])
+            self.assertEqual(self.db.execute("SELECT checkin FROM tasks").fetchone(), (r.checkin(**choices),))
             rows[0]["status"]="completed"
             await h.plan(self.s, {"tasks": rows}, [], self.now)
             self.assertFalse(self.s.profile()["items"])
@@ -376,3 +379,144 @@ class Tests(IsolatedAsyncioTestCase):
             self.assertFalse(self.db.execute("SELECT * FROM chat_actions").fetchall())
             r.manage(self.db, dict(args, requested_check=True))
             self.assertEqual([("Follow-up planned",)], self.db.execute("SELECT label FROM chat_actions").fetchall())
+
+
+class ReminderChat(IsolatedAsyncioTestCase):
+    def setUp(self):
+        from .adapter import _History
+        from .place_bridge import PlaceBridge
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.now = r.stamp("2030-02-01T09:00")
+        self.enterContext(patch.object(r.time, "time", side_effect=lambda: self.now))
+        self.hist = _History(Path(tmp.name) / "history.db")
+        self.db = self.hist._db
+        self.addCleanup(self.db.close)
+        self.ws = object()
+        self.a = NS(_history=self.hist, _clients={self.ws: {}}, _push=AsyncMock(), _notify=Mock(),
+                    handle_message=AsyncMock(), _activity_of=Mock(return_value="idle"))
+        self.s = self.a.reminders = r.Reminders(self.a, NS(_is_session_running=lambda key: False), Path(tmp.name))
+        self.bridge = self.a.places = PlaceBridge(self.a)
+        self.args = dict(title="Keys", description="Top shelf", question="Got them?", options=["Yes", "Not yet"])
+        self.prompt = r.checkin(self.args["question"], self.args["options"])
+        self.until = (self.now + 900) * 1000
+        self.label = "Remind me in 15 minutes."
+
+    async def snooze(self, batch, **changes):
+        from .adapter import DotsAdapter
+        frame = dict(type="reminder_action", ref="one", action="snooze", batch=batch, until=self.until, label=self.label)
+        await DotsAdapter._on_frame(self.a, {**frame, **changes}, self.ws)
+        result, target = self.a._push.await_args.args
+        self.assertIs(target, self.ws)
+        self.assertEqual((result["type"], result["ref"]), ("mobile_result", "one"))
+        return result
+
+    async def test_now_bypasses_busy_and_recent_message_once(self):
+        self.hist.add(dict(type="message", id="u", role="user", text="Now", ts=self.now*1000))
+        self.a._activity_of.return_value = "typing"
+        saved = await self.bridge.call(dict(tool="remind_now", **self.args))
+        self.assertEqual(saved["status"], "sent")
+        self.a._activity_of.return_value = "idle"
+        await self.s.tick(True)
+        self.assertEqual(self.hist.seq, 2)
+        event = self.hist.page("owner", None, 1)[0][0]
+        self.assertEqual(event["text"], "Reminder: Keys\nTop shelf\nGot them?")
+        self.assertEqual(event["checkin"], self.prompt)
+        self.assertTrue(event["reminder"])
+        self.assertFalse(event.get("urgent"))
+        self.assertNotIn("reminder_group", event)
+        self.a._push.assert_awaited_once_with(dict(event, reminder_group=False))
+        self.a._notify.assert_called_once_with("reminder", event["id"], event["text"])
+        self.assertEqual(self.db.execute("SELECT * FROM chat_actions").fetchall(), [])
+        self.assertEqual(self.s.hint(), 0)
+
+    async def test_timed_snooze_retries_keep_one_linked_reply_and_one_alert(self):
+        task, = r.manage(self.db, dict(action="add", at="2030-02-01T09:00", explicit=True, **self.args))["tasks"]
+        await self.s.flush_actions()
+        await self.s.tick(False)
+        batch = self.a._notify.call_args.args[1]
+        for _ in range(2):
+            self.assertTrue((await self.snooze(batch))["ok"])
+        self.assertFalse((await self.snooze(batch, until=self.until+60000))["ok"])
+        pill, reminder, reply = self.hist.page("owner", None, 10)[0]
+        self.assertEqual(pill["label"], "Reminder set")
+        self.assertEqual(reminder["checkin"], self.prompt)
+        self.assertEqual((reply["role"], reply["reply_to"], reply["text"]), ("user", batch, self.label))
+        self.assertTrue(reply["control"])
+        self.a.handle_message.assert_not_awaited()
+        with self.assertRaisesRegex(ValueError, "recent private reply"):
+            r.manage(self.db, dict(action="track", title="Another"))
+        item, = self.s.profile()["items"]
+        self.assertEqual((item["id"], item["next_ms"], item["exact"]), (task["id"], self.until, True))
+        self.assertEqual(self.db.execute("SELECT state FROM commitments").fetchone(), ("postponed",))
+        self.now += 900
+        await self.s.tick(False)
+        await self.s.tick(False)
+        self.assertEqual(self.a._notify.call_count, 2)
+        latest = self.hist.page("owner", None, 1)[0][0]
+        self.assertNotEqual(latest["id"], batch)
+        self.assertEqual((latest["text"], latest["checkin"]), (reminder["text"], self.prompt))
+        self.assertTrue((await self.snooze(batch))["ok"])
+        self.assertFalse((await self.snooze(batch, until=self.until+60000))["ok"])
+        self.assertEqual(self.s.hint(), 0)
+
+    async def test_stale_group_invalid_and_failed_insert_do_not_move_tasks(self):
+        await self.s.immediate(self.args)
+        batch = self.a._notify.call_args.args[1]
+        for change in (dict(until=self.now*1000), dict(until="later"), dict(label=""), dict(label="two\nlines")):
+            self.assertFalse((await self.snooze(batch, **change))["ok"])
+        self.assertFalse((await self.snooze("alarm-a-123"))["ok"])
+        self.db.execute("CREATE TRIGGER reject BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'failed'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            await self.s.snooze(dict(batch=batch, until=self.until, label=self.label))
+        self.db.execute("DROP TRIGGER reject")
+        self.assertEqual(self.hist.seq, 1)
+        self.assertEqual(self.db.execute("SELECT batch,next FROM tasks").fetchone(), (batch, None))
+        self.assertEqual(self.db.execute("SELECT state FROM commitments").fetchone(), ("pending",))
+        await self.s.immediate(dict(title="Other"))
+        self.db.execute("UPDATE tasks SET batch=?", (batch,))
+        self.assertFalse((await self.snooze(batch))["ok"])
+        self.assertTrue(r.respond(self.db, batch, "done", self.now))
+        self.assertFalse((await self.snooze(batch))["ok"])
+        self.assertEqual(self.hist.seq, 2)
+
+    async def test_place_echo_order_identity_and_silent_alarm(self):
+        event = dict(id="a"*32, text="Keys", reminder=True, checkin=self.prompt)
+        batch = "place-" + event["id"]
+        self.assertTrue((await self.snooze(batch))["retry"])
+        for _ in range(2):
+            await self.bridge.message(event, self.ws)
+            self.assertTrue((await self.snooze(batch))["ok"])
+        original, reply = self.hist.page("owner", None, 10)[0]
+        self.assertEqual(original["text"], "Keys\nGot them?")
+        self.assertNotIn("reminder_group", original)
+        self.assertEqual(reply["reply_to"], batch)
+        self.assertEqual(self.db.execute("SELECT title,next,period,checkin FROM tasks").fetchall(),
+                         [("Keys", self.until//1000, 0, self.prompt)])
+        for change in (dict(id="b"*32, urgent=True), dict(id="c"*32, reminder=False)):
+            await self.bridge.message(dict(event, **change), self.ws)
+            key = "place-" + change["id"]
+            echo = self.hist.get(key)
+            self.assertEqual(echo["text"], "Keys")
+            self.assertEqual(bool(echo.get("reminder")), bool(change.get("urgent")))
+            self.assertNotIn("reminder_group", echo)
+            self.assertFalse((await self.snooze(key))["ok"])
+        self.a._notify.assert_not_called()
+        self.now += 900
+        await self.s.tick(False)
+        self.assertEqual(self.a._notify.call_args.args[-1], "Reminder: Keys\nGot them?")
+
+    async def test_fcm_keeps_complete_choices_under_byte_limit(self):
+        from .adapter import DotsAdapter
+        sender = NS(enabled=True, tokens=["token"], send=AsyncMock())
+        adapter = NS(_foreground=False, _agent_id="test", _push_sender=sender, _history=self.hist,
+                     _room_parts=lambda chat: None)
+        args = dict(title="🔔"*120, description="🗝"*500, question="❓"*180, options=["ह"*60, "म"*60])
+        await self.s.immediate(args)
+        DotsAdapter._notify(adapter, *self.a._notify.call_args.args)
+        await asyncio.sleep(0)
+        data, = sender.send.await_args.args
+        self.assertEqual(data["kind"], "reminder")
+        self.assertEqual(json.loads(data["checkin"])["options"], args["options"])
+        self.assertLess(len(data["body"]), len(self.hist.get(data["id"])["text"]))
+        self.assertLess(len(json.dumps(data, ensure_ascii=False).encode()), 4096)

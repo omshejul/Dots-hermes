@@ -1222,6 +1222,8 @@ class DotsAdapter(BasePlatformAdapter):
                 elif kind == "reminder_check":
                     self.reminders.wake.set()
                     result["ok"] = True
+                elif frame.get("action") == "snooze":
+                    result.update(await self.reminders.snooze(frame))
                 else:
                     from .reminders import respond
                     result["ok"] = respond(self._history._db, frame["batch"], frame["action"], int(time.time()))
@@ -2347,6 +2349,14 @@ class DotsAdapter(BasePlatformAdapter):
             alarm = self._history.get(event_id)
             if alarm:
                 data.update(urgent="true", period=str(alarm.get("period",0)), checkin=alarm.get("checkin", ""), description=alarm.get("description", ""), at=str(alarm["at"]))
+        elif kind == "reminder":
+            event = self._history.get(event_id)
+            if event and event.get("checkin"):
+                data["checkin"] = event["checkin"]
+            # Keep the complete choices even if a long Unicode preview needs trimming.
+            excess = len(json.dumps(data, ensure_ascii=False).encode()) - 3900
+            if excess > 0:
+                data["body"] = data["body"].encode()[:-excess].decode("utf-8", "ignore")
         if kind == "message":
             event = self._history.get(event_id)
             if event:

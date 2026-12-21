@@ -107,7 +107,7 @@ def habit_samples(db, now):
         m = json.loads(raw)
         ts = m.get("ts", 0)/1000
         text = (m.get("text") or m.get("transcript") or "").strip()
-        if m.get("room") or not now-28*DAY < ts <= now or not text or text.startswith("/"):
+        if m.get("room") or m.get("control") or not now-28*DAY < ts <= now or not text or text.startswith("/"):
             continue
         local = datetime.fromtimestamp(ts, IST)
         day = local.date().isoformat()
@@ -122,7 +122,7 @@ def response_windows(history, now):
     pending = None
     for m in history:
         ts = m.get("ts", 0)/1000
-        if m.get("room") or not now-28*DAY < ts <= now:
+        if m.get("room") or m.get("control") or not now-28*DAY < ts <= now:
             continue
         if m.get("personal_check") and m.get("role") == "agent":
             slot = datetime.fromtimestamp(ts, IST).hour // 4 * 4

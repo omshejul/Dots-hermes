@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -56,6 +57,57 @@ class DeviceInfo(IsolatedAsyncioTestCase):
             self.clients.update({self.phone: first, self.other: second})
             self.assertIn("error", await self.bridge.call(dict(tool="get_device_info", sections=["status"])))
         self.adapter._push.assert_not_awaited()
+
+    async def test_call_checks_require_a_number_and_a_bounded_zoned_time(self):
+        now = datetime.now(timezone.utc)
+        number = "+12025550101"
+        since = (now-timedelta(minutes=5)).isoformat()
+        with patch.object(personal_tools, "_request") as request:
+            for sections, target, start in (
+                (["calls"], "", since), (["calls"], "5550101", since), (["calls"], "+1*", since),
+                (["calls"], number, ""), (["calls"], number, now.replace(tzinfo=None).isoformat()),
+                (["calls"], number, (now-timedelta(hours=25)).isoformat()),
+                (["calls"], number, (now+timedelta(minutes=5)).isoformat()),
+                (["calls", "screen"], number, since), (["status"], number, since),
+            ):
+                reply = personal_tools.get_device_info(sections, target, start)
+                self.assertEqual(reply["calls"]["status"], "unknown")
+            request.assert_not_called()
+
+    async def test_call_check_is_private_and_returns_only_a_status(self):
+        since = (datetime.now(timezone.utc)-timedelta(minutes=5)).replace(microsecond=0)
+        number = "+12025550101"
+        args = dict(tool="get_device_info", sections=["calls"], call_number=number,
+                    call_since_ms=int(since.timestamp()*1000))
+        unsafe = {"calls": {"status": "positive_duration", "number": number, "seconds": 117},
+                  "screenshot_jpeg": "unrequested"}
+        expected = {"calls": {"status": "positive_duration"}}
+        with patch.object(personal_tools, "_request", return_value=unsafe) as request:
+            result = await personal_tools.app.call_tool("get_device_info", dict(
+                sections=["calls"], call_number=number, call_since=since.isoformat()))
+            self.assertEqual(json.loads(result[0].text), expected)
+            request.assert_called_once_with(args)
+            for denied in ({"error": "offline"}, {"calls": {"error": "sharing_off"}},
+                           {"calls": {"status": "completed"}}, {"error": "stale", **unsafe}):
+                request.return_value = denied
+                result = personal_tools.get_device_info(["calls"], number, since.isoformat())
+                self.assertEqual(result, {"calls": {"status": "unknown"}})
+        self.adapter._rooms = {"owner": object()}
+        self.assertEqual(await self.bridge.call(args), {"calls": {"status": "unknown"}})
+        self.adapter._push.assert_not_awaited()
+        self.adapter._rooms.clear()
+
+        async def answer(frame, ws):
+            self.assertIs(ws, self.phone)
+            self.bridge.receive(ws, dict(ref=frame["ref"], type="device_result", result=unsafe))
+        self.adapter._push = answer
+        self.assertEqual(await self.bridge.call(args), expected)
+
+    async def test_call_target_reaches_both_follow_up_tools(self):
+        with patch.object(personal_tools, "command", return_value='{"status":"saved"}') as command:
+            for action in ("follow_up", "track"):
+                personal_tools.phone_reminder(action, "Call?", mode="phone_use", call_number="+12025550101")
+                self.assertEqual(command.call_args.args[0]["call_number"], "+12025550101")
 
     async def test_disconnected_client_does_not_leave_a_waiter(self):
         self.adapter._push.side_effect = lambda frame, ws: self.bridge.disconnected(ws)

@@ -3,10 +3,11 @@
 import asyncio
 import json
 import logging
+import re
 import sqlite3
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -34,12 +35,13 @@ SCHEMA = {
             "at": {"type": "string"},
             "state": {"type": "string", "enum": list(commitments.STATES)},
             "second": {"type": "string"},
+            "call_number": {"type": "string", "description": "For follow_up or track on a call, a verified E.164 number to check before asking."},
             "mode": {"type": "string", "enum": ["phone_use","time","both","review","none"],
                      "description": "For track or follow_up. Use at for the timed check, or optional expiry for phone_use. Both allows an earlier phone check at least 15 minutes before at."},
             "urgent": {"type": "boolean", "default": False},
             "repeat": {"type": "string", "enum": ["once", "daily", "weekly"]},
             "description": {"type": "string"},
-            "question": {"type": "string", "description": "Ask after Stop for an alarm. For both, use this as the second question if the phone check was sent."},
+            "question": {"type": "string", "description": "Optional with reply options on a reminder. Ask after Stop for an alarm. For both, use this as the second question if the phone check was sent."},
             "options": {"type": "array", "items": {"type": "string"}, "description": "2 to 4 short replies in Shruti’s voice."},
             "priority": {"type": "integer"},
             "explicit": {"type": "boolean"},
@@ -84,6 +86,20 @@ def checkin(question, options):
     return value if len(value.encode()) <= 1000 else ""
 
 
+def reminder_text(body, description, prompt):
+    for detail in (description, json.loads(prompt)["question"] if prompt else ""):
+        if detail and detail.casefold() not in body.casefold():
+            body += "\n" + detail
+    return body
+
+
+def _one_shot(db, title, due, description, prompt):
+    ident = uuid.uuid4().hex[:16]
+    db.execute("""INSERT INTO tasks(id,title,due,priority,explicit,next,description,checkin)
+                  VALUES(?,?,?,1,1,?,?,?)""", (ident, title, due, due, description, prompt))
+    return ident
+
+
 def stamp(value):
     date = datetime.fromisoformat(value)
     if len(value) == 10:
@@ -124,7 +140,8 @@ _PHONE_ACTIONS = {
 _ACCESS = {
     "location": "location access", "always": "background location", "usage": "app usage access",
     "notifications": "notifications", "alarms": "exact alarms", "mic": "microphone access",
-    "sms": "SMS access", "share_status": "phone status sharing", "share_usage": "app usage sharing",
+    "sms": "SMS access", "share_status": "phone status sharing", "share_calls": "call reminder checks",
+    "share_usage": "app usage sharing",
     "share_screen": "screenshot requests", "share_location": "location sharing",
     "share_places": "saved place sharing", "share_background": "background device sharing",
 }
@@ -270,7 +287,7 @@ def manage(db, args):
                 min(2, max(0, int(args.get("priority", 1)))),
                 int(urgent or explicit),
                 due, int(urgent), args.get("description", "").strip()[:500],
-                checkin(args.get("question"), args.get("options")) if urgent else "", period,
+                checkin(args.get("question"), args.get("options")), period,
                 title, due, period, due,
             ),
         )
@@ -527,6 +544,88 @@ class Reminders:
             "owner"
         ) != "idle" or self.runner._is_session_running("agent:main:dots:dm:owner")
 
+    @contextmanager
+    def _transaction(self):
+        previous_seq = self.hist.seq
+        try:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                yield
+        except BaseException:
+            self.hist.seq = previous_seq
+            raise
+
+    async def snooze(self, frame):
+        batch, until, label = frame.get("batch"), frame.get("until"), frame.get("label")
+        if (not isinstance(batch, str) or not re.fullmatch(r"(?:place-)?[0-9a-f]{32}", batch)
+                or type(until) is not int or not isinstance(label, str) or not label.isprintable()
+                or not 0 < len(label.strip()) == len(label) <= 120):
+            return {"ok": False}
+        receipt = "snooze-" + batch
+        with self._transaction():
+            previous = self.hist.get(receipt)
+            if previous:
+                return {"ok": previous["snooze_until"] == until and previous["text"] == label}
+            now = int(time.time() * 1000)
+            if not now < until < 253402300800000:
+                return {"ok": False}
+            due = until // 1000
+            source = self.hist.get(batch)
+            if not source and batch.startswith("place-"):
+                return {"ok": False, "retry": True}
+            if (not source or source.get("type") != "message" or source.get("role") != "agent"
+                    or source.get("chat") != "owner" or source.get("reminder") is not True
+                    or source.get("urgent") or source.get("reminder_group")):
+                return {"ok": False}
+            if batch.startswith("place-"):
+                # Only the phone owns the rule. Schedule a separate alert from this crossing.
+                title = source.get("title")
+                if not title:
+                    return {"ok": False}
+                _one_shot(self.db, title[:120], due, title[120:].strip(), source.get("checkin", ""))
+            else:
+                rows = self.db.execute("SELECT id,urgent,period,next FROM tasks WHERE batch=?", (batch,)).fetchall()
+                if len(rows) != 1 or rows[0][1:] != (0, 0, None):
+                    return {"ok": False}
+                ident = rows[0][0]
+                self.db.execute("UPDATE tasks SET next=?,due=?,explicit=1,batch=NULL,tries=0 WHERE id=?",
+                                (due, due, ident))
+                commitments.defer(self.db, ident, due, now // 1000)
+            # This reply is also the durable receipt. The request is already handled.
+            event = self.hist.add(dict(type="message", id=receipt, chat="owner", role="user", text=label,
+                                       ts=now, final=True, reply_to=batch, snooze_until=until, control=True, read=True))
+        await self.a._push(event)
+        await self.sync()
+        return {"ok": True}
+
+    def _record(self, ident, title, body, now, explicit):
+        batch = uuid.uuid4().hex
+        description, prompt = self.db.execute("SELECT description,checkin FROM tasks WHERE id=?", (ident,)).fetchone()
+        commitments.handed_off(self.db, ident, title, now, True)
+        self.db.execute("UPDATE tasks SET batch=?,last=?,next=NULL,tries=tries+1,explicit=0 WHERE id=?",
+                        (batch, now, ident))
+        self.db.execute("INSERT INTO nudges VALUES(?,?,?)", (batch, now, int(not explicit)))
+        self.db.execute("DELETE FROM nudges WHERE sent<?", (now - 7 * 86400,))
+        return self.hist.add(dict(type="message", id=batch, reminder=True, role="agent", chat="owner",
+                                  text=reminder_text(body, description, prompt), checkin=prompt, ts=now*1000, final=True))
+
+    async def _deliver(self, event):
+        # The live frame alone may open the reminder UI. Replays only restore the chat.
+        await self.a._push(dict(event, reminder_group=False))
+        self.a._notify("reminder", event["id"], event["text"])
+
+    async def immediate(self, args):
+        title = args["title"].strip()
+        if not 0 < len(title) <= 120:
+            return {"error": "Use a short title"}
+        now = int(time.time())
+        with self._transaction():
+            ident = _one_shot(self.db, title, now, args.get("description", "").strip()[:500],
+                              checkin(args.get("question"), args.get("options")))
+            event = self._record(ident, title, "Reminder: " + title, now, True)
+        await self._deliver(event)
+        return {"status": "sent", "id": ident, "instruction": "Already posted in chat. Do not repeat it."}
+
     async def tick(self, opportunity):
         now = int(time.time())
         rollover(self.db, now)
@@ -534,18 +633,12 @@ class Reminders:
             "SELECT id,title,description,due,checkin,period FROM tasks WHERE urgent=1 AND batch IS NULL AND due<=?", (now,)
         ).fetchall():
             batch = f"alarm-{ident}-{due}"
-            previous_seq = self.hist.seq
-            try:
-                with self.db:
-                    self.db.execute("BEGIN IMMEDIATE")
-                    if not self.db.execute("UPDATE tasks SET batch=?,last=? WHERE id=? AND due=? AND urgent=1 AND batch IS NULL",
-                                           (batch, now, ident, due)).rowcount:
-                        continue
-                    event = self.hist.add(dict(type="message", id=batch, role="agent", chat="owner", text=title,
-                                               ts=now*1000, final=True, reminder=True, urgent=True, description=desc, checkin=q, period=period, at=due*1000))
-            except Exception:
-                self.hist.seq = previous_seq
-                raise
+            with self._transaction():
+                if not self.db.execute("UPDATE tasks SET batch=?,last=? WHERE id=? AND due=? AND urgent=1 AND batch IS NULL",
+                                       (batch, now, ident, due)).rowcount:
+                    continue
+                event = self.hist.add(dict(type="message", id=batch, role="agent", chat="owner", text=title,
+                                           ts=now*1000, final=True, reminder=True, urgent=True, description=desc, checkin=q, period=period, at=due*1000))
             self.a._notify("reminder", batch, title)
             await self.a._push(dict(event, reminder_group=False))
         if self.busy():
@@ -588,46 +681,15 @@ class Reminders:
             now = int(time.time())
             if self.busy() or version != self.hist.seq:
                 return
-        skip = body.strip().upper() == "SKIP"
-        batch = uuid.uuid4().hex
-        previous_seq = self.hist.seq
-        self.db.execute("BEGIN IMMEDIATE")
-        try:
+        with self._transaction():
             if task not in schedule(self.db, now) or task[0] > now:
-                self.db.execute("ROLLBACK")
                 return
-            commitments.handed_off(self.db, ident, title, now, not skip)
-            if skip:
+            if body.strip().upper() == "SKIP":
+                commitments.handed_off(self.db, ident, title, now, False)
                 self.db.execute("UPDATE tasks SET next=NULL WHERE id=?", (ident,))
-            else:
-                self.db.execute(
-                    "UPDATE tasks SET batch=?,last=?,next=NULL,tries=tries+1,explicit=0 WHERE id=?",
-                    (batch, now, ident))
-                self.db.execute(
-                    "INSERT INTO nudges VALUES(?,?,?)", (batch, now, int(not explicit))
-                )
-                self.db.execute("DELETE FROM nudges WHERE sent<?", (now - 7 * 86400,))
-                event = self.hist.add(
-                    {
-                        "type": "message",
-                        "id": batch,
-                        "reminder": True,
-                        "role": "agent",
-                        "chat": "owner",
-                        "text": body,
-                        "ts": now * 1000,
-                        "final": True,
-                    }
-                )
-            self.db.execute("COMMIT")
-        except Exception:
-            self.db.execute("ROLLBACK")
-            self.hist.seq = previous_seq
-            raise
-        if not skip:
-            # Live clients only. Replaying history must not reopen a full-screen reminder.
-            await self.a._push(dict(event, reminder_group=False))
-            self.a._notify("reminder", batch, body)
+                return
+            event = self._record(ident, title, body, now, explicit)
+        await self._deliver(event)
 
 
 if __name__ == "__main__":

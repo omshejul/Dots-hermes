@@ -7,6 +7,11 @@ import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+if __package__:
+    from .place_bridge import call_request, call_status, valid_call_number
+else:
+    from place_bridge import call_request, call_status, valid_call_number
+
 IST = ZoneInfo("Asia/Kolkata")
 GAP = 15 * 60
 DAY = 86400
@@ -23,6 +28,8 @@ def init(db):
         db.execute("ALTER TABLE followups ADD COLUMN commitment TEXT")
     if "since_seq" not in columns:
         db.execute("ALTER TABLE followups ADD COLUMN since_seq INTEGER")
+    if "call_number" not in columns:
+        db.execute("ALTER TABLE followups ADD COLUMN call_number TEXT")
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_check_per_topic ON followups(commitment)")
 
 
@@ -44,6 +51,9 @@ def phone_until(db):
 
 def save(db, args, now, *, source=None, commitment=None, cursor=None):
     mode = args.get("mode")
+    number = args.get("call_number") or None
+    if number is not None and not valid_call_number(number):
+        raise ValueError("Use a verified E.164 call number or omit it")
     if mode not in ("phone_use", "time", "both") or args.get("urgent") or args.get("repeat", "once") != "once":
         raise ValueError("Choose phone_use, time or both for a non-ringing, one-off follow-up")
     message = args.get("title", "").strip()
@@ -68,9 +78,9 @@ def save(db, args, now, *, source=None, commitment=None, cursor=None):
     if commitment:
         key = "fu-" + commitment
         db.execute("""INSERT INTO followups
-            (id,message,second,phone_until,due,created,revision,commitment,since_seq)
-            VALUES(?,?,?,?,?,?,?,?,?)""",
-            (key,message,second if mode == "both" else "",until,due,now,uuid.uuid4().hex,commitment,cursor))
+            (id,message,second,phone_until,due,created,revision,commitment,since_seq,call_number)
+            VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (key,message,second if mode == "both" else "",until,due,now,uuid.uuid4().hex,commitment,cursor,number))
         return dict(status="saved", id=key, mode=mode, at=iso(due), phone_until=iso(until))
     # Retries for the same private reply replace one plan rather than stacking alerts.
     owner = db.execute("""SELECT seq FROM events WHERE chat='owner' AND (? IS NULL OR seq=?)
@@ -91,11 +101,12 @@ def save(db, args, now, *, source=None, commitment=None, cursor=None):
         if not claimed.rowcount and (source is not None or not db.execute(
                 "SELECT 1 FROM followups WHERE id=? AND source=?", (key, owner[0])).fetchone()):
             raise ValueError("This reply was already handled")
-        db.execute("""INSERT INTO followups(id,source,message,second,phone_until,due,created,revision) VALUES(?,?,?,?,?,?,?,?)
+        db.execute("""INSERT INTO followups(id,source,message,second,phone_until,due,created,revision,call_number)
+            VALUES(?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET source=excluded.source,message=excluded.message,
             second=excluded.second,phone_until=excluded.phone_until,due=excluded.due,
-            created=excluded.created,revision=excluded.revision""",
-            (key, owner[0], message, second if mode == "both" else "", until, due, now, uuid.uuid4().hex))
+            created=excluded.created,revision=excluded.revision,call_number=excluded.call_number""",
+            (key, owner[0], message, second if mode == "both" else "", until, due, now, uuid.uuid4().hex, number))
     except Exception:
         db.execute("ROLLBACK TO save_followup")
         raise
@@ -153,6 +164,22 @@ async def still_needed(r, row):
     return result.strip() == "KEEP"
 
 
+async def call_attempted(r, revision):
+    # Both checks use the original start. Never put the target in history, notifications or the review prompt.
+    target = r.db.execute("SELECT call_number,created FROM followups WHERE revision=? AND call_number IS NOT NULL",
+                          (revision,)).fetchone()
+    if not target:
+        return False
+    args = call_request(target[0], target[1]*1000)
+    if not args:
+        return False
+    try:
+        result = await asyncio.wait_for(r.a.places.call(args), 3)
+        return call_status(result) in ("attempted", "positive_duration")
+    except Exception:
+        return False  # Optional evidence must never block a scheduled check.
+
+
 async def prepare(r, phone):
     now = int(time.time())
     row = candidate(r, now, phone)
@@ -164,6 +191,8 @@ async def prepare(r, phone):
         if await asyncio.to_thread(calendar_context, r.home, datetime.fromtimestamp(now, IST)) is None:
             return ""
     keep = await still_needed(r, row)
+    if keep and seq == r.hist.seq and not r.busy() and await call_attempted(r, row[5]):
+        keep = False
     if keep is None or seq != r.hist.seq or r.busy():
         return ""
     if not keep:

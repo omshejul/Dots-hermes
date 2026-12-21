@@ -139,7 +139,8 @@ def apply(db, args, now, *, evidence=None, prior=None, cursor=None):
             (key,title,state,note,review,now,evidence or prior["evidence"],uuid.uuid4().hex))
         result = dict(id=key,state=state,status="saved",review_at=followups.iso(review))
         if mode not in ("review","none"):
-            plan = dict(mode=mode,title=args.get("question",""),at=at,question=args.get("second",""))
+            plan = dict(mode=mode,title=args.get("question",""),at=at,question=args.get("second",""),
+                        call_number=args.get("call_number"))
             result["follow_up"] = followups.save(db,plan,now,commitment=key,cursor=cursor)
         return result
     except Exception:

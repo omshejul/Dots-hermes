@@ -130,6 +130,22 @@ class PersonalToolsTest(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertTrue(rows[0]["explicit"])
 
+    def test_immediate_and_location_reply_options(self):
+        choices = dict(question="Have the keys?", options=["Yes", "Not yet"])
+        with patch.object(tools, "_request", return_value={"status": "sent"}) as request:
+            for changes in [dict(urgent=True), dict(repeat="daily")]:
+                with self.assertRaises(ValueError):
+                    tools.phone_reminder("add", "Keys", "now", **changes)
+            with self.assertRaises(ValueError):
+                tools.phone_reminder("later", id="old", at="now")
+            request.assert_not_called()
+            result = tools.phone_reminder("add", "Keys", "now", description="Top shelf", **choices)
+            self.assertEqual(result["status"], "sent")
+            request.assert_called_once_with(dict(tool="remind_now", title="Keys", description="Top shelf", **choices))
+            tools.location_reminder("add", "home", "Keys", **choices)
+            self.assertEqual(request.call_args.args[0]["checkin"], tools.checkin(**choices))
+            self.assertFalse(request.call_args.args[0]["urgent"])
+
 
 class TicketSourcesTest(unittest.TestCase):
     pdf = b"%PDF-1.7\nsynthetic\n%%EOF\n"

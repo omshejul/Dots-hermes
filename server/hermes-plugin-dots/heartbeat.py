@@ -138,7 +138,7 @@ def catch_up(db, item, eligible, now):
 async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     import yaml
     from .reminder_voice import isolated_reply
-    from .reminders import stamp
+    from .reminders import checkin, stamp
     from .morning import notes
     from . import initiative, followups, commitments, delegation
     db = r.db
@@ -322,7 +322,8 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
         try:
             if not db.execute("INSERT OR IGNORE INTO planned VALUES (?,?,?)", (source, ident, now)).rowcount:
                 continue
-            db.execute("INSERT INTO tasks(id,title,due,priority,explicit,next) VALUES(?,?,?,1,1,?)", (ident,title,due,due))
+            db.execute("INSERT INTO tasks(id,title,due,priority,explicit,next,checkin) VALUES(?,?,?,1,1,?,?)",
+                       (ident,title,due,due,checkin(item.get("question"), item.get("options"))))
             if source.startswith("delegated:"):
                 db.execute("INSERT OR IGNORE INTO heartbeat_seen VALUES (?,?)", (source.split(":",1)[1], now))
         except Exception:

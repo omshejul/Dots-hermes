@@ -77,6 +77,24 @@ def work_unconfirmed():
     return {"status": "unconfirmed", "instruction": "Do not retry automatically."}
 
 
+def valid_call_number(number):
+    return isinstance(number, str) and re.fullmatch(r"\+[1-9][0-9]{6,14}", number) is not None
+
+
+def call_request(number, since_ms):
+    now = int(time.time()*1000)
+    if valid_call_number(number) and type(since_ms) is int and now-86_400_000 <= since_ms <= now:
+        return dict(tool="get_device_info", sections=["calls"], call_number=number, call_since_ms=since_ms)
+
+
+def call_status(result):
+    calls = result.get("calls")
+    if isinstance(calls, dict) and "error" not in result and "error" not in calls:
+        if calls.get("status") in ("attempted", "positive_duration", "no_match"):
+            return calls["status"]
+    return "unknown"
+
+
 class PlaceBridge:
     def __init__(self, adapter):
         self.adapter = adapter
@@ -242,7 +260,13 @@ class PlaceBridge:
             return {"status":"submitted"}
         if args.get("tool") == "heartbeat":
             return self.adapter.heartbeat_schedule.context(args["situation"])
+        if args.get("tool") == "remind_now":
+            return await self.adapter.reminders.immediate(args)
         device = args.get("tool") == "get_device_info"
+        checking_call = device and "calls" in args.get("sections", [])
+        if checking_call and ("owner" in getattr(self.adapter, "_rooms", {}) or
+                              args != call_request(args.get("call_number"), args.get("call_since_ms"))):
+            return {"calls": {"status": "unknown"}}
         draft = args.get("tool") == "prepare_message"
         if draft:
             # Only the phone that initiated this private turn can see a draft.
@@ -316,6 +340,9 @@ class PlaceBridge:
                         "instruction": "No send confirmed. Stop here. Do not retry or switch tools."}
             if device:
                 result = await asyncio.wait_for(future, 80 if "screen" in args["sections"] else 22)
+                if checking_call:
+                    status = "unknown" if "owner" in getattr(self.adapter, "_rooms", {}) else call_status(result)
+                    return {"calls": {"status": status}}
                 if "screen" in args["sections"] and result.get("screenshot_jpeg") and hasattr(self.adapter, "reminders"):
                     await self.adapter.reminders.confirmed("Screenshot shared", "You shared one image with Menaka.")
                 return result
@@ -363,8 +390,23 @@ class PlaceBridge:
         if not history.get(event_id):
             now = int(time.time() * 1000)
             sent = min(int(frame.get("ts") or now), now)
+            extra = {}
+            if frame.get("reminder") is True and frame.get("urgent") is True:
+                extra = dict(reminder=True, urgent=True)
+            elif frame.get("reminder") is True:
+                if __package__:
+                    from .reminders import checkin, reminder_text
+                else:
+                    from reminders import checkin, reminder_text
+                try:
+                    data = json.loads(frame.get("checkin", ""))
+                    prompt = checkin(data.get("question"), data.get("options"))
+                except (TypeError, ValueError, AttributeError, RecursionError):
+                    prompt = ""
+                extra = dict(reminder=True, title=text, checkin=prompt)
+                text = reminder_text(text, "", prompt)
             event = history.add(dict(type="message", id=event_id, role="agent", chat="owner",
-                                     text=text, ts=sent, final=True))
+                                     text=text, ts=sent, final=True, **extra))
             await self.adapter._push(event)
         await self.adapter._push(dict(type="mobile_result", ref=frame.get("ref"), ok=True), ws)
 

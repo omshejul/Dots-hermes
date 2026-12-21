@@ -118,7 +118,7 @@ def available(r, now, night, recent):
     # Reminder maintenance prunes old nudge rows. Silence in the private chat still counts.
     last_check = max((m.get("ts", 0) for m in recent if m.get("personal_check")), default=0)
     since = max(last_check, (last or 0) * 1000)
-    if since and not any(m.get("role") == "user" and not m.get("room")
+    if since and not any(m.get("role") == "user" and not m.get("room") and not m.get("control")
                          and m.get("ts", 0) > since for m in recent):
         return None
     return "regular"

@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -59,6 +60,73 @@ class FollowUps(IsolatedAsyncioTestCase):
         self.assertEqual(self.a._notify.call_count, 2)
         self.assertNotIn("sorted", str(self.a._notify.call_args_list))
         self.assertEqual(f.plans(self.db, self.now), [])
+
+    def test_call_check_migration_retains_existing_followups(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("""CREATE TABLE followups(id TEXT PRIMARY KEY,source INTEGER UNIQUE,message TEXT,
+            second TEXT,phone_until INTEGER,due INTEGER,created INTEGER,revision TEXT,commitment TEXT,since_seq INTEGER)""")
+        db.execute("INSERT INTO followups(id,message,due,phone_until) VALUES('old','Sorted?',?,0)", (self.now+60,))
+        f.init(db)
+        f.init(db)
+        self.assertEqual(f.plans(db, self.now)[0]["id"], "old")
+        self.assertIsNone(db.execute("SELECT call_number FROM followups").fetchone()[0])
+
+    async def test_attempt_skips_pair_without_completing_commitment(self):
+        number = "+12025550101"
+        self.a.places = NS(call=AsyncMock(return_value={"calls": {"status": "attempted"}}))
+        reminders.manage(self.db, dict(action="track", title="Call", state="pending", mode="both",
+            at=f.iso(self.now+2400), question="Called?", second="Did you call?", call_number=number))
+        self.assertNotIn(number, str(reminders.manage(self.db, {"action": "list"})))
+        self.now += 120
+        self.assertFalse(await f.prepare(self.r, True))
+        self.now += 2280
+        await f.prepare(self.r, False)
+        self.a.places.call.assert_awaited_once()
+        self.a._notify.assert_not_called()
+        self.assertEqual(f.plans(self.db, self.now), [])
+        self.assertEqual(reminders.manage(self.db, {"action": "list"})["commitments"][0]["state"], "pending")
+
+    async def test_timed_recheck_uses_same_start_after_first_no_match(self):
+        start, number = self.now, "+12025550101"
+        self.save(call_number=number)
+        self.a.places = NS(call=AsyncMock(side_effect=[
+            {"calls": {"status": "no_match"}}, {"calls": {"status": "positive_duration"}}]))
+        self.now += 120
+        self.assertTrue(await f.confirm(self.r, await f.prepare(self.r, True)))
+        self.now += 2280
+        await f.prepare(self.r, False)
+        self.a._notify.assert_called_once()
+        self.assertEqual(f.plans(self.db, self.now), [])
+        self.assertEqual(self.a.places.call.await_count, 2)
+        for request in self.a.places.call.await_args_list:
+            self.assertEqual(request.args[0], dict(tool="get_device_info", sections=["calls"],
+                                                   call_number=number, call_since_ms=start*1000))
+
+    async def test_unavailable_call_log_never_blocks_a_check_or_leaks_the_number(self):
+        number = "+12025550101"
+        self.a.places = NS(call=AsyncMock(side_effect=[
+            {"calls": {"status": "unknown", "error": "android_permission_required"}}, TimeoutError()]))
+        self.save(call_number=number)
+        self.now += 120
+        self.assertTrue(await f.confirm(self.r, await f.prepare(self.r, True)))
+        self.now += 2280
+        await f.prepare(self.r, False)
+        self.assertEqual(self.a.places.call.await_count, 2)
+        self.assertEqual(self.a._notify.call_count, 2)
+        self.assertNotIn(number, str(self.a._push.call_args_list))
+        self.assertNotIn(number, str(self.a._notify.call_args_list))
+
+    async def test_replacing_call_with_another_plan_forgets_the_target(self):
+        with self.assertRaises(ValueError):
+            self.save(call_number="5550101")
+        self.a.places = NS(call=AsyncMock())
+        plan = self.save(call_number="+12025550101")
+        self.save("time", id=plan["id"], title="Another question?")
+        self.now += 2400
+        await f.prepare(self.r, False)
+        self.a.places.call.assert_not_awaited()
+        self.a._notify.assert_called_once()
 
     async def test_resolved_after_phone_check_cancels_later_one(self):
         self.save()
