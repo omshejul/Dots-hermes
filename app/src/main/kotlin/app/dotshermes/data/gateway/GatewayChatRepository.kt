@@ -1,6 +1,7 @@
 package app.dotshermes.data.gateway
 
 import android.content.Context
+import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
 import app.dotshermes.R
@@ -70,6 +71,7 @@ import app.dotshermes.device.PhoneSend
 import app.dotshermes.device.planSchedule
 import app.dotshermes.device.MessageDraft
 import app.dotshermes.device.issue
+import app.dotshermes.push.BatteryCare
 import app.dotshermes.push.inUse
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -1077,6 +1079,20 @@ class GatewayChatRepository(
         socket?.send(JSONObject().put("type", "routine_access").put("routines", sharingRoutines()).toString())
     }
 
+    private fun activeMainChat() = shown && _activeChat.value == MAIN_CHAT &&
+        chats.value[MAIN_CHAT]?.room?.isEmpty() == true &&
+        app.dotshermes.AppContainer.agents.activeId.value == localAgent
+
+    private val batteryCare = BatteryCare()
+
+    internal fun batteryChanged(change: Intent? = null) {
+        val ws = socket ?: return
+        if ((_connection.value as? ConnectionState.Connected)?.online != true || !sharingRoutines() || !activeMainChat()) return
+        batteryCare.update(context, localAgent, foreground && context.inUse(), change) {
+            socket === ws && sharingRoutines() && activeMainChat() && ws.send(it)
+        }
+    }
+
     private fun deviceInfo(origin: WebSocket, frame: JSONObject) {
         val link = config ?: return
         if (link.url != app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) return
@@ -1090,9 +1106,7 @@ class GatewayChatRepository(
         if (sections == null || sections.length() !in 1..DeviceAccess.requestSections.size) return reply(issue("invalid_sections"))
         val requested = (0 until sections.length()).map { sections.optString(it) }.toSet()
         if (!DeviceAccess.requestSections.containsAll(requested)) return reply(issue("invalid_sections"))
-        fun connected() = socket === origin && config == link && shown && _activeChat.value == MAIN_CHAT &&
-            chats.value[MAIN_CHAT]?.room?.isEmpty() == true &&
-            app.dotshermes.AppContainer.agents.activeId.value == localAgent &&
+        fun connected() = socket === origin && config == link && activeMainChat() &&
             app.dotshermes.AppContainer.agents.store.get(localAgent)?.config == link &&
             ("routines" !in requested || sharingRoutines())
         if (!connected()) return reply(issue("open_main_chat"))
@@ -1412,6 +1426,7 @@ class GatewayChatRepository(
             latencyMs = (SystemClock.elapsedRealtime() - helloSentAt).toInt(),
         )
         firstOutcome?.complete("")
+        batteryChanged()
         prefetchTickets(chats.value[MAIN_CHAT]?.messages.orEmpty())
         if (watchingScreen) socket?.send(GatewayProtocol.screenWatch(true))
         requestFirstPage(_activeChat.value)

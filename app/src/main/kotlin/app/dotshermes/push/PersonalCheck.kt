@@ -2,12 +2,31 @@ package app.dotshermes.push
 
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import app.dotshermes.AppContainer
 import app.dotshermes.BuildConfig
+import app.dotshermes.device.DeviceAccess
+import app.dotshermes.device.battery
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.time.ZonedDateTime
 import java.time.ZoneId
+
+// Keep one latch per owner across socket reconnects. Brief cable changes do not rearm it.
+internal class BatteryCare {
+    private var sent = false
+
+    @Synchronized fun update(c: Context, agent: String, foreground: Boolean, change: Intent?, send: (String) -> Boolean) {
+        if (!PresenceService.enabled(c) || !PersonalCheck.enabled(c.getSharedPreferences("reminders", 0)) ||
+            DeviceAccess(c, agent).blocked("status", foreground) != null) return
+        val reading = runCatching { c.battery(routine = true, change = change) }.getOrNull() ?: return
+        val percent = reading.optInt("percent", -1)
+        if (percent >= 15) sent = false
+        if (!sent && percent in 0..14 && reading.optBoolean("unplugged") && !reading.optBoolean("charging", true)) {
+            sent = send("""{"type":"care_battery"}""")
+        }
+    }
+}
 
 internal object PersonalCheck {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

@@ -64,6 +64,9 @@ object ReminderHints {
                         schedule(c)
                     }
                     Intent.ACTION_BATTERY_LOW -> RoutineLog.record(c, "low_battery")
+                    Intent.ACTION_BATTERY_CHANGED -> if (RoutineLog.enabled(c)) {
+                        AppContainer.agents.activeRepo.value.batteryChanged(i)
+                    }
                     android.os.BatteryManager.ACTION_CHARGING -> RoutineLog.record(c, "charging_start")
                     android.os.BatteryManager.ACTION_DISCHARGING -> RoutineLog.record(c, "charging_end")
                 }
@@ -74,6 +77,7 @@ object ReminderHints {
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
             addAction(Intent.ACTION_BATTERY_LOW)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(android.os.BatteryManager.ACTION_CHARGING)
             addAction(android.os.BatteryManager.ACTION_DISCHARGING)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)

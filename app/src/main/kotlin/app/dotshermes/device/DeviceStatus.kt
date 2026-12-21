@@ -57,20 +57,25 @@ private fun Context.network(): JSONObject {
         .put("metered", manager.isActiveNetworkMetered)
 }
 
-internal fun Context.battery(): JSONObject {
-    val value = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return issue("unknown")
+internal fun Context.battery(routine: Boolean = false, change: Intent? = null): JSONObject {
+    val value = change ?: registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return issue("unknown")
     val level = value.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
     val scale = value.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+    val power = when (value.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1)) {
+        0 -> "unplugged"
+        BatteryManager.BATTERY_PLUGGED_AC -> "ac"
+        BatteryManager.BATTERY_PLUGGED_USB -> "usb"
+        BatteryManager.BATTERY_PLUGGED_WIRELESS -> "wireless"
+        BatteryManager.BATTERY_PLUGGED_DOCK -> "other"
+        else -> null
+    }
     return JSONObject().apply {
-        if (scale > 0 && level in 0..scale) put("percent", level * 100 / scale)
+        if (scale > 0 && level in 0..scale) put("percent", (level * 100L / scale).toInt())
         put("charging", getSystemService(BatteryManager::class.java).isCharging)
-        put("power", when (value.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1)) {
-            0 -> "unplugged"
-            BatteryManager.BATTERY_PLUGGED_AC -> "ac"
-            BatteryManager.BATTERY_PLUGGED_USB -> "usb"
-            BatteryManager.BATTERY_PLUGGED_WIRELESS -> "wireless"
-            else -> "other"
-        })
+        if (routine) {
+            // Charging may be paused even with a power source connected.
+            if (power != null) put("unplugged", power == "unplugged")
+        } else put("power", power ?: "other")
     }
 }
 

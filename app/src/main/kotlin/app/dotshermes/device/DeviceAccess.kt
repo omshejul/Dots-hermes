@@ -76,9 +76,9 @@ internal class DeviceAccess(context: Context, private val agent: String) {
             if (!RoutineLog.enabled(app)) return issue("sharing_off")
             val summary = safely { RoutineLog.summary(app, focus) }
             if (focus in setOf("all", "battery") && blocked("status", foreground()) == null) {
-                val battery = safely { app.battery() }
-                if (battery.has("percent") && blocked("status", foreground()) == null) {
-                    summary.put("battery_now", JSONObject(battery, arrayOf("percent", "charging")))
+                val battery = safely { app.battery(routine = true) }
+                if (battery.has("percent") && battery.has("unplugged") && blocked("status", foreground()) == null) {
+                    summary.put("battery_now", battery)
                     prefs.edit().putLong("last-status", System.currentTimeMillis()).apply()
                 }
             }
