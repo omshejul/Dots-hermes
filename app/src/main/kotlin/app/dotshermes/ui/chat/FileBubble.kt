@@ -143,6 +143,7 @@ fun FileBubble(
                     )
                 }
             }
+            if (!fromUser) HtmlAttachment(messageId, attachment, controls)
         }
         if (!attachment.isImage || attachment.caption.isNotBlank() || footer != null) {
             Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 7.dp)) {

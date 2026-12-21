@@ -1,0 +1,199 @@
+package app.dotshermes.ui.chat
+
+import android.app.Application
+import android.net.Uri
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.core.view.descendants
+import app.dotshermes.data.model.MessageContent
+import app.dotshermes.ui.theme.DotPalettes
+import app.dotshermes.ui.theme.DotsTheme
+import app.dotshermes.ui.theme.Ink
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, qualifiers = "w360dp-h740dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class HtmlPreviewTest {
+    @get:Rule val ui = createComposeRule()
+    @get:Rule val files = TemporaryFolder()
+    private val sample = "<button onclick='this.remove()'>Try</button>"
+    private val colors = MdColors(Color.Black, Color.Blue, Color.LightGray)
+    private lateinit var root: View
+
+    private fun webViews() = (root.rootView as ViewGroup).descendants.filterIsInstance<WebView>().toList()
+
+    @Test fun plainHtmlNeedsATapAndCanReturnToCopyableSource() {
+        ui.setContent {
+            root = LocalView.current
+            DotsTheme(DotPalettes.Sky) {
+                CodeBlock(parseMarkdown("~~~html\n$sample\n~~~").single() as MdBlock.Code, colors)
+            }
+        }
+        ui.onNodeWithText(sample).assertIsDisplayed()
+        ui.runOnIdle { assertTrue(webViews().isEmpty()) }
+        ui.onNodeWithText("Render").performClick()
+        ui.onNodeWithText("Source").assertIsDisplayed()
+        val view = ui.runOnIdle {
+            val view = webViews().single()
+            val data = shadowOf(view).lastLoadDataWithBaseURL
+            assertNull(data.baseUrl)
+            assertNull(data.historyUrl)
+            assertEquals("text/html", data.mimeType)
+            assertTrue(data.data.contains("sandbox=\"allow-scripts\""))
+            assertTrue(data.data.contains("&lt;button"))
+            shadowOf(view).webChromeClient.onReceivedTitle(view, "height:275")
+            view
+        }
+        // Robolectric stubs WebView.onMeasure. The containing AndroidView is sized by Compose.
+        ui.runOnIdle { assertEquals(275, (view.parent as View).height) }
+        ui.runOnIdle { shadowOf(view).webChromeClient.onReceivedTitle(view, "height:18000") }
+        ui.runOnIdle { assertTrue((view.parent as View).height in 276..500) }
+        ui.onNodeWithContentDescription("Open full screen").performClick()
+        ui.onNodeWithContentDescription("Zoom in").performClick()
+        ui.onNodeWithText("125%").performClick()
+        ui.onNodeWithText("100%").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Close").performClick()
+        ui.onNodeWithText("Source").performClick()
+        ui.onNodeWithText(sample).assertIsDisplayed()
+        ui.onNodeWithText("Copy").performClick()
+        ui.onNodeWithText("Copied").assertExists()
+        ui.runOnIdle {
+            assertTrue(shadowOf(view).wasDestroyCalled())
+            assertTrue(webViews().isEmpty())
+        }
+    }
+
+    @Test fun onlyAClosedPreviewStartsAndAHungPageFallsBackToSource() {
+        var text by mutableStateOf("~~~html-preview\n$sample")
+        ui.setContent {
+            root = LocalView.current
+            DotsTheme(DotPalettes.Sky) { CodeBlock(parseMarkdown(text).single() as MdBlock.Code, colors) }
+        }
+        ui.onNodeWithText("Render").assertDoesNotExist()
+        ui.runOnIdle {
+            assertTrue(webViews().isEmpty())
+            text = "~~~html-preview\n$sample\n~~~"
+        }
+        ui.onNodeWithText("Source").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(1, webViews().size) }
+        ui.mainClock.advanceTimeBy(8_100)
+        ui.onNodeWithText("Preview unavailable").assertIsDisplayed()
+        ui.onNodeWithText(sample).assertIsDisplayed()
+        ui.runOnIdle { assertTrue(webViews().isEmpty()) }
+    }
+
+    @Test fun attachmentsAreOptInAndOnlyOfferedForReceivedHtml() {
+        val file = files.newFile("visual.html").apply { writeText(sample) }
+        val attachment = MessageContent.File(file.name, "text/html", file.length())
+        val loads = mutableListOf<String>()
+        val controls = AttachmentControls({ loads.add(it); file }, { _, _ -> fail("Opened externally") })
+        ui.setContent {
+            root = LocalView.current
+            DotsTheme(DotPalettes.Sky) {
+                Column {
+                    FileBubble("mine", attachment, true, controls)
+                    FileBubble("other", MessageContent.File("plain.txt", "text/plain", 10), false, controls)
+                    FileBubble("received", attachment, false, controls)
+                }
+            }
+        }
+        ui.runOnIdle {
+            assertTrue(loads.isEmpty())
+            assertTrue(webViews().isEmpty())
+        }
+        ui.onNodeWithText("Render").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("Source").fetchSemanticsNodes().size == 1 }
+        ui.runOnIdle {
+            assertEquals(listOf("received"), loads)
+            assertEquals(1, webViews().size)
+        }
+        ui.onNodeWithText("Source").performClick()
+        ui.onNodeWithText(sample).assertIsDisplayed()
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun webViewDenyRulesAreIndependentOfThePagePolicy() {
+        val view = WebView(org.robolectric.RuntimeEnvironment.getApplication())
+        try {
+            val heights = mutableListOf<Int>()
+            view.configurePreview({ heights.add(it) }, { fail("Renderer failure") })
+            with(view.settings) {
+                assertTrue(javaScriptEnabled)
+                assertTrue(blockNetworkLoads)
+                assertFalse(allowFileAccess)
+                assertFalse(allowContentAccess)
+                assertFalse(allowUniversalAccessFromFileURLs)
+                assertFalse(allowFileAccessFromFileURLs)
+                assertFalse(domStorageEnabled)
+                assertFalse(javaScriptCanOpenWindowsAutomatically)
+                assertEquals(WebSettings.LOAD_NO_CACHE, cacheMode)
+                assertEquals(WebSettings.MIXED_CONTENT_NEVER_ALLOW, mixedContentMode)
+            }
+            assertEquals(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS, view.importantForAutofill)
+            val shadow = shadowOf(view)
+            assertTrue(shadow.createdPorts.isEmpty())
+            assertNull(shadow.getJavascriptInterface("Android"))
+            val client = shadow.webViewClient
+            for (url in listOf("https://example.org", "http://localhost", "file:///android_asset/secret",
+                "content://test", "intent://open", "javascript:alert(1)", "tel:123", "blob:null/x", "about:blank")) {
+                for (main in listOf(true, false)) {
+                    val req = request(url, main)
+                    assertTrue(url, client.shouldOverrideUrlLoading(view, req))
+                    assertEquals(url, 403, client.shouldInterceptRequest(view, req)?.statusCode)
+                }
+            }
+            assertFalse(client.shouldOverrideUrlLoading(view, request("about:srcdoc", false)))
+            assertTrue(client.shouldOverrideUrlLoading(view, request("about:srcdoc", true)))
+            assertNull(client.shouldInterceptRequest(view, request("data:image/png;base64,AAAA", false)))
+            for (title in listOf("browser", "height:70", "height:20001", "height:140")) {
+                shadow.webChromeClient.onReceivedTitle(view, title)
+            }
+            assertEquals(listOf(140), heights)
+        } finally {
+            view.destroy()
+        }
+    }
+
+    @Test fun themeCoversTheInlineVisualPaletteInBothModes() {
+        val light = htmlTheme(DotPalettes.Sky)
+        Ink.dark = true
+        val dark = try { htmlTheme(DotPalettes.Sky) } finally { Ink.dark = false }
+        assertTrue(light.contains("color-scheme: light"))
+        assertTrue(dark.contains("color-scheme: dark"))
+        assertNotEquals(light, dark)
+        for (style in listOf(light, dark)) {
+            for (name in listOf("background", "foreground", "muted", "card", "popover", "secondary", "border",
+                "ring", "primary", "accent", "destructive", "warning", "success", "info", "code-background",
+                "chart-1", "chart-2", "chart-3", "chart-4", "chart-5", "chart-6", "radius", "font-sans", "font-mono")) {
+                assertTrue(name, style.contains("--$name:"))
+            }
+        }
+    }
+
+    private fun request(url: String, main: Boolean) = object : WebResourceRequest {
+        override fun getUrl(): Uri = Uri.parse(url)
+        override fun isForMainFrame() = main
+        override fun isRedirect() = false
+        override fun hasGesture() = true
+        override fun getMethod() = "GET"
+        override fun getRequestHeaders(): Map<String, String> = emptyMap()
+    }
+}

@@ -2321,7 +2321,10 @@ def register(ctx) -> None:
         platform_hint=(
             "You are chatting with your owner in the Hermes mobile app (Dots style): a single, "
             "private conversation on their phone. Write like a thoughtful personal assistant in a "
-            "chat — short paragraphs, light markdown (bold, lists, code) renders fine. "
+            "chat with short paragraphs and standard Markdown. "
+            "For an inline visual, use a fenced html-preview block with a complete, self-contained "
+            "HTML document. Fit the phone width, use the theme CSS variables and inline styles and scripts. "
+            "Use fenced html for source code. Never run or embed untrusted external content in a preview. "
             "You may message them first when something matters. Some messages are voice notes, "
             "transcribed automatically before you read them, and the owner can send photos and files. "
             "The owner can watch your web browser live from the app and take control of it: when a page "
