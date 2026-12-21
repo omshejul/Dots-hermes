@@ -38,9 +38,11 @@ internal fun Color.onAccent(): Color =
     if (ColorUtils.calculateContrast(android.graphics.Color.WHITE, toArgb()) >= 4.5) Color.White else Color.Black
 
 // Keep links and controls readable, even for a white accent in light mode or black in dark mode.
-internal fun Color.readableAccent(dark: Boolean): Color {
+internal fun Color.readableAccent(
+    dark: Boolean,
+    surface: Int = if (dark) 0xFF26262B.toInt() else 0xFFF2F2F6.toInt(),
+): Color {
     val ink = if (dark) android.graphics.Color.WHITE else android.graphics.Color.BLACK
-    val surface = if (dark) 0xFF26262B.toInt() else 0xFFF2F2F6.toInt()
     for (step in 0..20) {
         val tint = ColorUtils.blendARGB(toArgb(), ink, step / 20f)
         if (ColorUtils.calculateContrast(tint, surface) >= 4.5) return Color(tint)
@@ -93,23 +95,29 @@ object DotPalettes {
 object Ink {
     var dark by mutableStateOf(false)
 
-    val Primary get() = if (dark) Color(0xFFF2F2F7) else Color(0xFF111114)
+    val Primary get() = primary(dark)
+    fun primary(dark: Boolean) = if (dark) Color(0xFFF2F2F7) else Color(0xFF111114)
     val Secondary get() = if (dark) Color(0xFF98989F) else Color(0xFF8A8A8F)
     val Tertiary get() = if (dark) Color(0xFF55555B) else Color(0xFFC7C7CC)
     val Separator get() = if (dark) Color(0xFF2E2E33) else Color(0xFFE6E6EB)
     val Fill get() = if (dark) Color(0xFF26262B) else Color(0xFFF2F2F6)
-    val AgentBubble get() = if (dark) Color(0xFF26262B) else Color(0xFFF0F0F4)
+    val AgentBubble get() = agentBubble(dark)
+    fun agentBubble(dark: Boolean) = if (dark) Color(0xFF26262B) else Color(0xFFF0F0F4)
     val Grouped get() = if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F8)
 
     /** Fond de l'écran. */
     val Surface get() = if (dark) Color(0xFF0E0E11) else Color.White
 
     /** Ce qui se pose dessus : cartes, pastilles, barres flottantes. */
-    val Raised get() = if (dark) Color(0xFF1C1C20) else Color.White
+    val Raised get() = raised(dark)
+    fun raised(dark: Boolean) = if (dark) Color(0xFF1C1C20) else Color.White
 
-    val Success get() = if (dark) Color(0xFF3DD26A) else Color(0xFF30C15A)
-    val Warning get() = if (dark) Color(0xFFFFA62B) else Color(0xFFE08A00)
-    val Danger get() = if (dark) Color(0xFFFF5A50) else Color(0xFFFF3B30)
+    val Success get() = success(dark)
+    val Warning get() = warning(dark)
+    val Danger get() = danger(dark)
+    fun success(dark: Boolean) = if (dark) Color(0xFF3DD26A) else Color(0xFF30C15A)
+    fun warning(dark: Boolean) = if (dark) Color(0xFFFFA62B) else Color(0xFFE08A00)
+    fun danger(dark: Boolean) = if (dark) Color(0xFFFF5A50) else Color(0xFFFF3B30)
 }
 
 /** Préférence d'affichage, réglée dans la fiche du dot. */

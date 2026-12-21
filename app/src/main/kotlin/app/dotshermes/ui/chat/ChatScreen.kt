@@ -353,6 +353,7 @@ fun ChatScreen(
     val atLatest by remember(listState, threshold) {
         derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= threshold }
     }
+    val showJump = !atLatest && menu == null && !attachmentsOpen && nav.destination == null
     fun jumpToLatest() {
         scope.launch { listState.animateScrollToItem(0) }
     }
@@ -604,6 +605,7 @@ fun ChatScreen(
                                     onMenu = { menu = it },
                                     nav = nav,
                                     previews = previews,
+                                    avoidJump = showJump,
                                     replySource = byReference[row.message.replyTo],
                                     agentName = state.agentName,
                                     onReply = ::beginReply,
@@ -657,7 +659,7 @@ fun ChatScreen(
                 otherAgentsUnread = otherAgentsUnread,
             )
             AnimatedVisibility(
-                visible = !atLatest && menu == null && !attachmentsOpen && nav.destination == null,
+                visible = showJump,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = composerHeight + 6.dp),
                 enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.75f),
                 exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.75f),

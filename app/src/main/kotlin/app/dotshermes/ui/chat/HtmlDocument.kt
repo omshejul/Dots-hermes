@@ -2,6 +2,7 @@ package app.dotshermes.ui.chat
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
 import app.dotshermes.ui.theme.DotPalette
 import app.dotshermes.ui.theme.DotPalettes
 import app.dotshermes.ui.theme.Ink
@@ -21,46 +22,86 @@ internal fun htmlHeight(title: String?): Int? =
     title?.takeIf { it.startsWith("height:") && it.length <= 12 }
         ?.substringAfter(':')?.toIntOrNull()?.takeIf { it in MIN_HTML_HEIGHT..MAX_HTML_HEIGHT }
 
-internal fun htmlTheme(palette: DotPalette): String {
-    val background = Ink.AgentBubble
-    val accent = palette.base.readableAccent(Ink.dark)
-    val info = DotPalettes.Sky.base.readableAccent(Ink.dark)
+internal fun htmlTheme(palette: DotPalette, dark: Boolean = Ink.dark, fontScale: Float = 1f): String {
+    val background = Ink.agentBubble(dark)
+    val foreground = Ink.primary(dark)
+    val accent = (if (dark) palette.base else palette.deep).readableAccent(dark, background.toArgb())
+    val info = DotPalettes.Sky.base.readableAccent(dark, background.toArgb())
+    val danger = Ink.danger(dark)
+    val warning = Ink.warning(dark)
     fun Color.tint() = copy(alpha = .14f).compositeOver(background).hex()
     fun Color.pair(name: String) = "--$name:${hex()}; --$name-foreground:${onAccent().hex()};"
     return """
         :root {
-          color-scheme: ${if (Ink.dark) "dark" else "light"};
-          --background:${background.hex()}; --foreground:${Ink.Primary.hex()};
-          --card:${Ink.Raised.hex()}; --card-foreground:var(--foreground);
+          color-scheme: ${if (dark) "dark" else "light"} !important;
+          --background:${background.hex()} !important; --foreground:${foreground.hex()} !important;
+          --card:${Ink.raised(dark).hex()}; --card-foreground:var(--foreground);
           --popover:var(--card); --popover-foreground:var(--foreground);
-          --muted:${Ink.Primary.copy(alpha = .07f).compositeOver(background).hex()};
-          --muted-foreground:${Ink.Primary.copy(alpha = .72f).compositeOver(background).hex()};
+          --muted:${foreground.copy(alpha = .07f).compositeOver(background).hex()};
+          --muted-foreground:${foreground.copy(alpha = if (dark) .76f else .72f).compositeOver(background).hex()} !important;
           --secondary:var(--muted); --secondary-foreground:var(--foreground);
-          --border:${Ink.Primary.tint()}; --ring:var(--accent);
-          ${palette.base.pair("primary")} ${accent.pair("accent")} --accent-surface:${accent.tint()};
-          ${Ink.Danger.pair("destructive")} --destructive-surface:${Ink.Danger.tint()};
-          ${Ink.Warning.pair("warning")} --warning-surface:${Ink.Warning.tint()};
-          ${Ink.Success.pair("success")} ${info.pair("info")}
+          --border:${foreground.tint()} !important; --ring:var(--accent);
+          ${palette.base.pair("primary")} --accent:${accent.hex()} !important;
+          --accent-foreground:${accent.onAccent().hex()}; --accent-surface:${accent.tint()};
+          ${danger.pair("destructive")} --destructive-surface:${danger.tint()};
+          ${warning.pair("warning")} --warning-surface:${warning.tint()};
+          ${Ink.success(dark).pair("success")} ${info.pair("info")}
           --code-background:var(--muted); --code-foreground:var(--foreground);
           --chart-1:var(--info); --chart-2:var(--success); --chart-3:var(--warning);
           --chart-4:${DotPalettes.Grape.base.hex()}; --chart-5:var(--destructive); --chart-6:${DotPalettes.Bubblegum.base.hex()};
-          --radius:12px; --font-sans:system-ui,sans-serif; --font-mono:monospace;
+          --radius:12px; --font-sans:system-ui,sans-serif !important; --font-mono:monospace;
+          font-size:${16 * fontScale}px !important; -webkit-text-size-adjust:100%;
         }
-        html {padding:8px; color:var(--foreground); font:16px/1.4 var(--font-sans)}
-        body {margin:0}
-        html,body {background:transparent}
         input,select,textarea,button {font:inherit}
         pre,code {font-family:var(--font-mono)}
         img,video,svg,canvas {max-width:100%}
     """.trimIndent()
 }
 
+// Apply the same CSS to saved cards and script-free notifications. Override hardcoded
+// page and prose styles, including inline declarations, without rewriting the source.
+private const val PROSE = ":where(:not(svg,svg *,[role=img],[role=img] *,.chart,.chart *,.plot,.plot *))"
+private val cardStyles = """
+    html,body {
+      margin:0 !important; min-height:0 !important; height:auto !important;
+      background:var(--background) !important; color:var(--foreground) !important;
+      overflow-wrap:anywhere; box-sizing:border-box;
+    }
+    body,body > :is(main,article,section:only-child,div:only-child,.card,.wrap,.container)$PROSE {
+      margin:0 !important; padding:0 !important; width:auto !important; max-width:100% !important;
+      background:transparent !important; border:none !important; box-shadow:none !important;
+      color:var(--foreground) !important; font:1rem/1.4 var(--font-sans) !important;
+    }
+    :is(header,footer,main,article,section,.card,.wrap,.container,.row,.item,ol,ul,li,table,th,td,
+        h1,h2,h3,h4,h5,h6,p,blockquote,address,dl,dd,dt,strong,b)$PROSE {
+      color:var(--foreground) !important; background-color:transparent !important;
+      font-family:var(--font-sans) !important; border-color:var(--border) !important;
+    }
+    :is(h1,h2,h3,h4,h5,h6)$PROSE {
+      font-size:1rem !important; font-weight:700 !important; line-height:1.25 !important;
+      margin:14px 0 0 !important; text-wrap:balance;
+    }
+    h1$PROSE {font-size:1.25rem !important; margin:0 !important}
+    :is(p,small,figcaption,dd,.desc,.description,.sub,.subtitle,.muted,.note,.meta)$PROSE {
+      font-size:.9375rem !important; line-height:1.4 !important; color:var(--muted-foreground) !important;
+    }
+    p$PROSE {margin:6px 0 0 !important}
+    :is(li,.item,.row,section) p$PROSE {margin-top:2px !important}
+    :is(ol,ul)$PROSE {padding:0 0 0 1.45rem !important; margin:0 !important}
+    li$PROSE {padding:10px 0 10px 3px !important; margin:0 !important; border:none !important}
+    li + li$PROSE {border-top:1px solid var(--border) !important}
+    li$PROSE::marker,:is(.num,.number,.rank,.marker,.idx)$PROSE {
+      color:var(--accent) !important; font-weight:700 !important;
+    }
+    hr$PROSE {border:0 !important; height:1px !important; background:var(--border) !important; margin:12px 0 !important}
+""".trimIndent()
+
 // srcdoc inherits the host policy. No remote resources, nested documents, workers or form posts.
 private const val POLICY = "default-src 'none'; base-uri 'none'; form-action 'none'; " +
     "frame-src 'none'; object-src 'none'; connect-src 'none'; worker-src 'none'; " +
     "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:"
 
-private val bootstrap = """
+private fun bootstrap(inline: Boolean) = """
     (() => {
       // WebRTC can contact STUN servers outside the usual fetch controls.
       for (const key of ['RTCPeerConnection','webkitRTCPeerConnection','RTCIceGatherer'])
@@ -70,7 +111,15 @@ private val bootstrap = """
       }, true);
       addEventListener('submit', e => e.preventDefault(), true);
       const root = document.documentElement;
+      const updateFade = () => {
+        if ($inline) root.toggleAttribute('data-more-below', root.scrollHeight - scrollY > innerHeight + 1);
+      };
+      if ($inline) {
+        addEventListener('scroll', updateFade, {passive:true});
+        addEventListener('resize', updateFade);
+      }
       const measure = () => {
+        updateFade();
         const height = Math.ceil(root.getBoundingClientRect().height);
         parent.postMessage(Math.max(height, root.scrollHeight > innerHeight ? root.scrollHeight : 0), '*');
       };
@@ -81,11 +130,37 @@ private val bootstrap = """
     })();
 """.trimIndent()
 
+// The native chat bubble already supplies its own padding. Expanding the WebView for a
+// clipboard capture removes the fade as soon as the full content fits.
+private val inlineStyles = """
+    html {padding:0 !important}
+    html[data-more-below]::after {
+      content:""; position:fixed; left:0; right:0; bottom:0; height:20px;
+      background:linear-gradient(transparent,var(--background)); pointer-events:none; z-index:2147483647;
+    }
+""".trimIndent()
+
 // Escape the entire child document as one attribute, including quotes, entities and end tags.
-// Both full documents and fragments parse in standards mode, with user CSS following our defaults.
-internal fun htmlDocument(source: String, theme: String): String {
-    val child = """<!doctype html><meta charset="utf-8"><meta http-equiv="x-dns-prefetch-control" content="off"><style>$theme</style><script>$bootstrap</script>$source"""
+private fun cardChild(source: String, theme: String, inline: Boolean, script: String): String {
+    val viewport = if (inline) inlineStyles else "html {padding:12px 14px !important}"
+    return """<!doctype html><meta charset="utf-8"><meta http-equiv="x-dns-prefetch-control" content="off"><style>$theme $cardStyles $viewport</style>$script$source"""
         .replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+// A fixed viewport needs neither scripts nor any sandbox permissions.
+internal fun notificationDocument(source: String, theme: String): String {
+    val child = cardChild(source, "$theme *{box-sizing:border-box;max-width:100%}", inline = false, script = "")
+    return """
+        <!doctype html><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>body{margin:0;overflow:hidden}iframe{display:block;border:0;width:100vw;height:100vh}</style>
+        <iframe sandbox="" referrerpolicy="no-referrer" srcdoc="$child"></iframe>
+    """.trimIndent()
+}
+
+internal fun htmlDocument(source: String, theme: String, inline: Boolean = false): String {
+    val child = cardChild(source, theme, inline, "<script>${bootstrap(inline)}</script>")
     return """
         <!doctype html><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="$POLICY">

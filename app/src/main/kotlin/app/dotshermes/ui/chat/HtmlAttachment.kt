@@ -46,7 +46,7 @@ internal fun HtmlAttachment(attachment: MessageContent.File, inViewer: Boolean =
             ""
         }
     }
-    Box(Modifier.padding(horizontal = 6.dp)) {
+    Box(if (inViewer) Modifier else Modifier.padding(horizontal = 14.dp)) {
         source?.let { HtmlPreview(it, inViewer) }
             ?: CircularProgressIndicator(Modifier.padding(8.dp), strokeWidth = 2.dp)
     }

@@ -2,15 +2,19 @@ package app.dotshermes.ui.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.dotshermes.R
@@ -26,12 +30,32 @@ internal fun HtmlPreview(source: String, inViewer: Boolean = false) = key(source
     } else {
         // The chat animates accent colors. Use the target palette to avoid reloading the document.
         val palette = LocalDotPalette.current
-        val document = remember(palette.id, Ink.dark) {
-            htmlDocument(source, htmlTheme(DotPalettes.fromId(palette.id)))
+        val fontScale = LocalDensity.current.fontScale
+        val theme = remember(palette.id, Ink.dark, fontScale) {
+            htmlTheme(DotPalettes.fromId(palette.id), dark = Ink.dark, fontScale = fontScale)
         }
-        val expanded = LocalCardMenu.current?.expanded
+        val document = remember(theme, inViewer) { htmlDocument(source, theme, inline = !inViewer) }
+        val expanded = LocalCardMenu.current?.expanded.takeUnless { inViewer }
         HtmlFrame(document, onFailure = { expanded?.value = false; failed = true }, zoom = if (inViewer) 100 else null)
-        if (expanded?.value == true) FullScreenHtml(document) { expanded.value = false }
+        if (expanded?.value == true) {
+            val fullDocument = remember(theme) { htmlDocument(source, theme) }
+            FullScreenHtml(fullDocument) { expanded.value = false }
+        }
+    }
+}
+
+@Composable
+internal fun HtmlFooter(footer: (@Composable () -> Unit)?, avoidJump: Boolean, expand: () -> Unit) {
+    // With the bubble's 14 dp inset this clears the floating 48 dp jump button by 6 dp.
+    Row(Modifier.fillMaxWidth().padding(end = if (avoidJump) 40.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { footer?.invoke() }
+        IconButton(onClick = expand, modifier = Modifier.size(48.dp)) {
+            Box(Modifier.size(34.dp).background(Ink.Primary.copy(alpha = .08f), CircleShape),
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Fullscreen, stringResource(R.string.html_fullscreen), Modifier.size(22.dp), tint = Ink.Primary)
+            }
+        }
     }
 }
 

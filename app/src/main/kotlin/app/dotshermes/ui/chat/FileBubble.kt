@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -74,6 +75,7 @@ fun FileBubble(
     footer: (@Composable () -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     excerpt: (@Composable () -> Unit)? = null,
+    avoidJump: Boolean = false,
     linkCards: @Composable () -> Unit = {},
 ) {
     val palette = LocalDotPalette.current
@@ -87,6 +89,10 @@ fun FileBubble(
     val current = (attachment.ticketUntil ?: Long.MAX_VALUE) > System.currentTimeMillis()
     val showImage = attachment.isImage && current
     val html = !fromUser && attachment.isHtmlAttachment()
+    // Unknown-size files and expired tickets still require opening the file first.
+    val inlineHtml = html && current && attachment.size > 0
+    val fullScreen = remember(messageId, attachment) { mutableStateOf(false) }
+    var canExpand by remember(messageId, attachment) { mutableStateOf(false) }
     if (showImage) {
         LaunchedEffect(messageId, attachment.localPath) {
             val file = controls.load(messageId)
@@ -111,10 +117,10 @@ fun FileBubble(
         }
     }
 
-    val container = if (fromUser) palette.base else Ink.Fill
+    val container = if (fromUser) palette.base else if (inlineHtml) Ink.AgentBubble else Ink.Fill
     val ink = if (fromUser) palette.onBase else Ink.Primary
     Column(
-        Modifier.widthIn(max = if (attachment.isImage) 240.dp else 280.dp)
+        Modifier.widthIn(max = if (attachment.isImage) 240.dp else if (inlineHtml) 720.dp else 280.dp)
             .bubbleSurface(RoundedCornerShape(20.dp), container, fromUser).combinedClickable(onLongClick = onLongClick, onClick = ::open)
     ) {
         if (showImage && !unavailable) {
@@ -154,9 +160,12 @@ fun FileBubble(
                     )
                 }
             }
-            // Unknown-size files and expired tickets still require opening the file first.
-            if (html && current && attachment.size > 0) key(messageId) {
-                HtmlAttachment(attachment) { controls.load(messageId) }
+            if (inlineHtml) key(messageId) {
+                CompositionLocalProvider(
+                    LocalCardMenu provides CardMenu(onLongClick ?: ::open, fullScreen) { canExpand = it != null },
+                ) {
+                    HtmlAttachment(attachment) { controls.load(messageId) }
+                }
             }
         }
         if (excerpt != null) Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) { excerpt() }
@@ -170,7 +179,8 @@ fun FileBubble(
                         modifier = Modifier.padding(top = 6.dp))
                 }
                 linkCards()
-                footer?.invoke()
+                if (inlineHtml && canExpand) HtmlFooter(footer, avoidJump) { fullScreen.value = true }
+                else footer?.invoke()
             }
         }
     }

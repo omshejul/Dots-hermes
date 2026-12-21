@@ -86,6 +86,7 @@ internal fun WebView.configurePreview(onHeight: (Int) -> Unit, onFailure: () -> 
         setSupportMultipleWindows(true) // New windows are refused by the default onCreateWindow.
         builtInZoomControls = true
         displayZoomControls = false
+        textZoom = 100 // The preview theme already applies the system font scale.
         javaScriptEnabled = true
     }
     setDownloadListener { _, _, _, _, _ -> }

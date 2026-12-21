@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.core.view.descendants
 import app.dotshermes.R
 import app.dotshermes.data.model.ChatMessage
@@ -46,9 +47,11 @@ class HtmlPreviewTest {
 
     private fun webViews() = (root.rootView as ViewGroup).descendants.filterIsInstance<WebView>().toList()
 
-    private fun assertNoCardControls() {
+    private fun assertPreviewUi(canExpand: Boolean = false) {
         for (label in listOf("HTML", "Source", "Render", sample)) ui.onNodeWithText(label).assertDoesNotExist()
-        ui.onNodeWithContentDescription("Open full screen").assertDoesNotExist()
+        val expand = ui.onNodeWithContentDescription("Open full screen")
+        if (canExpand) expand.assertIsDisplayed().assertHasClickAction().assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+        else expand.assertDoesNotExist()
     }
 
     @Test fun mixedReplyOpensActionsFromTheCardAndNeverFallsBackToHtmlOnCaptureFailure() {
@@ -90,6 +93,7 @@ class HtmlPreviewTest {
         val nav = ChatNavigation(null, "owner")
         var target by mutableStateOf<MessageTarget?>(null)
         var visible by mutableStateOf(true)
+        var avoidJump by mutableStateOf(false)
         ui.setContent {
             root = LocalView.current
             DotsTheme(DotPalettes.Sky) {
@@ -97,12 +101,12 @@ class HtmlPreviewTest {
                     val scope = rememberCoroutineScope()
                     MessageRow(0, ChatRow.Bubble(message, false, false, true, false), {}, {}, {},
                         onMenu = { target = it }, onReply = {}, replySource = null, agentName = "Menaka",
-                        nav = nav, timeReveal = remember { TimestampReveal(scope, 80f) })
+                        nav = nav, timeReveal = remember { TimestampReveal(scope, 80f) }, avoidJump = avoidJump)
                     target?.let { MessageActions(it, nav, { target = null }, {}, onReply = {}) }
                 }
             }
         }
-        assertNoCardControls()
+        assertPreviewUi(canExpand = true)
         val view = ui.runOnIdle {
             val view = webViews().single()
             val data = shadowOf(view).lastLoadDataWithBaseURL
@@ -114,7 +118,17 @@ class HtmlPreviewTest {
             shadowOf(view).webChromeClient.onReceivedTitle(view, "height:275")
             view
         }
-        ui.runOnIdle { assertEquals(275, (view.parent as View).height) }
+        ui.runOnIdle {
+            assertEquals(275, (view.parent as View).height)
+            avoidJump = true
+        }
+        val expand = ui.onNodeWithContentDescription("Open full screen")
+        assertTrue(expand.getUnclippedBoundsInRoot().right <= 360.dp - 48.dp)
+        expand.performTouchInput { click() }
+        ui.runOnIdle { assertNull(target) }
+        ui.onNodeWithContentDescription("Zoom out").performClick()
+        ui.onNodeWithText("75%").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Close").performClick()
         ui.runOnIdle { shadowOf(view).webChromeClient.onReceivedTitle(view, "height:18000") }
         ui.runOnIdle {
             assertTrue((view.parent as View).height in 276..500)
@@ -126,7 +140,7 @@ class HtmlPreviewTest {
         ui.onNodeWithText("125%").performClick()
         ui.onNodeWithText("100%").assertIsDisplayed()
         ui.onNodeWithContentDescription("Close").performClick()
-        assertNoCardControls()
+        assertPreviewUi(canExpand = true)
         ui.runOnIdle {
             assertSame(view, webViews().single())
             visible = false
@@ -144,16 +158,16 @@ class HtmlPreviewTest {
             root = LocalView.current
             DotsTheme(DotPalettes.Sky) { MarkdownText(parseMarkdown(text, isFinal = final), colors, "card") }
         }
-        assertNoCardControls()
+        assertPreviewUi()
         ui.runOnIdle {
             assertTrue(webViews().isEmpty())
             final = true
         }
-        assertNoCardControls()
+        assertPreviewUi()
         ui.runOnIdle { assertEquals(1, webViews().size) }
         ui.mainClock.advanceTimeBy(8_100)
         ui.onNodeWithText("Preview unavailable").assertIsDisplayed()
-        assertNoCardControls()
+        assertPreviewUi()
         ui.runOnIdle { assertTrue(webViews().isEmpty()) }
     }
 
@@ -161,6 +175,7 @@ class HtmlPreviewTest {
         val file = files.newFile("visual.html").apply { writeText(sample) }
         val attachment = MessageContent.File(file.name, "text/html", file.length())
         val loads = mutableListOf<String>()
+        var held = false
         val controls = AttachmentControls({ loads.add(it); file }, { _, _ -> fail("Opened externally") })
         ui.setContent {
             root = LocalView.current
@@ -171,18 +186,26 @@ class HtmlPreviewTest {
                     FileBubble("expired", attachment.copy(ticketUntil = 1), false, controls)
                     FileBubble("unknown", attachment.copy(size = 0), false, controls)
                     FileBubble("oversize", attachment.copy(size = MAX_HTML_BYTES.toLong() + 1), false, controls)
-                    FileBubble("received", attachment, false, controls)
+                    FileBubble("received", attachment, false, controls, onLongClick = { held = true })
                 }
             }
         }
         ui.waitUntil(5_000) { ui.runOnIdle { webViews().isNotEmpty() } }
+        assertPreviewUi(canExpand = true)
+        val view = ui.runOnIdle { webViews().single() }
+        ui.onNodeWithContentDescription("Open full screen").performTouchInput { click() }
+        ui.onNodeWithContentDescription("Zoom in").performClick()
+        ui.onNodeWithText("125%").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Close").performClick()
         ui.runOnIdle {
             assertEquals(listOf("received"), loads)
-            assertEquals(1, webViews().size)
+            assertSame(view, webViews().single())
+            assertTrue(shadowOf(view).onLongClickListener.onLongClick(view))
+            assertTrue(held)
         }
-        ui.onNodeWithText("Render").assertDoesNotExist()
-        ui.onNodeWithText("Source").assertDoesNotExist()
-        ui.onNodeWithText(sample).assertDoesNotExist()
+        ui.mainClock.advanceTimeBy(8_100)
+        ui.onNodeWithText("Preview unavailable").assertIsDisplayed()
+        assertPreviewUi()
     }
 
     @Test fun incompleteAndOversizeCardsNeverExposeSourceOrCreateARenderer() {
@@ -196,7 +219,7 @@ class HtmlPreviewTest {
             }
         }
         ui.onAllNodesWithText("Preview unavailable").assertCountEquals(2)
-        assertNoCardControls()
+        assertPreviewUi()
         ui.runOnIdle { assertTrue(webViews().isEmpty()) }
     }
 

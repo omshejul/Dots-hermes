@@ -139,6 +139,7 @@ internal fun MessageRow(
     timeReveal: TimestampReveal,
     recovery: @Composable () -> Unit = {},
     previews: app.dotshermes.data.gateway.LinkPreviews? = null,
+    avoidJump: Boolean = false,
 ) {
     val message = row.message
     val fromUser = message.sender == Sender.User
@@ -251,7 +252,7 @@ internal fun MessageRow(
             speakerLook?.let { SpeakerHeader(it) }
             when (val content = message.content) {
                 is MessageContent.Text -> TextBubble(headerHeightPx, message, content.text, fromUser,
-                    row.groupedWithPrev, row.groupedWithNext, onReact, onMenu, footer, excerpt, previews)
+                    row.groupedWithPrev, row.groupedWithNext, onReact, onMenu, footer, excerpt, previews, avoidJump)
                 is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Action -> Unit // Has its own row, without message gestures.
@@ -263,7 +264,7 @@ internal fun MessageRow(
                         if (content is MessageContent.Voice) {
                             VoiceBubble(message.id, content, fromUser, playback, onToggleVoice, onSeekVoice, footer, hold)
                         } else if (content is MessageContent.File && attachments != null) {
-                            FileBubble(message.id, content, fromUser, attachments, footer, hold, excerpt) {
+                            FileBubble(message.id, content, fromUser, attachments, footer, hold, excerpt, avoidJump) {
                                 MessageLinkCards(previews, message, content.caption)
                             }
                         }
@@ -332,6 +333,7 @@ private fun TextBubble(
     footer: (@Composable () -> Unit)?,
     excerpt: (@Composable () -> Unit)?,
     previews: app.dotshermes.data.gateway.LinkPreviews?,
+    avoidJump: Boolean,
 ) {
     val palette = LocalDotPalette.current
 
@@ -391,7 +393,7 @@ private fun TextBubble(
                     onLongClick = ::openMenu,
                     onDoubleClick = { onReact("❤️") },
                 )
-                .padding(horizontal = 14.dp, vertical = 9.dp),
+                .padding(start = 14.dp, end = 14.dp, top = if (html) 12.dp else 9.dp, bottom = if (html) 5.dp else 9.dp),
         ) {
             val long = !literal && !html && isFinal && remember(body) { body.length > 360 || body.count { it == '\n' } >= 8 }
             var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
@@ -437,7 +439,8 @@ private fun TextBubble(
                         modifier = Modifier.clickable { pending = !expanded; expanded = !expanded }.padding(top = 10.dp, bottom = 4.dp, end = 12.dp))
                 }
                 if (!literal && (!long || expanded)) MessageLinkCards(previews, message, body)
-                footer?.invoke()
+                if (html && copyCard != null) HtmlFooter(footer, avoidJump) { fullScreen.value = true }
+                else footer?.invoke()
             }
         }
         if (reactions.isNotEmpty()) ReactionBadge(reactions)
