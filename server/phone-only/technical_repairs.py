@@ -159,7 +159,7 @@ def ready(thread, limit=8, *, reading=False):
     return data
 
 
-def answer(db, thread, row, *, quick=False):
+def answer(db, thread, row):
     uid, run, advice = row
     # NULL is pending. Valid advice is nonempty, so an empty string records a terminal failure.
     if advice == "":
@@ -167,7 +167,7 @@ def answer(db, thread, row, *, quick=False):
     if advice:
         return dict(status="answered", id=uid, advice=advice)
     marker = "MENAKA-" + uid + "\n"
-    for limit in ((8,) if quick else (8, 64)):
+    for limit in (8, 64):
         data = ready(thread, limit, reading=True)
         if data is None:
             break
@@ -290,21 +290,13 @@ def process(db, thread, request):
     db.execute("INSERT INTO requests VALUES(?,?,?,?,?,NULL,NULL)", (uid, thread, now, key, parent))
     prompt = (RULES + evidence + "Start your final reply with this exact line, followed by up to 1000 characters of advice:\n"
               + "MENAKA-" + uid + "\n\n" + body)
-    pending = dict(status="pending", id=uid)
     try:
         run = send(thread, prompt)
-        if not run:
-            return pending
-        db.execute("UPDATE requests SET run=? WHERE id=?", (run, uid))
-        if action != "report":
-            for delay in (2, 3):
-                time.sleep(delay)
-                reply = answer(db, thread, (uid, run, None), quick=True)
-                if reply["status"] != "pending":
-                    return reply
+        if run:
+            db.execute("UPDATE requests SET run=? WHERE id=?", (run, uid))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         pass
-    return pending
+    return dict(status="pending", id=uid)
 
 
 def handle(request):

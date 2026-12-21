@@ -172,13 +172,19 @@ class TechnicalRepairs(unittest.TestCase):
             with patch.object(broker, "t3", side_effect=[dict(thread=self.info, messages=[]), receipt]):
                 self.assertEqual(broker.handle(self.feedback(comment="request " + str(i))), dict(status="unknown"))
 
+    def consult_and_read(self, request):
+        pending = broker.handle(request)
+        self.assertEqual(pending["status"], "pending")
+        self.sleep.assert_not_called()
+        return broker.handle(dict(action="status", id=pending["id"]))
+
     def test_consult_with_technical_context_uses_existing_thread_and_receipt(self):
         text = "List refreshed but cached counts were stale after reconnect."
         brief = dict(CONSULT, context=text)
         for value in (" ", "x " * 251, "password: confidential", "someone@example.com"):
             self.assertEqual(broker.handle(dict(CONSULT, context=value)), {"status": "invalid"})
         self.run.assert_not_called()
-        result = broker.handle(brief)
+        result = self.consult_and_read(brief)
         self.assertEqual(result["advice"], ADVICE)
         self.assertEqual(broker.handle(brief), result)
         self.assertEqual(broker.handle(dict(action="status", id=result["id"])), result)
@@ -188,17 +194,17 @@ class TechnicalRepairs(unittest.TestCase):
         self.assertNotIn(text.encode(), (self.root / "repairs.db").read_bytes())
 
     def test_consult_then_follow_up_and_no_replay(self):
-        first = broker.handle(CONSULT)
+        first = self.consult_and_read(CONSULT)
         self.assertEqual(first["advice"], ADVICE)
         self.assertEqual(broker.handle(CONSULT), first)
         self.assertEqual(broker.handle(dict(action="status", id=first["id"])), first)
         second = dict(action="follow_up", outcome="still_failing", id=first["id"])
-        reply = broker.handle(second)
+        reply = self.consult_and_read(second)
         self.assertNotEqual(reply["id"], first["id"])
         self.assertEqual(broker.handle(second), reply)
         self.assertEqual(broker.handle(dict(second, outcome="resolved")), {"status": "invalid"})
         third = dict(action="follow_up", outcome="verified_defect", id=reply["id"])
-        self.assertEqual(broker.handle(third)["advice"], ADVICE)
+        self.assertEqual(self.consult_and_read(third)["advice"], ADVICE)
         self.assertEqual(len(self.sent), 3)
         for prompt, request in zip(self.sent, (CONSULT, second, third)):
             self.assertEqual(json.loads(prompt.split("\n\n")[-1]), request)
@@ -212,7 +218,8 @@ class TechnicalRepairs(unittest.TestCase):
         self.respond = False
         pending = broker.handle(CONSULT)
         self.assertEqual(pending["status"], "pending")
-        self.assertEqual(self.sleep.call_count, 2)
+        self.sleep.assert_not_called()
+        self.assertEqual(self.limits, [8])  # Only the pre-send availability check.
         status = dict(action="status", id=pending["id"])
         self.assertEqual(broker.handle(dict(status, action="follow_up", outcome="resolved")), pending)
         marker = "MENAKA-" + pending["id"] + "\n"
@@ -301,7 +308,7 @@ class TechnicalRepairs(unittest.TestCase):
         self.assertFalse(self.sent)
 
     def test_follow_up_rechecks_usage_and_cannot_cross_a_repin(self):
-        first = broker.handle(CONSULT)
+        first = self.consult_and_read(CONSULT)
         follow = dict(action="follow_up", id=first["id"], outcome="still_failing")
         self.guard_error = FileNotFoundError()
         self.assertEqual(broker.handle(follow), {"status": "skipped"})

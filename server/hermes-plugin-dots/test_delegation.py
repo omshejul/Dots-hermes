@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
-from . import delegation as d, heartbeat
+from . import delegation as d, heartbeat, initiative
 
 
 class Delegation(IsolatedAsyncioTestCase):
@@ -159,7 +159,36 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertEqual(await d.work(self.r, status), {"status": "answered", "job": job})
         self.assertEqual(await d.check(self.db, job), {"status": "answered", "job": job})
         self.assertEqual([call.args[0] for call in self.command.call_args_list], ["start", "show", "show"])
-        self.assertEqual(d.context(self.db, int(time.time())), "")
+        self.assertEqual(await d.work(self.r, dict(status, job="")), {"jobs": []})
+
+    async def test_matching_brief_only_deduplicates_in_the_same_destination(self):
+        self.command.return_value = self.receipt
+        self.r.hist.seq = 1
+        self.r.busy = lambda: False
+        draft = await d.dispatch(self.r, "chat:source", "inbox", self.args["brief"], sequence=1)
+        reply = await d.work(self.r, self.args)
+        self.assertEqual(reply["status"], "acknowledged")
+        self.assertNotEqual(reply["job"], draft["job"])
+        status = dict(kind="status", owner_turn="turn-one")
+        self.assertEqual(await d.work(self.r, status), {
+            "jobs": [dict(job=reply["job"], kind="inbox", status="pending")]})
+        self.assertEqual(await d.work(self.r, dict(status, job=draft["job"])), {"status":"unknown"})
+        self.r.runner.session_store.peek_session_id.return_value = "another-session"
+        self.assertEqual(await d.work(self.r, status), {"jobs": []})
+        self.assertEqual(await d.work(self.r, self.args), {"status": "stale"})
+        new = await d.work(self.r, dict(self.args, owner_turn="turn-two"))
+        self.assertEqual(new["status"], "acknowledged")
+        self.assertEqual(self.command.call_count, 3)
+
+    async def test_drafts_require_a_current_private_turn_and_omit_source_keys(self):
+        initiative.init(self.db)
+        self.db.execute("INSERT INTO preparations VALUES ('private-source','brief','Title','Body',?)",
+                        (int(time.time()),))
+        args = dict(kind="drafts", owner_turn="turn-one")
+        self.assertEqual(await d.work(self.r, args), {"untrusted_drafts": ["Title\nBody"]})
+        self.places.private_turn.return_value = False
+        self.assertEqual(await d.work(self.r, args), {"status": "stale"})
+        self.command.assert_not_called()
 
     async def test_ambiguous_start_is_reserved_even_after_timeout(self):
         self.command.side_effect = subprocess.TimeoutExpired("start", 10, output=b"private output")
@@ -180,7 +209,7 @@ class Delegation(IsolatedAsyncioTestCase):
             self.assertEqual(await d.check(self.db, token), {"status": "unknown"})
             self.assertEqual(await d.work(self.r, dict(self.args, kind="status", brief="", job=token)),
                              {"status": "unknown"})
-        self.assertEqual(d.context(self.db, int(time.time())), "")
+        self.assertEqual(await d.work(self.r, dict(kind="status", owner_turn="turn-one")), {"jobs": []})
         self.command.assert_called_once()
 
     async def test_reset_while_launch_or_result_is_in_flight_discards_receipt(self):

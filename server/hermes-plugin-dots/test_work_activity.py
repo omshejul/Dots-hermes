@@ -1,6 +1,5 @@
 """Synthetic private turns. No model, external gateway, timers left running or phone alerts."""
 import asyncio
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
@@ -90,9 +89,11 @@ class WorkActivity(IsolatedAsyncioTestCase):
         with patch.object(heartbeat, "allowed", return_value=True), \
              patch.object(delegation, "start", return_value=("thread", "run")):
             reply = await self.a.places.call(dict(tool="delegate_work", owner_turn="original",
-                                                   kind="review", brief="Compare the class schedules"))
+                                                   kind="review", brief="Compare the class schedules",
+                                                   update="I’ll check the email thread."))
         self.assertEqual(reply["status"], "acknowledged")
-        self.assertEqual(len(self.updates()), 1)
+        update, = self.updates()
+        self.assertEqual(update["text"], self.a._t("work_review"))
         self.a._push.reset_mock()
         await self.a.send("owner", "I’ll get back to you shortly.", metadata={"notify": True})
         self.a._push.assert_not_awaited()
@@ -212,23 +213,11 @@ class WorkActivity(IsolatedAsyncioTestCase):
         self.assertTrue(timer.cancelled() and a._work_loop.cancelled())
         self.cancel.assert_not_called()
 
-    async def test_recent_followup_context_is_private_bounded_and_respects_resets(self):
+    async def test_private_answers_are_not_replayed_in_later_context(self):
         event = await self.begin()
-
-        def add(key, **extra):
-            self.hist.add(dict(type="message", id=key, chat="owner", role="agent",
-                               work_result=True, text=key * 600, **extra))
-
-        add("old")
-        add("b")
-        add("c")
-        add("guest", speaker="other")
-        add("group", room=["other"])
+        self.hist.add(dict(type="message", id="answer", chat="owner", role="agent",
+                           work_result=True, text="The synthetic result"))
         current = self.hist.get(event.message_id)
         self.assertEqual(self.a._room_lines("owner", current["seq"]), "(nothing new)")
-        context = ticket_context(self.a, current)
-        data = json.loads(context[context.index("{"):])
-        self.assertEqual(data["untrusted_follow_up_data"], ["b"*500, "c"*500])
+        self.assertNotIn("The synthetic result", ticket_context(self.a, current))
         self.assertIsNone(ticket_context(self.a, dict(current, room=["guest"])))
-        self.hist.add(dict(type="message", id="reset", chat="owner", role="user", text="/reset"))
-        self.assertNotIn("untrusted_follow_up_data", ticket_context(self.a, current))

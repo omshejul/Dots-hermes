@@ -53,21 +53,24 @@ def safe_update(text: str) -> bool:
                 r"background (?:task|process)|handoff|dispatch\w*|exec|cli|shell|bash|vps)\b", text, re.I))
 
 
-def valid_work_request(args):
+def work_request(args):
+    """Drop an unsuitable optional note so the adapter can use its localized update."""
     if args.keys() - {"tool", "owner_turn", "kind", "brief", "job", "update"}:
-        return False
+        return None
     turn, kind = args.get("owner_turn"), args.get("kind")
     brief, job = args.get("brief", ""), args.get("job", "")
     update = args.get("update", "")
-    if not all(isinstance(value, str) for value in (turn, kind, brief, job)) or not turn.strip():
-        return False
-    if update != "" and not safe_update(update):
-        return False
+    if not all(isinstance(value, str) for value in (turn, kind, brief, job, update)) or not turn.strip():
+        return None
     if kind == "update":
-        return bool(update) and not (brief or job)
+        return args if safe_update(update) and not (brief or job) else None
+    if kind == "drafts":
+        return args if not (brief or job or update) else None
     if kind == "status":
-        return not (brief or update) and re.fullmatch(r"[0-9a-f]{32}", job) is not None
-    return kind in ("inbox", "research", "review") and not job and len(brief) <= 700 and bool(brief.strip())
+        return args if not (brief or update) and (not job or re.fullmatch(r"[0-9a-f]{32}", job)) else None
+    if kind not in ("inbox", "research", "review") or job or len(brief) > 700 or not brief.strip():
+        return None
+    return dict(args, update="") if update and not safe_update(update) else args
 
 
 def work_unconfirmed():
@@ -195,7 +198,8 @@ class PlaceBridge:
     async def call(self, args):
         if args.get("tool") == "delegate_work":
             try:
-                if not valid_work_request(args):
+                args = work_request(args)
+                if not args:
                     return {"status": "invalid"}
                 turn = args["owner_turn"]
                 if not self.private_turn(turn):

@@ -213,6 +213,13 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.handle.assert_not_called()
         self.assert_quiet()
 
+    async def test_links_are_omitted_without_losing_the_answer(self):
+        await self.request_work()
+        await d.return_one(self.r)
+        await self.finish("See [Schedule](https://example.invalid). Saturday is free. https://example.invalid")
+        result, = self.results()
+        self.assertEqual(result["text"], "See Schedule. Saturday is free.")
+
     async def test_unusable_answer_is_never_relayed_or_retried_forever(self):
         await self.request_work()
         await d.return_one(self.r)
@@ -220,7 +227,7 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.now += 60
         await d.return_one(self.r)
         result, = self.results()
-        self.assertIn("couldn’t verify", result["text"])
+        self.assertIn("can’t share", result["text"])
         self.assertNotIn("unsafe", result["text"])
         self.handle.assert_awaited_once()
 

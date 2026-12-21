@@ -55,10 +55,14 @@ class PersonalToolsTest(unittest.TestCase):
                                                 brief="x" * 700, job=""))
             tools.delegate_work(turn, "status", job=job)
             request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind="status", brief="", job=job))
+            for kind in ("drafts", "status"):
+                tools.delegate_work(turn, kind)
+                request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind=kind, brief="", job=""))
             request.reset_mock()
             for args in (("", "review", "check"), (turn, "review", " "), (turn, "review", "x"*701),
                          (turn, "send", "test"), (turn, "inbox", "check", job), (turn, "status", "again", job),
-                         (turn, "status"), (turn, "status", "", "z"*32), (turn, "status", "", job[:-1])):
+                         (turn, "drafts", "test"), (turn, "drafts", "", job),
+                         (turn, "status", "", "z"*32), (turn, "status", "", job[:-1])):
                 self.assertEqual(tools.delegate_work(*args), {"status": "invalid"})
             request.assert_not_called()
 
@@ -83,6 +87,9 @@ class PersonalToolsTest(unittest.TestCase):
                 tools.delegate_work(turn, kind, brief="Find the booking", update=note)
                 request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind=kind,
                                                 update=note, brief="Find the booking", job=""))
+            tools.delegate_work(turn, "research", brief="Compare jobs", update="I’ll check job listings.")
+            request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind="research",
+                                            update="", brief="Compare jobs", job=""))
             request.reset_mock()
             for fields in (dict(), dict(update=note, job="b"*32), dict(update=note, brief="Check"),
                            dict(update=" "),

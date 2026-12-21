@@ -71,7 +71,8 @@ class PrivateWorker(IsolatedAsyncioTestCase):
 
     async def test_invalid_inputs_and_non_private_or_stale_turns_never_dispatch(self):
         for change in (dict(kind="unknown"), dict(brief="x"*701), dict(job="f"*32), dict(override=True),
-                       dict(update="I’ll call a backend tool"), dict(continue_here=True), dict(update=42),
+                       dict(kind="update", brief="", update="I’ll call a backend tool"),
+                       dict(continue_here=True), dict(update=42),
                        dict(kind="status", job="no", brief=""), dict(owner_turn="earlier")):
             self.assertIn((await self.bridge.call(dict(self.args, **change)))["status"], ("invalid", "stale"))
         for change in (dict(role="agent"), dict(control=True), dict(text="  /command"),

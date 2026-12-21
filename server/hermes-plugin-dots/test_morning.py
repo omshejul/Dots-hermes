@@ -39,7 +39,8 @@ class Tests(IsolatedAsyncioTestCase):
         profile = self.home/"memories/PROFILE.md"
         profile.unlink()
         profile.symlink_to(self.home/"config.yaml")
-        self.assertEqual(m.context(self.home),"")
+        with self.assertRaises(ValueError):
+            m.notes(self.home)
         with self.assertRaises(ValueError):
             m.save(self.home,self.data)
 
