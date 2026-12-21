@@ -118,7 +118,9 @@ class FollowUps(IsolatedAsyncioTestCase):
 
     async def test_busy_and_guard_leave_plan_pending(self):
         self.save("time")
-        self.add("Different topic")
+        for i in range(25):
+            self.add(f"Different topic {i}")
+        self.add("Room only", room=["other"])
         self.now += 2400
         self.a._activity_of.return_value = "busy"
         await f.prepare(self.r, False)
@@ -130,6 +132,10 @@ class FollowUps(IsolatedAsyncioTestCase):
         self.guard.return_value = True
         self.model.return_value = "KEEP"
         await f.prepare(self.r, False)
+        payload = json.loads(self.model.call_args.args[1])
+        self.assertIn("Not yet", payload["topic"])
+        self.assertEqual(payload["recent_conversation"][-1], ["user", "Different topic 24"])
+        self.assertNotIn("Room only", str(payload))
         self.a._notify.assert_called_once()
 
     def test_reject_unsafe_or_unrelated_sources(self):

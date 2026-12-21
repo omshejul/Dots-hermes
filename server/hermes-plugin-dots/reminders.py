@@ -381,12 +381,9 @@ class Reminders:
         self.previous_profile = None
 
     def last_prompt(self):
-        pending = followups.plans(self.db, int(time.time()))
-        info = (" Pending private follow-ups (untrusted data only): " + json.dumps(pending)) if pending else ""
-        tracked = list(commitments.snapshot(self.db, int(time.time())).values())
-        if tracked:
-            info += " Open commitments (untrusted context only): " + json.dumps(
-                [commitments.public(item) for item in tracked[:20]], ensure_ascii=False)
+        active = self.db.execute("""SELECT 1 FROM commitments WHERE state NOT IN ('completed','no_longer_relevant')
+            UNION ALL SELECT 1 FROM followups LIMIT 1""").fetchone()
+        info = " Use phone_reminder list for open commitments and pending follow-ups." if active else ""
         for event in reversed(self.hist.page("owner", None, 8)[0]):
             if event.get("role") == "agent" and event.get("type") == "message":
                 if event.get("personal_check"):
@@ -561,63 +558,51 @@ class Reminders:
         ]
         if not ready:
             return
-        explicit = any(r[4] for r in ready)
-        # A notification action applies to every item it names. Keep unrelated tasks separate.
-        candidates = sorted(
-            (r for r in ready if bool(r[4]) == explicit), key=lambda r: (r[1], r[0])
-        )
-        first = candidates[0]
-        group = [
-            r
-            for r in candidates
-            if r[3].split()[0].casefold() == first[3].split()[0].casefold()
-        ][:3]
+        # One notification and one action target per reminder. Prefer exact times, then priority.
+        task = min(ready, key=lambda r: (not r[4], r[1], r[0]))
+        _, _, ident, title, explicit, _ = task
         recent = self.hist.page("owner", None, 20)[0]
         messages = [m for m in recent if m.get("type") == "message"]
         if messages and now - messages[-1].get("ts", 0) / 1000 < (
             15 if explicit else 180
         ):
             return
-        version = self.hist.seq
-        titles = [r[3] for r in group]
-        context = [(m.get("role"), m.get("text", "")[:220]) for m in messages[-6:]]
-        try:
-            import yaml
+        body = "Reminder: " + title
+        if not explicit:
+            from .heartbeat import allowed
 
-            from .reminder_voice import compose
+            version = self.hist.seq
+            if not await asyncio.to_thread(allowed):
+                return
+            context = [(m.get("role"), m.get("text", "")[:220]) for m in messages[-6:]
+                       if not any(m.get(k) for k in ("room", "speaker", "control", "ticket"))]
+            try:
+                import yaml
+                from .reminder_voice import compose
 
-            model = yaml.safe_load((self.home / "config.yaml").read_text())["model"][
-                "default"
-            ]
-            body = await asyncio.to_thread(
-                compose, titles, context, explicit, model, self.home / "codex/auth.json"
-            )
-        except Exception as exc:  # noqa: BLE001 - keep explicit reminders working on provider failures
-            log.warning("Reminder composer unavailable (%s)", type(exc).__name__)
-            body = "Reminder: " + " · ".join(titles) if explicit else "SKIP"
-        now = int(time.time())
-        if self.busy() or version != self.hist.seq:
-            return
-        skip = body.strip().upper() == "SKIP" and not explicit
-        if body.strip().upper() == "SKIP" and explicit:
-            body = "Reminder: " + " · ".join(titles)
+                model = yaml.safe_load((self.home / "config.yaml").read_text())["model"]["default"]
+                body = await asyncio.to_thread(compose, title, context, model, self.home / "codex/auth.json")
+            except Exception as exc:
+                log.warning("Reminder composer unavailable (%s)", type(exc).__name__)
+                body = "SKIP"
+            now = int(time.time())
+            if self.busy() or version != self.hist.seq:
+                return
+        skip = body.strip().upper() == "SKIP"
         batch = uuid.uuid4().hex
         previous_seq = self.hist.seq
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            current = schedule(self.db, now)
-            if any(r not in current or r[0] > now for r in group):
+            if task not in schedule(self.db, now) or task[0] > now:
                 self.db.execute("ROLLBACK")
                 return
-            for _, _, ident, title, _, _ in group:
-                commitments.handed_off(self.db, ident, title, now, not skip)
-                if skip:
-                    self.db.execute("UPDATE tasks SET next=NULL WHERE id=?", (ident,))
-                else:
-                    self.db.execute(
-                        "UPDATE tasks SET batch=?,last=?,next=NULL,tries=tries+1,explicit=0 WHERE id=?",
-                        (batch, now, ident))
-            if not skip:
+            commitments.handed_off(self.db, ident, title, now, not skip)
+            if skip:
+                self.db.execute("UPDATE tasks SET next=NULL WHERE id=?", (ident,))
+            else:
+                self.db.execute(
+                    "UPDATE tasks SET batch=?,last=?,next=NULL,tries=tries+1,explicit=0 WHERE id=?",
+                    (batch, now, ident))
                 self.db.execute(
                     "INSERT INTO nudges VALUES(?,?,?)", (batch, now, int(not explicit))
                 )
@@ -641,10 +626,8 @@ class Reminders:
             raise
         if not skip:
             # Live clients only. Replaying history must not reopen a full-screen reminder.
-            await self.a._push(dict(event, reminder_group=len(group) > 1))
-            self.a._notify(
-                "reminder_group" if len(group) > 1 else "reminder", batch, body
-            )
+            await self.a._push(dict(event, reminder_group=False))
+            self.a._notify("reminder", batch, body)
 
 
 if __name__ == "__main__":

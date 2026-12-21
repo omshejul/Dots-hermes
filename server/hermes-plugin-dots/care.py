@@ -127,17 +127,13 @@ def available(r, now, night, recent):
 async def prepare(r, night):
     import yaml
     now = int(time.time())
-    recent = r.hist.page("owner", None, 30)[0]
     if now < getattr(r, "care_after", 0):
         return ""
+    recent = r.hist.page("owner", None, 30)[0]
     mode = available(r, now, night, recent)
     if not mode:
         return ""
     local = datetime.fromtimestamp(now, IST)
-    windows = initiative.response_windows(r.hist.page("owner", None, 400)[0], now)
-    attempts, resumed = windows.get(local.hour // 4 * 4, (0, 0))
-    if attempts >= 2 and not resumed:
-        return ""
     r.care_after = now + 4*3600
     seq = r.hist.seq
     if not await asyncio.to_thread(allowed):
@@ -145,11 +141,12 @@ async def prepare(r, night):
     finished = await asyncio.to_thread(calendar_context, r.home, local)
     if finished is None or seq != r.hist.seq or r.busy():
         return ""
+    windows = initiative.response_windows(r.hist.page("owner", None, 400)[0], now)
     messages = [[m.get("ts"), m["role"], (m.get("text") or m.get("transcript"))[:300]] for m in recent
                 if m.get("role") in ("agent","user") and (m.get("text") or m.get("transcript"))
                 and not m.get("room") and not m.get("speaker") and not m.get("control") and not m.get("ticket")]
     memory = notes(r.home)
-    work = initiative.drafts(r.db, now)
+    work = {} if night or mode == "followup" else initiative.drafts(r.db, now)
     samples = {} if night or mode == "followup" else initiative.habit_samples(r.db, now)
     choices = ["night"] if night else ["outcome", "feeling", "waiting", "routine", "prep"]
     topics = commitments.snapshot(r.db, now, closed=True) if not night else {}
@@ -167,7 +164,7 @@ async def prepare(r, night):
             choices.append("interest")
     payload = dict(now=local.isoformat(), night=night, messages=messages, choices=choices,
                    samples=samples, finished=[] if night else finished, response_windows=windows,
-                   drafts=[] if night else [v.splitlines()[0] for v in work.values()],
+                   drafts=[v.splitlines()[0] for v in work.values()],
                    profile=memory["PROFILE.md"][:50], commitments=memory["CONTINUITY.md"][:50],
                    feedback=memory["REFLECTION.md"][:50],
                    tracked=[commitments.public(c) for c in topics.values()],
@@ -177,7 +174,7 @@ async def prepare(r, night):
     model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
     raw = await asyncio.to_thread(isolated_reply, Path(__file__).with_name("CARE.md").read_text(),
                                   json.dumps(payload, ensure_ascii=False), model,
-                                  r.home / "codex/auth.json", max_chars=500, timeout=22)
+                                  r.home / "codex/auth.json", max_chars=500, timeout=22, tools_off=True)
     result = parse(raw, payload)
     if not result or seq != r.hist.seq or r.busy():
         return ""

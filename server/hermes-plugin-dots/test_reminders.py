@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
-from . import reminder_voice
+from . import heartbeat, reminder_voice
 from . import reminders as r
 
 
@@ -31,6 +31,7 @@ class Tests(IsolatedAsyncioTestCase):
             _notify=Mock(),
         )
         self.s = r.Reminders(self.a, NS(_is_session_running=lambda k: False), home)
+        self.allowed = self.enterContext(patch.object(heartbeat, "allowed", return_value=True))
         comp = patch.object(reminder_voice, "compose", return_value="Call mum")
         self.compose = comp.start()
         self.addCleanup(comp.stop)
@@ -78,7 +79,10 @@ class Tests(IsolatedAsyncioTestCase):
         self.add()
         self.assertEqual(len(self.add()), 1)
         await self.s.tick(False)
+        self.allowed.return_value = False
+        await self.s.tick(True)
         self.compose.assert_not_called()
+        self.allowed.return_value = True
         await self.s.tick(True)
         await self.s.tick(True)
         self.a._notify.assert_called_once()
@@ -133,17 +137,23 @@ class Tests(IsolatedAsyncioTestCase):
         self.a._notify.assert_called_once()
         self.assertEqual(self.compose.call_count, 2)
 
-    async def test_group_actions(self):
+    async def test_same_first_word_keeps_independent_actions(self):
         self.hist.add = Mock(side_effect=lambda event: event)
-        self.add()
-        self.add("Call dad")
-        await self.s.tick(True)
-        kind, batch, _ = self.a._notify.call_args.args
-        self.assertEqual(kind, "reminder_group")
-        self.assertTrue(self.a._push.await_args.args[0]["reminder_group"])
+        self.add(explicit=True)
+        self.add("Call dad", explicit=True)
+        await self.s.tick(False)
+        kind, batch, body = self.a._notify.call_args.args
+        self.assertEqual(kind, "reminder")
+        self.assertFalse(self.a._push.await_args.args[0]["reminder_group"])
         self.assertNotIn("reminder_group", self.hist.add.call_args.args[0])
-        self.assertTrue(r.respond(self.db, batch, "later", self.now))
+        self.assertTrue(r.respond(self.db, batch, "done", self.now))
         self.assertFalse(r.respond(self.db, batch, "done", self.now))
+        other, = self.s.profile()["items"]
+        self.assertNotIn(other["title"], body)
+        self.now += 15
+        await self.s.tick(False)
+        self.assertIn(other["title"], self.a._notify.call_args.args[-1])
+        self.assertTrue(r.respond(self.db, self.a._notify.call_args.args[1], "later", self.now))
         self.now += 7200
         await self.s.tick(True)
         self.assertTrue(
@@ -179,11 +189,12 @@ class Tests(IsolatedAsyncioTestCase):
         r.manage(self.db, {"action": "done", "id": task["id"]})
         self.assertEqual(self.s.hint(), 0)
 
-    async def test_composer_failure(self):
+    async def test_exact_time_uses_stored_title(self):
         self.add(explicit=True)
-        self.compose.side_effect = TimeoutError()
         await self.s.tick(False)
-        self.assertIn("Call mum", self.a._notify.call_args.args[-1])
+        self.allowed.assert_not_called()
+        self.compose.assert_not_called()
+        self.assertEqual("Reminder: Call mum", self.a._notify.call_args.args[-1])
 
     async def test_evening_and_morning_do_not_force_retries(self):
         self.add()
@@ -219,8 +230,7 @@ class Tests(IsolatedAsyncioTestCase):
     async def test_planner_links_only_normal_reminders_and_reconciles(self):
         from . import heartbeat as h
         import json
-        rows = h.TaskSnapshot()
-        rows.rows = [dict(id="a",title="Pick up keys",status="needsAction",due="2030-02-01")]
+        rows = [dict(id="a",title="Pick up keys",status="needsAction",due="2030-02-01")]
         source = "task:"+h.key("a","2030-02-01","Pick up keys",None)
         reply = json.dumps([dict(source=source,title="Keys",at="2030-02-01T10:00",urgent=True)])
         with patch.object(reminder_voice, "isolated_reply", return_value=reply):
@@ -229,7 +239,7 @@ class Tests(IsolatedAsyncioTestCase):
             items = r.manage(self.db,{"action":"list"})["tasks"]
             self.assertEqual(len(items),1)
             self.assertFalse(items[0]["urgent"])
-            rows.rows[0]["status"]="completed"
+            rows[0]["status"]="completed"
             await h.plan(self.s, {"tasks": rows}, [], self.now)
             self.assertFalse(self.s.profile()["items"])
 
