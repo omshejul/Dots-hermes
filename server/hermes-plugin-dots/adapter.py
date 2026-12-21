@@ -2397,7 +2397,7 @@ class DotsAdapter(BasePlatformAdapter):
                 return SendResult(success=True)
             ident = await work.deliver(self.reminders, content)
             return SendResult(success=True, message_id=ident)
-        if chat == OWNER and self._work_ack and self._quiet_work(chat):
+        if chat == OWNER and getattr(self, "_work_ack", None) and self._quiet_work(chat):
             # The update already appeared. A steered user message still deserves its own answer.
             if content.strip() == "[WORKING]" or (self._work_handoff == self._work_ack
                                                    and self.places.private_turn(self._work_ack)):
