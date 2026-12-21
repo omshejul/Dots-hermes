@@ -1,0 +1,96 @@
+"""Run the real Hermes adapter lifecycle offline with a fictional lookup and model."""
+import asyncio
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as NS
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, Mock, patch
+
+from gateway.config import Platform, PlatformConfig
+from gateway.platforms.event import MessageEvent
+
+from . import adapter, delegation, heartbeat, reminders
+from .clear_main import KEY
+from .place_bridge import PlaceBridge
+
+
+class WorkGateway(IsolatedAsyncioTestCase):
+    async def test_owner_result_and_next_message_share_the_live_gateway_route(self):
+        home = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(Platform._value2member_map_))
+        self.enterContext(patch.dict(Platform._member_map_))
+        Platform._add_pseudo_member("dots")
+        self.enterContext(patch.object(adapter, "get_hermes_home", return_value=home))
+        self.enterContext(patch.object(adapter, "_extra_or_secret",
+                                       lambda extra, key, env, default="": extra.get(key, default)))
+        self.enterContext(patch("gateway.delivery_ledger.ledger_enabled", return_value=False))
+        self.enterContext(patch.object(heartbeat, "allowed", return_value=True))
+        inspect = self.enterContext(patch.object(delegation, "inspect", return_value=("ready", "Fictional findings")))
+        a = adapter.DotsAdapter(PlatformConfig(extra={"agent_name": "Menaka"}))
+        self.addCleanup(a._history._db.close)
+        self.addCleanup(a._usage._db.close)
+        a._running = True  # No connect(), listeners, credentials or remote delivery.
+        a._notify, a._push = Mock(), AsyncMock()
+        runner = NS(session_store=NS(peek_session_id=lambda key: "sid" if key == KEY else None),
+                    _is_session_running=lambda key: False, _session_key_for_source=a._source_session_key)
+        r = a.reminders = reminders.Reminders(a, runner, home)
+        a.places = PlaceBridge(a)
+        a.heartbeat_schedule = heartbeat.HeartbeatSchedule(r.db)
+        job, original = "a" * 32, "b" * 32
+        now = int(time.time())
+        r.hist.add(dict(type="message", chat="owner", role="user", id=original, ts=now * 1000,
+                        text="When is the pottery class?", final=True))
+        r.db.execute("""INSERT INTO work_jobs (id,turn,kind,created,thread,run,state,return_session)
+                        VALUES (?,?,'inbox',?,'thread','run','pending','sid')""", (job, original, now))
+
+        received, tools = [], []
+
+        async def model(event):
+            received.append(event)
+            if event.internal:
+                # Exercise a real local tool against the disposable profile.
+                tools.append(await a.places.call(dict(tool="heartbeat", situation="resolved")))
+                return "The class starts at noon."
+            return "Good morning!"
+
+        a.set_message_handler(model)
+        await delegation.return_one(r)
+        if task := a._session_tasks.get(KEY):
+            await asyncio.wait_for(task, timeout=5)
+        wake, = received
+        self.assertTrue(wake.internal and not wake.allow_gateway_control)
+        self.assertEqual((wake.message_id, wake.reply_anchor_override), ("work-" + job, original))
+        self.assertEqual(a._event_session_key(wake), KEY)
+        self.assertEqual(wake.metadata["gateway_session_key"], KEY)
+        self.assertEqual(wake.metadata["gateway_session_id"], "sid")
+        self.assertTrue(wake.metadata["gateway_session_strict"])
+        self.assertIn("Fictional findings", wake.text)
+        self.assertIn(original, wake.channel_context)
+        self.assertEqual(tools[0]["status"], "assessed")
+        self.assertIsNone(a._work_return)
+        frames = [call.args[0] for call in a._push.await_args_list]
+        self.assertFalse(any(f["type"] == "read" or
+                             (f["type"] == "activity" and f["state"] != "idle") for f in frames))
+        result, = [f for f in frames if f["type"] == "message"]
+        self.assertTrue(result["work_result"] and result["reminder"])
+        self.assertEqual((result["chat"], result["reply_to"], result["turn"]), ("owner", original, original))
+        self.assertEqual(result["text"], "The class starts at noon.")
+        a._notify.assert_called_once()
+        self.assertNotIn("noon", a._notify.call_args.args[2])
+        self.assertNotIn("Fictional findings", str(r.hist.page("owner", None, 10)))
+        r.db.execute("UPDATE work_jobs SET checked=0")
+        await delegation.return_one(r)
+        inspect.assert_called_once()
+        self.assertNotIn(KEY, a._active_sessions)
+
+        # The very next turn must have normal owner activity, routing and replies.
+        r.hist.add(dict(type="message", chat="owner", role="user", id="next", text="Hello", ts=now * 1000))
+        await a.handle_message(MessageEvent(text="Hello", message_id="next", source=a._source("owner", "next")))
+        await asyncio.wait_for(a._session_tasks[KEY], timeout=5)
+        self.assertEqual([e.internal for e in received], [True, False])
+        self.assertTrue(r.hist.get("next")["read"])
+        last = r.hist.page("owner", None, 1)[0][-1]
+        self.assertEqual((last["turn"], last["text"]), ("next", "Good morning!"))
+        self.assertFalse(last.get("work_result"))
+        self.assertEqual(a._activity_of("owner"), "idle")

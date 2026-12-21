@@ -16,10 +16,11 @@ class Delegation(IsolatedAsyncioTestCase):
         self.addCleanup(self.db.close)
         d.init(self.db)
         self.places = NS(private_turn=Mock(return_value=True))
+        hist = NS(reset_seq=0, get=Mock(return_value=dict(seq=1, role="user", type="message", chat="owner")))
         self.r = NS(db=self.db, a=NS(places=self.places, _working=AsyncMock(return_value=True)),
-                    runner=NS(session_store=NS(peek_session_id=Mock(return_value=None))))
+                    hist=hist, runner=NS(session_store=NS(peek_session_id=Mock(return_value="owner-session"))))
         self.args = dict(tool="delegate_work", kind="inbox", brief='Check the date for "pottery" class',
-                         owner_turn="turn-one", job="", continue_here=True)
+                         owner_turn="turn-one", job="")
         self.receipt = dict(threadId="scratch-thread", runId="run-one")
         self.finding = "Class moved to Saturday."
         self.allowed = self.enterContext(patch.object(heartbeat, "allowed", return_value=True))
@@ -130,24 +131,34 @@ class Delegation(IsolatedAsyncioTestCase):
             self.assertEqual((duplicate["job"], duplicate["status"]), (job, state))
         self.assertEqual(self.db.execute("SELECT id, state FROM work_jobs").fetchall(), [(job, state)])
 
-    async def test_pending_to_ready_to_status_without_storing_raw_content(self):
-        self.command.side_effect = [self.receipt, subprocess.TimeoutExpired("show", 10)]
-        pending = await d.work(self.r, self.args)
-        self.assertEqual(pending["status"], "pending")
-        job = pending["job"]
-        self.command.side_effect = AssertionError("Pending work must not be resubmitted")
+    async def test_launch_and_status_never_poll_or_consume_the_result(self):
+        self.command.return_value = self.receipt
+        ack = await d.work(self.r, self.args)
+        self.assertEqual(ack["status"], "acknowledged")
+        self.assertIn("[WORKING]", ack["instruction"])
+        self.command.assert_called_once()
+        job = ack["job"]
+        status = dict(self.args, kind="status", brief="", job=job)
+        self.assertEqual(await d.work(self.r, status), {"status": "pending", "job": job})
         await self.assert_no_redispatch(job, "pending")
-        self.assertEqual(self.command.call_count, 2)
+        self.r.a._working.assert_awaited_once()
+        self.command.assert_called_once()
+        self.command.side_effect = subprocess.TimeoutExpired("show", 10)
+        self.assertEqual(await d.check(self.db, job), {"status": "pending", "job": job})
         self.command.side_effect = None
         self.command.return_value = self.response(job)
         self.assertEqual(await d.check(self.db, job), {"status": "ready", "job": job, "untrusted_findings": self.finding})
         await self.assert_no_redispatch(job, "ready")
-        result = await d.work(self.r, dict(self.args, kind="status", brief="", job=job))
-        self.assertEqual(result, {"status": "completed", "job": job, "untrusted_findings": self.finding})
-        self.assertEqual([call.args[0] for call in self.command.call_args_list], ["start", "show", "show", "show"])
+        self.assertEqual(await d.work(self.r, status), {"status": "pending", "job": job})
+        self.assertEqual(self.db.execute("SELECT state,return_session FROM work_jobs").fetchone(),
+                         ("ready", "owner-session"))
         stored = str(self.db.execute("SELECT * FROM work_jobs").fetchall())
         self.assertNotIn("pottery", stored)
         self.assertNotIn(self.finding, stored)
+        self.db.execute("UPDATE work_jobs SET state='answered',return_session=NULL")
+        self.assertEqual(await d.work(self.r, status), {"status": "answered", "job": job})
+        self.assertEqual(await d.check(self.db, job), {"status": "answered", "job": job})
+        self.assertEqual([call.args[0] for call in self.command.call_args_list], ["start", "show", "show"])
         self.assertEqual(d.context(self.db, int(time.time())), "")
 
     async def test_ambiguous_start_is_reserved_even_after_timeout(self):
@@ -157,18 +168,20 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertNotIn("private output", str(result))
         job, = self.db.execute("SELECT id FROM work_jobs").fetchone()
         await self.assert_no_redispatch(job, "unconfirmed")
-        self.assertEqual((await d.check(self.db, job, wait=True))["status"], "unconfirmed")
+        self.assertEqual((await d.check(self.db, job))["status"], "unconfirmed")
         self.command.assert_called_once()
 
     async def test_unknown_and_expired_jobs_do_not_query_t3(self):
-        self.command.side_effect = [self.receipt, OSError()]
+        self.command.return_value = self.receipt
         job = (await d.work(self.r, self.args))["job"]
         self.command.side_effect = AssertionError("Expired work must not query T3")
         self.db.execute("UPDATE work_jobs SET created=?", (int(time.time()) - d.RETENTION,))
         for token in (job, "f" * 32):
-            self.assertEqual(await d.check(self.db, token, wait=True), {"status": "unknown"})
+            self.assertEqual(await d.check(self.db, token), {"status": "unknown"})
+            self.assertEqual(await d.work(self.r, dict(self.args, kind="status", brief="", job=token)),
+                             {"status": "unknown"})
         self.assertEqual(d.context(self.db, int(time.time())), "")
-        self.assertEqual(self.command.call_count, 2)
+        self.command.assert_called_once()
 
     async def test_reset_while_launch_or_result_is_in_flight_discards_receipt(self):
         for stage in (d.start, d.inspect):
@@ -182,17 +195,47 @@ class Delegation(IsolatedAsyncioTestCase):
 
             self.command.return_value = self.receipt
             with patch.object(d, "asyncio", NS(to_thread=finish)):
-                self.assertEqual(await d.work(self.r, self.args), {"status": "stale"})
+                result = await d.work(self.r, self.args)
+                if stage is d.inspect:
+                    self.assertEqual(result["status"], "acknowledged")
+                    result = await d.check(self.db, result["job"])
+                self.assertEqual(result, {"status": "stale"})
             self.assertEqual(self.db.execute("SELECT COUNT(*) FROM work_jobs").fetchone(), (0,))
 
-    async def test_superseded_owner_does_not_consume_the_result(self):
-        self.places.private_turn.side_effect = [True, True, False]
-        with patch.object(d, "start", return_value=("thread", "run")), \
-             patch.object(d, "inspect", return_value=("ready",self.finding)):
-            self.assertEqual(await d.work(self.r,self.args), {"status":"stale"})
-            self.assertEqual(self.db.execute("SELECT state FROM work_jobs").fetchone(), ("pending",))
-            ready = await d.ready_jobs(self.db, int(time.time()))
-            self.assertEqual(next(iter(ready.values()))["findings"], self.finding)
+    async def test_requires_session_and_acknowledgement_before_start(self):
+        session = self.r.runner.session_store.peek_session_id
+        session.return_value = None
+        self.assertEqual(await d.work(self.r, self.args), {"status": "stale"})
+        self.r.a._working.assert_not_awaited()
+        session.return_value = "owner-session"
+        self.r.a._working.return_value = False
+        self.assertEqual(await d.work(self.r, self.args), {"status": "stale"})
+        self.r.a._working.return_value = True
+        self.places.private_turn.side_effect = [True, False]
+        self.assertEqual(await d.work(self.r, self.args), {"status": "stale"})
+        self.places.private_turn.side_effect = None
+        session.side_effect = ["owner-session", "other-session"]
+        self.assertEqual(await d.work(self.r, self.args), {"status": "stale"})
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM work_jobs").fetchone(), (0,))
+        self.command.assert_not_called()
+
+    async def test_stop_during_acknowledgement_cannot_launch_work(self):
+        async def interrupt(turn, *_):
+            d.cancel_requested(self.db, turn)
+            return True
+        self.r.a._working.side_effect = interrupt
+        self.assertEqual(await d.work(self.r, self.args), {"status": "stale"})
+        self.command.assert_not_called()
+
+    async def test_new_turn_keeps_background_assignment_separate_from_drafts(self):
+        self.command.return_value = self.receipt
+        result = await d.work(self.r, self.args)
+        self.places.private_turn.return_value = False
+        self.assertEqual(await d.work(self.r, dict(self.args, kind="status", brief="", job=result["job"])),
+                         {"status": "stale"})
+        self.assertEqual(await d.ready_jobs(self.db, int(time.time())), {})
+        self.assertEqual(self.db.execute("SELECT state FROM work_jobs").fetchone(), ("pending",))
+        self.command.assert_called_once()
 
     async def test_heartbeat_rotates_past_unresolved_lookups(self):
         now = int(time.time())

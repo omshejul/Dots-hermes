@@ -42,10 +42,12 @@ class PersonalToolsTest(unittest.TestCase):
         registered = {t.name: t for t in asyncio.run(tools.app.list_tools())}
         self.assertEqual(set(registered), {"phone_reminder", "location_reminder", "assess_urgency", "get_device_info", "read_maps_link", "prepare_message", "technical_consult", "present_ticket", "delegate_work"})
         self.assertTrue(registered["read_maps_link"].annotations.readOnlyHint)
+        self.assertEqual(set(registered["delegate_work"].inputSchema["properties"]),
+                         {"owner_turn", "kind", "brief", "job", "update"})
 
     def test_delegation_accepts_one_brief_or_one_job(self):
         turn, job = "a" * 32, "c" * 32
-        with patch.object(tools, "_request", return_value={"status": "pending", "job": job}) as request:
+        with patch.object(tools, "_request", return_value={"status": "acknowledged", "job": job}) as request:
             for kind in ("inbox", "research", "review"):
                 result = tools.delegate_work(turn, kind, "x" * 700)
                 self.assertEqual(result["job"], job)
@@ -67,10 +69,10 @@ class PersonalToolsTest(unittest.TestCase):
             result = tools.delegate_work("a"*32, "research", "Compare public options")
             self.assertEqual(result["status"], "unconfirmed")
             self.assertNotIn("private", str(result))
-            client.settimeout.assert_called_once_with(85)
+            client.settimeout.assert_called_once_with(50)
             client.sendall.assert_called_once()
 
-    def test_update_only_and_inline_result_options(self):
+    def test_standalone_update_or_one_update_with_a_background_assignment(self):
         turn = "a" * 32
         note = "I’m checking the show times. I’ll get back to you shortly."
         with patch.object(tools, "_request", return_value={"status": "acknowledged"}) as request:
@@ -78,19 +80,18 @@ class PersonalToolsTest(unittest.TestCase):
             request.assert_called_once_with(dict(tool="delegate_work", owner_turn=turn, kind="update",
                                                  update=note, brief="", job=""))
             for kind in ("inbox", "research", "review"):
-                tools.delegate_work(turn, kind, brief="Find the booking", update=note, continue_here=True)
+                tools.delegate_work(turn, kind, brief="Find the booking", update=note)
                 request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind=kind,
-                                                update=note, brief="Find the booking", job="", continue_here=True))
+                                                update=note, brief="Find the booking", job=""))
             request.reset_mock()
             for fields in (dict(), dict(update=note, job="b"*32), dict(update=note, brief="Check"),
-                           dict(update=note, continue_here=True), dict(update=" "),
+                           dict(update=" "),
                            dict(update="I’ll check.\nI’ll get back."), dict(update=note + " " * 180 + "x"),
                            dict(update="I delegated the work."), dict(update="The T3 worker will get back to you."),
                            dict(update="I’ll check https://example.invalid"), dict(update="[WORKING]"),
                            dict(update="I’ll check OTP 123456.")):
                 self.assertEqual(tools.delegate_work(turn, "update", **fields), {"status": "invalid"})
-            for fields in (dict(update=note), dict(continue_here=True)):
-                self.assertEqual(tools.delegate_work(turn, "status", job="b"*32, **fields), {"status": "invalid"})
+            self.assertEqual(tools.delegate_work(turn, "status", job="b"*32, update=note), {"status": "invalid"})
             request.assert_not_called()
 
     def test_private_consult_only_forwards_the_selected_fields(self):

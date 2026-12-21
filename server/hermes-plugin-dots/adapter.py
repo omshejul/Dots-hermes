@@ -804,6 +804,7 @@ class DotsAdapter(BasePlatformAdapter):
         self._activities: dict[str, str] = {}  # chat -> idle | thinking | typing
         self._approvals: dict[str, str] = {}  # approval_id -> session_key
         self._turns: dict[str, str] = {}  # chat -> id of the user message being answered
+        self._work_return = None
         self._work_turn: Optional[str] = None
         self._work_ack: Optional[str] = None
         self._work_timer: Optional[asyncio.Task] = None
@@ -1752,6 +1753,8 @@ class DotsAdapter(BasePlatformAdapter):
                          data: Optional[bytes] = None, mime: Optional[str] = None, voice: bool = False,
                          chat: str = OWNER) -> SendResult:
         """Agent → app: any file the agent produced, shown as an image, a voice note or a file card."""
+        if chat == OWNER and getattr(self, "_work_return", None):
+            return SendResult(success=False, error="Use present_ticket for verified originals.")
         import mimetypes
         try:
             if data is None:
@@ -1800,6 +1803,8 @@ class DotsAdapter(BasePlatformAdapter):
     async def send_image(self, chat_id: str, image_url: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Remote image: downloaded once so the app shows it like any other attachment."""
+        if chat_id == OWNER and getattr(self, "_work_return", None):
+            return SendResult(success=False, error="Use present_ticket for verified originals.")
         if image_url.startswith("file://"):
             return await self._send_file(image_url[7:], caption, chat=self._known(chat_id))
         import aiohttp
@@ -2117,6 +2122,8 @@ class DotsAdapter(BasePlatformAdapter):
 
     def _quiet_work(self, chat: str) -> bool:
         # Keep the real busy state for reminders, steering and clearing the session.
+        if chat == OWNER and getattr(self, "_work_return", None):
+            return True
         return (chat == OWNER and self._work_turn is not None and self._work_turn == self._turns.get(OWNER)
                 and self._work_timer is None and OWNER not in self._rooms)
 
@@ -2130,6 +2137,8 @@ class DotsAdapter(BasePlatformAdapter):
             from .delegation import cancel_requested
             if reset:
                 cancel_requested(self.reminders.db)
+            elif getattr(self, "_work_return", None):
+                cancel_requested(self.reminders.db, self._work_return.turn)
             elif turn:
                 cancel_requested(self.reminders.db, turn)
             else:
@@ -2210,6 +2219,12 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def on_processing_start(self, event: MessageEvent) -> None:
         chat = self._known(event.source.chat_id if event.source else None)
+        work = getattr(self, "_work_return", None)
+        if chat == OWNER and work and event.message_id == work.message_id and event.internal:
+            # Private follow-ups have their own identity and no phone message to mark read.
+            self._turns[OWNER] = work.message_id
+            await self._set_activity(OWNER, "thinking")
+            return
         # Room turns are synthetic messages: their turn stays the owner's question, nothing to mark read.
         if event.message_id and event.message_id not in self._room_waiters:
             if chat == OWNER and self._agent_name == "Menaka":
@@ -2228,6 +2243,17 @@ class DotsAdapter(BasePlatformAdapter):
         await self._set_activity(chat, "thinking")
 
     async def on_processing_complete(self, event: MessageEvent, outcome) -> None:
+        work = getattr(self, "_work_return", None)
+        if work and event.message_id == work.message_id and event.internal:
+            try:
+                # Normal replies and ticket cards already settled their own receipt.
+                status = str(getattr(outcome, "value", outcome)).lower()
+                if status == "failure":
+                    await work.deliver(self.reminders, "I couldn’t finish checking that for you.")
+                else:
+                    work.finish(self.reminders, "skipped" if status == "success" else "cancelled")
+            finally:
+                self._work_return = None
         if event.message_id and event.message_id == self._work_turn:
             self._end_work(cancel=str(getattr(outcome, "value", outcome)).lower() in
                            ("interrupted", "cancelled", "canceled", "stopped"))
@@ -2261,7 +2287,7 @@ class DotsAdapter(BasePlatformAdapter):
         asyncio.run_coroutine_threadsafe(coro, loop)
 
     async def tool_started(self, call_id: str, name: str, args: Any, chat: str = OWNER) -> None:
-        if chat == OWNER and self._agent_name == "Menaka" and _WORK_TOOL.search(name):
+        if chat == OWNER and self._agent_name == "Menaka" and (getattr(self, "_work_return", None) or _WORK_TOOL.search(name)):
             return
         kind, label, detail = _describe_tool(name, args, self._lang)
         event_id = call_id or uuid.uuid4().hex
@@ -2361,6 +2387,13 @@ class DotsAdapter(BasePlatformAdapter):
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
         chat = self._known(chat_id)
+        work = getattr(self, "_work_return", None)
+        if chat == OWNER and work and self._turns.get(OWNER) == work.message_id:
+            # Hermes marks final text with notify. Ignore its tool preambles and diagnostics.
+            if not (metadata or {}).get("notify"):
+                return SendResult(success=True)
+            ident = await work.deliver(self.reminders, content)
+            return SendResult(success=True, message_id=ident)
         if chat == OWNER and content.strip() == "[WORKING]" and self._work_ack and self._quiet_work(chat):
             return SendResult(success=True)
         if (self._agent_name == "Menaka" and chat == OWNER and

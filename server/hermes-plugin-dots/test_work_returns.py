@@ -1,5 +1,4 @@
 """Private replies to synthetic, user-requested work. No worker, model or phone calls."""
-import asyncio
 import sqlite3
 import tempfile
 import threading
@@ -10,7 +9,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
 from . import delegation as d, heartbeat, reminders
-from .adapter import _History
+from .adapter import _History, DotsAdapter, BasePlatformAdapter
 from .place_bridge import PlaceBridge
 
 
@@ -27,9 +26,16 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.request = "Which class leaves more time to practice?"
         self.hist.add(dict(type="message", chat="owner", role="user", id=self.turn, ts=self.now * 1000,
                            text=self.request, final=True))
-        self.a = NS(_history=self.hist, _turns={"owner": self.turn}, _rooms={}, _clients={},
-                    _activity_of=Mock(return_value="idle"), _working=AsyncMock(return_value=True),
-                    _notify=Mock(), _push=AsyncMock(), send=AsyncMock())
+        self.a = a = object.__new__(DotsAdapter)
+        a._history, a._files_dir, a._agent_name = self.hist, home, "Menaka"
+        a._work_return = a._work_turn = a._work_ack = a._work_timer = None
+        a._turns, a._rooms, a._activities, a._clients = {"owner":self.turn}, {}, {}, {}
+        a._active_sessions, a._pending_messages, a._room_waiters = {}, {}, {}
+        a._tool_started, a._voice_turns = {}, set()
+        a._source = lambda chat: NS(chat_id=chat)
+        a._channel_prompt = lambda chat: "Private owner guide"
+        a._notify, a._push, a._working = Mock(), AsyncMock(), AsyncMock(return_value=True)
+        self.enterContext(patch.object(BasePlatformAdapter,"on_processing_complete", new_callable=AsyncMock))
         self.a.places = PlaceBridge(self.a)
         self.runner = NS(_is_session_running=Mock(return_value=False),
                          session_store=NS(peek_session_id=Mock(return_value="sid")))
@@ -39,7 +45,19 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.answer = "The Saturday class gives you another hour to practice."
         self.start = self.enterContext(patch.object(d, "start", return_value=("thread", "run")))
         self.inspect = self.enterContext(patch.object(d, "inspect", return_value=("ready", "Useful facts")))
-        self.compose = self.enterContext(patch.object(d, "compose", return_value=self.answer))
+        self.handle = a.handle_message = AsyncMock(side_effect=self.admit)
+
+    async def admit(self, event):
+        event._gateway_accepted = True
+        self.event = event
+        await self.a.on_processing_start(event)
+
+    async def finish(self, text=None):
+        await self.a.send("owner", text or self.answer, metadata={"notify": True})
+        await self.a.on_processing_complete(self.event, "success")
+
+    def state(self):
+        return self.db.execute("SELECT state FROM work_jobs WHERE turn=?", (self.turn,)).fetchone()[0]
 
     async def request_work(self):
         reply = await d.work(self.r, self.args)
@@ -48,7 +66,7 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.a._working.assert_awaited_once_with(self.turn, "review", self.args["update"])
         self.start.assert_called_once()
         self.inspect.assert_not_called()
-        self.compose.assert_not_called()
+        self.handle.assert_not_called()
         # Hermes releases this turn after the acknowledgment. Later replies must stand alone.
         self.a._turns.clear()
         self.now += 60
@@ -61,7 +79,6 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.assertEqual(self.results(), [])
         self.a._push.assert_not_awaited()
         self.a._notify.assert_not_called()
-        self.a.send.assert_not_awaited()
 
     async def test_acknowledges_without_waiting_or_starting_twice(self):
         loop_thread = threading.get_ident()
@@ -86,21 +103,36 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.inspect.return_value = ("pending", "")
         await d.return_one(self.r)
         self.inspect.assert_called_once()
-        self.compose.assert_not_called()
+        self.handle.assert_not_called()
         self.assert_quiet()
         self.inspect.return_value = ("ready", "Useful facts")
         self.now += 60
         await d.return_one(self.r)
         self.now += 60
         await d.return_one(self.r)
-        self.compose.assert_called_once()
-        self.assertEqual(self.compose.call_args.args[1], self.request)
-        self.assertEqual(self.compose.call_args.args[3], "Useful facts")
+        self.handle.assert_awaited_once()
+        self.assertEqual(self.state(), "ready")  # Admission is not a delivered answer.
+        self.assertEqual(self.event.source.chat_id, "owner")
+        self.assertTrue(self.event.internal)
+        self.assertFalse(self.event.allow_gateway_control)
+        self.assertEqual(self.event.reply_anchor_override, self.turn)
+        self.assertEqual(self.event.metadata, dict(gateway_session_key=d.KEY, gateway_session_id="sid",
+                                                   gateway_session_strict=True))
+        self.assertIn(self.request, self.event.text)
+        self.assertIn("Useful facts", self.event.text)
+        self.assertIn(self.turn, self.event.channel_context)
+        self.assertEqual(self.a._public_activities()[0]["owner"], "idle")
+        await self.a.send_typing("owner")
+        await self.a.send("owner", "I will check those dates.")
+        await self.a.tool_started("example", "terminal", {})
+        self.assert_quiet()
+        await self.finish()
+        self.assertEqual(self.state(), "answered")
         event, = self.results()
         self.assertEqual((event["role"], event["chat"], event["reply_to"]), ("agent", "owner", self.turn))
         self.assertTrue(event["work_result"] and event["reminder"] and event["final"])
         self.assertEqual(event["text"], self.answer)
-        self.a._push.assert_awaited_once_with(event)
+        self.a._push.assert_any_await(event)
         self.a._notify.assert_called_once()
         kind, event_id, preview, *_ = self.a._notify.call_args.args
         self.assertEqual((kind, event_id), ("message", event["id"]))
@@ -108,7 +140,6 @@ class WorkReturns(IsolatedAsyncioTestCase):
         for private in (self.request, self.args["brief"], self.answer, "Useful facts", job):
             self.assertNotIn(private, preview)
         self.assertNotIn("Useful facts", str(self.hist.page("owner", None, 20)[0]))
-        self.a.send.assert_not_awaited()
         self.start.assert_called_once()
 
     async def test_busy_chat_defers_return_until_idle(self):
@@ -116,41 +147,49 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.runner._is_session_running.return_value = True
         await d.return_one(self.r)
         self.assert_quiet()
-        self.compose.assert_not_called()
+        self.handle.assert_not_called()
         self.runner._is_session_running.return_value = False
+        for slots in (self.a._active_sessions, self.a._pending_messages, self.a._rooms):
+            slots["owner" if slots is self.a._rooms else d.KEY] = True
+            await d.return_one(self.r)
+            slots.clear()
+        self.handle.assert_not_called()
         self.now += 60
         await d.return_one(self.r)
+        await self.finish()
         self.assertEqual(len(self.results()), 1)
 
-    async def test_status_answer_in_a_new_private_turn_prevents_second_reply(self):
+    async def test_status_does_not_consume_the_pending_reply(self):
         job = await self.request_work()
         turn = "b" * 32
         self.a._turns["owner"] = turn
         self.hist.add(dict(type="message", role="user", chat="owner", id=turn,
                            text="Did you find out?", ts=self.now * 1000, final=True))
         result = await d.work(self.r, dict(kind="status", owner_turn=turn, brief="", job=job))
-        self.assertEqual(result["status"], "completed")
-        self.assertEqual(result["untrusted_findings"], "Useful facts")
+        self.assertEqual(result["status"], "pending")
+        self.assertNotIn("untrusted_findings", result)
+        self.inspect.assert_not_called()
         self.a._turns.clear()
         self.now += 60
         await d.return_one(self.r)
         self.start.assert_called_once()
-        self.compose.assert_not_called()
-        self.assert_quiet()
+        self.handle.assert_awaited_once()
+        await self.finish()
+        self.assertEqual(len(self.results()), 1)
 
     async def test_later_resolution_is_considered_and_skip_is_final(self):
         await self.request_work()
         self.hist.add(dict(type="message", role="user", chat="owner", id="b" * 32,
                            text="I already chose the class.", ts=self.now * 1000, final=True))
-        self.compose.return_value = "SKIP"
         self.now += 60
         await d.return_one(self.r)
-        self.compose.assert_called_once()
-        self.assertIn("already chose", str(self.compose.call_args.args[2]))
-        self.compose.return_value = self.answer
+        self.handle.assert_awaited_once()
+        self.assertIn("cancellation", self.event.text)
+        await self.finish("[SKIP]")
+        self.assertEqual(self.state(), "skipped")
         self.now += 60
         await d.return_one(self.r)
-        self.compose.assert_called_once()
+        self.handle.assert_awaited_once()
         self.assert_quiet()
 
     async def test_status_in_a_rotated_session_never_reads_the_result(self):
@@ -171,19 +210,19 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.now += 60
         await d.return_one(self.r)
         self.inspect.assert_called_once()
-        self.compose.assert_not_called()
+        self.handle.assert_not_called()
         self.assert_quiet()
 
     async def test_unusable_answer_is_never_relayed_or_retried_forever(self):
         await self.request_work()
-        self.compose.side_effect = ValueError("unsafe answer")
         await d.return_one(self.r)
+        await self.finish("unsafe T3 backend details")
         self.now += 60
         await d.return_one(self.r)
         result, = self.results()
         self.assertIn("couldn’t verify", result["text"])
         self.assertNotIn("unsafe", result["text"])
-        self.compose.assert_called_once()
+        self.handle.assert_awaited_once()
 
     async def test_session_change_invalidates_request(self):
         await self.request_work()
@@ -198,37 +237,84 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.assertEqual(await d.ready_jobs(self.db, self.now), {})
         self.assert_quiet()
 
-    async def interrupt_composition(self, interrupt):
+    async def test_stop_while_verifying_revokes_delivery(self):
         await self.request_work()
-        entered, release = asyncio.Event(), threading.Event()
-        loop = asyncio.get_running_loop()
-
-        def blocked(*args):
-            loop.call_soon_threadsafe(entered.set)
-            if not release.wait(5):
-                raise TimeoutError
-            return self.answer
-
-        self.compose.side_effect = blocked
-        task = asyncio.create_task(d.return_one(self.r))
-        try:
-            await asyncio.wait_for(entered.wait(), timeout=3)
-            interrupt()
-        finally:
-            release.set()
-            await task
-
-    async def test_cancel_while_composing_revokes_delivery_without_a_new_message(self):
-        await self.interrupt_composition(lambda: d.cancel_requested(self.db, self.turn))
-        self.now += 60
         await d.return_one(self.r)
-        self.compose.assert_called_once()
+        self.a._end_work(cancel=True)
+        await self.finish()
+        self.assertEqual(self.state(), "cancelled")
         self.assert_quiet()
 
-    async def test_reset_during_composition_cannot_restore_reply(self):
-        await self.interrupt_composition(self.hist.clear_owner)
-        self.compose.assert_called_once()
+    async def test_reset_during_verification_cannot_restore_reply(self):
+        await self.request_work()
+        await d.return_one(self.r)
+        self.hist.clear_owner()
+        await self.finish()
         self.assertEqual(self.db.execute("SELECT count(*) FROM work_jobs").fetchone(), (0,))
+        self.assert_quiet()
+
+    async def test_refused_admission_can_resume_without_relaunching(self):
+        await self.request_work()
+        self.handle.side_effect = None
+        await d.return_one(self.r)
+        self.assertIsNone(self.a._work_return)
+        self.assertEqual(self.state(), "ready")
+        self.handle.side_effect = self.admit
+        self.now += 60
+        await d.return_one(self.r)
+        await self.finish()
+        self.assertEqual(len(self.results()), 1)
+        self.start.assert_called_once()
+
+    async def test_session_rotation_while_resuming_disallows_delivery(self):
+        await self.request_work()
+        await d.return_one(self.r)
+        self.runner.session_store.peek_session_id.return_value = "different"
+        await self.finish()
+        self.assert_quiet()
+
+    async def test_ticket_after_an_unrelated_conversation_is_presented_only_once(self):
+        self.hist.update(self.turn, text="Find my movie ticket")
+        self.args.update(kind="inbox", brief="Check for a movie booking")
+        await self.request_work()
+        self.hist.add(dict(type="message", id="unrelated", chat="owner", role="user", text="How late is it?"))
+        self.hist.add(dict(type="message", id="response", chat="owner", role="agent", text="Four."))
+        await d.return_one(self.r)
+        self.assertIn("Find my movie ticket", self.event.text)
+        self.assertFalse(self.a.places.private_turn(self.turn))
+        self.assertEqual((await self.a.places.call(dict(self.args, tool="delegate_work")))["status"], "stale")
+        data = b"%PDF-1.4\noriginal-qr\n%%EOF\n"
+        ticket = dict(title="Sun & Sky", starts_at="2030-01-05T19:45+05:30", seats="A4", section="Hall",
+                      venue="Central", mime="application/pdf", size=len(data), owner_turn=self.turn)
+        reader = NS(readexactly=AsyncMock(return_value=data))
+        with self.assertRaises(ValueError):
+            await self.a.places.present_ticket(dict(ticket, owner_turn="unrelated"), reader)
+        self.assertEqual(await self.a.places.present_ticket(ticket, reader), {"status":"presented"})
+        with self.assertRaises(ValueError):
+            await self.a.places.present_ticket(ticket, reader)
+        await self.finish("Another answer should not appear")
+        self.assertEqual(self.state(), "answered")
+        card, file = self.hist.page("owner", None, 2)[0]
+        self.assertIn("A4", card["text"])
+        self.assertEqual((self.a._files_dir / file["file"]).read_bytes(), data)
+        self.assertEqual(self.results(), [])
+        self.a._notify.assert_called_once()
+
+    async def test_new_input_during_verification_invalidates_ticket(self):
+        await self.request_work()
+        await d.return_one(self.r)
+        data = b"%PDF-1.4\noriginal-qr\n%%EOF\n"
+
+        async def supersede(size):
+            self.hist.add(dict(type="message", id="later", chat="owner", role="user", text="Cancel that"))
+            return data
+
+        ticket = dict(title="Movie", starts_at="2030-01-05T19:45+05:30", seats="A4", section="Hall",
+                      venue="Central", mime="application/pdf", size=len(data), owner_turn=self.turn)
+        with self.assertRaises(ValueError):
+            await self.a.places.present_ticket(ticket, NS(readexactly=supersede))
+        self.assertFalse(list(self.a._files_dir.glob("*.pdf")))
+        await self.finish("[SKIP]")
         self.assert_quiet()
 
     async def test_insert_failure_rolls_back_and_next_attempt_can_deliver(self):
@@ -237,24 +323,26 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.db.execute("""CREATE TRIGGER fail_return BEFORE INSERT ON events
                            WHEN json_extract(NEW.data,'$.work_result')
                            BEGIN SELECT RAISE(ABORT,'test'); END""")
-        with suppress(sqlite3.IntegrityError):
-            await d.return_one(self.r)
+        await d.return_one(self.r)
+        with self.assertRaises(sqlite3.IntegrityError):
+            await self.finish()
         self.assertEqual(self.hist.seq, before)
         self.assertFalse(self.db.in_transaction)
         self.assert_quiet()
         self.db.execute("DROP TRIGGER fail_return")
-        self.now += 60
-        await d.return_one(self.r)
+        await self.finish()
         self.assertEqual(len(self.results()), 1)
 
     async def test_socket_failure_does_not_duplicate_committed_result(self):
         await self.request_work()
+        await d.return_one(self.r)
         self.a._push.side_effect = OSError("synthetic disconnect")
         with suppress(OSError):
-            await d.return_one(self.r)
+            await self.finish()
         self.assertEqual(len(self.results()), 1)
         self.a._push.side_effect = None
+        await self.a.on_processing_complete(self.event, "failure")
         self.now += 60
         await d.return_one(self.r)
         self.assertEqual(len(self.results()), 1)
-        self.compose.assert_called_once()
+        self.handle.assert_awaited_once()

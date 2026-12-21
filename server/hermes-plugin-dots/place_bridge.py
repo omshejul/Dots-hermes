@@ -54,19 +54,19 @@ def safe_update(text: str) -> bool:
 
 
 def valid_work_request(args):
-    if args.keys() - {"tool", "owner_turn", "kind", "brief", "job", "update", "continue_here"}:
+    if args.keys() - {"tool", "owner_turn", "kind", "brief", "job", "update"}:
         return False
     turn, kind = args.get("owner_turn"), args.get("kind")
     brief, job = args.get("brief", ""), args.get("job", "")
-    update, here = args.get("update", ""), args.get("continue_here", False)
+    update = args.get("update", "")
     if not all(isinstance(value, str) for value in (turn, kind, brief, job)) or not turn.strip():
         return False
-    if type(here) is not bool or (update != "" and not safe_update(update)):
+    if update != "" and not safe_update(update):
         return False
     if kind == "update":
-        return bool(update) and not (brief or job or here)
+        return bool(update) and not (brief or job)
     if kind == "status":
-        return not (brief or update or here) and re.fullmatch(r"[0-9a-f]{32}", job) is not None
+        return not (brief or update) and re.fullmatch(r"[0-9a-f]{32}", job) is not None
     return kind in ("inbox", "research", "review") and not job and len(brief) <= 700 and bool(brief.strip())
 
 
@@ -371,7 +371,18 @@ class PlaceBridge:
         hist = a._history
         turn = args.get("owner_turn")
 
-        if not self.private_turn(turn):
+        work = getattr(a, "_work_return", None)
+
+        def authorized():
+            if not work:
+                return self.private_turn(turn)
+            # Only this return may use its original reference. A new message during
+            # verification invalidates the card, even if the worker finished earlier.
+            return (work.turn == turn and work.current(a.reminders) and not self.review
+                    and not any(e["type"] in ("message", "approval", "clarify")
+                                for e in hist.after("owner", work.seq, 64)))
+
+        if not authorized():
             raise ValueError
         card, until = ticket_card(args, time.time())
         limit = 8 * 1024 * 1024
@@ -403,11 +414,13 @@ class PlaceBridge:
 
         try:
             await asyncio.to_thread(write)
-            if not self.private_turn(turn):
+            if not authorized():
                 raise ValueError
             previous = hist.seq
             hist._db.execute("BEGIN IMMEDIATE")
             try:
+                if work and not work.finish(a.reminders):
+                    raise ValueError
                 common = dict(type="message", role="agent", chat="owner", ts=int(time.time()*1000),
                               reminder=True, final=True, ticket=True, ticket_until=until)
                 summary = hist.add(dict(common, id=uuid.uuid4().hex, text=card))
