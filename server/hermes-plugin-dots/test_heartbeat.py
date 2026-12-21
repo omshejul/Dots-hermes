@@ -13,7 +13,7 @@ from .reminders import init
 class Check(IsolatedAsyncioTestCase):
     def setUp(self):
         self.now = datetime(2030, 1, 1, 10, tzinfo=h.IST)
-        self.tasks = {"tasks": [("2029-12-20", "t", "Overdue")]}
+        self.mail = {"gmail": [(False, "t", "Email")]}
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
         init(self.db)
@@ -23,11 +23,11 @@ class Check(IsolatedAsyncioTestCase):
 
     def test_quiet_hours(self):
         for hour in (0, 7, 22, 23):
-            self.assertIsNone(h.choose(self.tasks, self.now.replace(hour=hour), set(), True))
+            self.assertIsNone(h.choose(self.mail, self.now.replace(hour=hour), set(), True))
         for hour in (8, 12, 21):
-            self.assertIsNotNone(h.choose(self.tasks, self.now.replace(hour=hour), set(), True))
-        self.assertIsNone(h.choose(self.tasks, self.now, {"t"}, True))
-        self.assertIsNone(h.choose(self.tasks, self.now, set(), False))
+            self.assertIsNotNone(h.choose(self.mail, self.now.replace(hour=hour), set(), True))
+        self.assertIsNone(h.choose(self.mail, self.now, {"t"}, True))
+        self.assertIsNone(h.choose(self.mail, self.now, set(), False))
 
     def test_urgent_only(self):
         now = self.now.replace(hour=23)
@@ -61,8 +61,7 @@ class Check(IsolatedAsyncioTestCase):
     @patch.object(reminder_voice, "isolated_reply")
     async def test_urgent_inbox_bypasses_planner(self, reply, guard):
         self.setup_planner()
-        tasks = h.TaskSnapshot()
-        tasks.rows = [dict(status="needsAction", id=str(i), title=str(i)) for i in range(60)]
+        tasks = [dict(status="needsAction", id=str(i), title=str(i)) for i in range(60)]
         now = self.now.timestamp()
         recent = [dict(type="message", role="user", text="Call", id="msg", ts=now*1000)]
         self.r.hist.page = lambda *args: (recent, False)
@@ -116,7 +115,7 @@ class Check(IsolatedAsyncioTestCase):
         google.return_value = {"tasks":[dict(id=str(i),title="🟢 Call mum",due=d,status=s)
               for i,(d,s) in enumerate([("2029-12-30","completed"),("2029-12-31","needsAction"),
                                          ("2030-01-02","needsAction"),("","needsAction")])]}
-        self.assertEqual(len(h.tasks(None,self.now)),1)
+        self.assertEqual(h.tasks(None,self.now),google.return_value["tasks"])
 
     @patch.object(h, "read")
     def test_delegated_only(self, read):

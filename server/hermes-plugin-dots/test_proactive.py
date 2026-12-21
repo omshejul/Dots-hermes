@@ -146,7 +146,7 @@ class Plans(IsolatedAsyncioTestCase):
         await self.tick(reminders=[dict(source=other,title="Old plan",at="2030-01-05T17:00")])
         self.assertFalse(self.db.execute("SELECT * FROM tasks").fetchall())
         self.assertFalse(i.pending_questions(self.db,self.now))
-        self.a.send.assert_awaited_once_with("owner","Separate item")
+        self.a.send.assert_not_awaited()
         self.context["whatsapp"]=[(True,self.key[9:],"Urgent change")]
         await self.tick()
         self.a.send.assert_awaited_with("owner","Urgent change")
@@ -176,9 +176,8 @@ class Plans(IsolatedAsyncioTestCase):
     async def test_busy_chat_keeps_today_and_latest_message(self):
         for n in range(100):
             latest = self.user(str(n))
-        tasks = h.TaskSnapshot()
-        tasks.rows = [dict(status="needsAction",id=str(n),title=str(n),due="2030-03-12") for n in range(100)]
-        tasks.rows.append(dict(status="needsAction",id="now",title="Today",due="2030-01-05"))
+        tasks = [dict(status="needsAction",id=str(n),title=str(n),due="2030-03-12") for n in range(100)]
+        tasks.append(dict(status="needsAction",id="now",title="Today",due="2030-01-05"))
         self.context.update(tasks=tasks)
         self.now += 300
         await self.tick()
@@ -224,20 +223,20 @@ class Plans(IsolatedAsyncioTestCase):
                 i.ticket_card(dict(self.ticket,**bad),self.now)
 
     async def test_proactive_request_to_verified_private_brief_only_once(self):
-        self.context = {"calendar": []}
         source = "chat:" + h.key(self.user("I have a project management interview this weekend"))
         self.now += 600
         request = dict(source=source, kind="research", brief="Compare public project management interview guides.")
         with patch.object(delegation, "owner_brief", return_value=request) as brief, \
              patch.object(delegation, "start", return_value=("thread","run")) as launch:
-            await self.tick(delegate=source)
+            await self.tick(delegate=source,decision=dict(self.decision,ask_now=False))
+            self.assertIn(self.key, i.pending_questions(self.db,self.now))
             self.assertIn(source, json.loads(self.model.call_args.args[1])["can_delegate"])
             launch.assert_called_once()
             brief.assert_called_once_with(self.home, "I have a project management interview this weekend")
             job = launch.call_args.args[0]
             self.assertEqual(launch.call_args.args[1:], ("research",request["brief"]))
             self.assertFalse(i.drafts(self.db,self.now))
-            self.assertIn(job, i.chat_context(self.db))
+            self.assertNotIn(job, DotsAdapter._channel_prompt(self.a, "owner"))
             self.now += 600
             with patch.object(delegation,"inspect",return_value=("ready","Consider scope and deadlines.")) as read:
                 await self.tick(prepare=dict(source="worker:"+job,kind="brief",title="Interview",
@@ -245,7 +244,7 @@ class Plans(IsolatedAsyncioTestCase):
                 read.assert_called_once_with(job,"thread","run","research")
                 inputs = json.loads(self.model.call_args.args[1])
                 self.assertIn("scope and deadlines",str(inputs["worker_results"]))
-                self.assertNotIn(job, i.chat_context(self.db))
+                self.assertNotIn("scope change", DotsAdapter._channel_prompt(self.a, "owner"))
                 self.assertIn("scope change",str(i.drafts(self.db,self.now)))
                 self.now += 300
                 await self.tick(delegate=source)
@@ -291,7 +290,7 @@ class Plans(IsolatedAsyncioTestCase):
         self.hist.clear_owner()
         self.assertFalse(self.db.execute("SELECT 1 FROM work_jobs").fetchone())
 
-    async def test_independent_assignments_share_a_heartbeat_and_survive_full_draft_slots(self):
+    async def test_independent_assignments_and_drafts_share_a_heartbeat(self):
         self.context = {"calendar": []}
         sources = ["chat:"+h.key(self.user("Plan the " + topic + " comparison"))
                    for topic in ("rail", "museum", "hiking", "cooking")]
@@ -305,7 +304,7 @@ class Plans(IsolatedAsyncioTestCase):
              patch.object(delegation, "inspect", return_value=("pending","")) as poll:
             await self.tick(delegate=[sources[0],sources[0],sources[1],"unknown"])
             self.assertEqual(launch.call_count, 2)
-            self.assertEqual(json.loads(self.model.call_args.args[1])["can_prepare"], [])
+            self.assertCountEqual(json.loads(self.model.call_args.args[1])["can_prepare"], sources)
             self.now += 600
             await self.tick(delegate=sources)
             self.assertEqual(launch.call_count, 4)

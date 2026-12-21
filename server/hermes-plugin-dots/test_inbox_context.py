@@ -83,7 +83,7 @@ class LiveInbox(TestCase):
 
     def test_refresh_failure_leaves_whatsapp_cursor_and_isolates_stale_context(self):
         self.sync.side_effect = subprocess.TimeoutExpired("sync", 30)
-        self.chats = [self.chat("1", "Meet tomorrow at 5?"), self.chat("2", "Hello", "team@g.us"),
+        self.chats = [self.chat("1", "Meet tomorrow at 5?"), self.chat("2", "Movie at eight?", "team@g.us"),
                       self.chat("3", "", "team@g.us", MediaType="document", MediaCaption="Booking cancelled"),
                       self.chat("4", "Forwarded", IsForwarded=True), self.chat("5", "Gone", Revoked=True),
                       self.chat("6", "Handled", "other@lid", FromMe=True), self.chat("7", "Old", "other@lid")]
@@ -91,11 +91,12 @@ class LiveInbox(TestCase):
         self.assertEqual(result["inbox_stale"], ["whatsapp"])
         self.assertEqual(result["inbox_checked"], ["gmail"])
         items = list(result["inbox_context"].values())
-        self.assertEqual(len(items), 2)
+        self.assertEqual(len(items), 3)
         self.assertIn("12:00 IST", items[0])
         self.assertIn("Meet tomorrow", items[0])
         self.assertIn("Rae", items[1])
-        self.assertIn("[attachment] Booking cancelled", items[1])
+        self.assertIn("Movie at eight?", items[1])
+        self.assertIn("[attachment] Booking cancelled", items[2])
 
     def test_answered_superseded_sensitive_and_seen_items_are_excluded(self):
         self.sent = [self.message("answer", threadId="closed", date="2030-03-01 12:45"),
@@ -115,8 +116,8 @@ class LiveInbox(TestCase):
                                 "Booking reference A91BC2 +91 12345 67890") for i in range(15)]
         self.mail["main@example.test"] = [self.message(str(n)) for n in range(9)]
         result = h.live_inbox(self.home, self.now, {}, set())
-        self.assertEqual(result["inbox_partial"], ["whatsapp", "gmail"])
-        self.assertEqual(len(result["inbox_context"]), 18)
+        self.assertEqual(result["inbox_partial"], [])
+        self.assertEqual(len(result["inbox_context"]), 24)
         content = "\n".join(result["inbox_context"].values())
         self.assertIn("15:00", content)
         for private in ("example.test", "A91BC2", "12345", "67890"):
@@ -126,6 +127,12 @@ class LiveInbox(TestCase):
         result = h.live_inbox(self.home, self.now, {"gmail": self.stamp - 3*86400}, set())
         self.assertEqual(result["inbox_partial"], ["gmail"])
         self.assertIn(f"after:{self.stamp-86400}", " ".join(self.read.call_args.args))
+
+    def test_incomplete_mail_read_does_not_advance_its_cursor(self):
+        with patch.object(h,"_mail_search",return_value={"messages": [],"nextPageToken":"partial"}):
+            result = h.live_inbox(self.home, self.now, {}, set())
+        self.assertEqual(result["inbox_checked"], ["whatsapp"])
+        self.assertEqual(result["inbox_partial"], ["gmail"])
 
     def test_held_mail_rechecks_one_item_without_reviving_old_mail_or_rewinding_chat(self):
         self.state.write_text(json.dumps({"second@example.test": {}}))
@@ -148,8 +155,8 @@ class LiveInbox(TestCase):
         cursors = {"whatsapp": self.stamp-1800, "gmail": self.stamp-120}
         result = h.live_inbox(self.home, self.now, cursors, set(), held=held)
         self.assertEqual(next(iter(result["inbox_context"])), held[0])
-        self.assertEqual(len(result["inbox_context"]), 12)
-        self.assertEqual(result["inbox_partial"], ["whatsapp"])
+        self.assertEqual(len(result["inbox_context"]), 13)
+        self.assertEqual(result["inbox_partial"], [])
         self.assertIn(f"after:{self.stamp-120}", " ".join(self.read.call_args.args))
         self.chats = [self.chat("response", "Already handled", FromMe=True), *self.chats[-2:]]
         result = h.live_inbox(self.home, self.now, cursors, set(), held=held)

@@ -203,8 +203,7 @@ class Commitments(IsolatedAsyncioTestCase):
         self.assertFalse(await self.plan([dict(id=key,mode="now",question="Ready?")]))
 
     async def test_no_automatic_overdue_message(self):
-        tasks=h.TaskSnapshot([("2029-01-01","test","Old")])
-        tasks.rows=[dict(id="old",title="Quote",status="needsAction",due="2029-01-01")]
+        tasks=[dict(id="old",title="Quote",status="needsAction",due="2029-01-01")]
         self.assertIsNone(h.choose({"tasks":tasks},h.datetime.fromtimestamp(self.now,h.IST),set(),True))
         await self.plan([],{"tasks":tasks},reminders=[])
         self.assertIn("Quote",self.model.call_args.args[1])

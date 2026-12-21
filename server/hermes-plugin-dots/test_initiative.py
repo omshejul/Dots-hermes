@@ -72,6 +72,12 @@ class Initiative(IsolatedAsyncioTestCase):
         with patch.object(care.time,"time",return_value=self.now), patch.object(care,"allowed") as allowed:
             self.assertFalse(await care.prepare(self.r,False))
             allowed.assert_not_called()
+        rows.append(dict(ts=(self.now-i.DAY)*1000,role="user",text="Afternoons work best."))
+        with patch.object(care.time,"time",return_value=self.now), patch.object(care,"allowed",return_value=True), \
+                patch.object(care,"calendar_context",return_value=[]), patch.object(care,"isolated_reply",return_value="SKIP") as reply:
+            self.assertFalse(await care.prepare(self.r,False))
+            self.assertEqual(json.loads(reply.call_args.args[1])["response_windows"], {"16":[2,0]})
+        rows.pop()
         rows.append(dict(ts=rows[-1]["ts"]+90000,role="user"))
         self.assertEqual(i.response_windows(rows,self.now), {16:[2,1]})
         self.assertEqual(i.response_windows(rows,self.now+30*i.DAY), {})
@@ -119,14 +125,13 @@ class Initiative(IsolatedAsyncioTestCase):
         self.assertEqual(len(i.drafts(self.db,self.now)),1)
         with patch.object(i.time,"time",return_value=self.now):
             self.assertIn(self.item["body"],i.command(self.db,"/drafts",1))
-            self.assertIn(self.item["body"],i.chat_context(self.db))
             i.command(self.db,"/drafts clear",1)
-            self.assertEqual(i.chat_context(self.db),"")
+            self.assertFalse(i.drafts(self.db,self.now))
         self.assertNotIn(self.source,i.planning(self.db,[self.source],None,self.now)["can_prepare"])
         self.r.a.send.assert_not_called()
         self.r.wake.set.assert_not_called()
 
-    def test_bounded_work_and_completed_tasks(self):
+    def test_independent_drafts_and_completed_tasks(self):
         keys = ["task:a","open:b","chat:c","whatsapp:d"]
         def state(active=None):
             return i.planning(self.db,keys,active,self.now)
@@ -136,7 +141,7 @@ class Initiative(IsolatedAsyncioTestCase):
         for source in keys[:3]:
             item = dict(self.item,source=source,title=source)
             i.record(self.db,dict(prepare=item),state(),self.now)
-        self.assertEqual(len(state()["ready"]),2)
+        self.assertEqual(len(state()["ready"]),3)
         self.assertEqual(state()["can_prepare"],[])
         self.assertNotIn("task:a",state({})["ready"])
         self.assertFalse(i.drafts(self.db,self.now+2*i.DAY))
@@ -171,37 +176,3 @@ class Initiative(IsolatedAsyncioTestCase):
         self.assertEqual(a._notify.call_args.args[2],"New check-in from Menaka")
         self.assertTrue(a._push.call_args.args[0]["reminder"])
         self.assertNotIn("Private question",DotsAdapter._room_lines(a,"owner",1))
-
-    def test_ambiguous_dates(self):
-        sent = "2030-01-05T23:00:00Z"
-        def extract(text,kind="direct"):
-            return h.proposed_time("WhatsApp",[sent,kind,text])
-        self.assertEqual(extract("Today 12:30 pm?"),reminders.stamp("2030-01-06T12:30"))
-        self.assertEqual(extract("Tomorrow 17:30"),reminders.stamp("2030-01-07T17:30"))
-        self.assertIsNone(extract("Today 12:30 pm?","group"))
-        for text in ("2 pm", "tomorrow 4", "Today 3 pm or 5 pm?", "Today 3 pm PST", "cancel tomorrow 3 pm"):
-            self.assertIsNone(extract(text))
-
-    @patch.object(h,"read",return_value=dict(thread=dict(status="completed", latestRunId="run"),
-                                           messages=[dict(role="assistant",runId="run")]))
-    @patch.object(h,"gmail",return_value=[])
-    @patch.object(h,"whatsapp")
-    @patch.object(h,"google")
-    def test_reviewed_whatsapp_conflict(self,google,wa,*_):
-        wa.return_value = [("id","Name",[self.day.isoformat(),"direct","Secret tomorrow 9:30 am?"])]
-        db = h.handoff(self.r.home)
-        self.addCleanup(db.close)
-        token = h.prepare(self.r.home,db,self.day)["token"]
-        self.assertNotIn("Secret",str(db.execute("SELECT * FROM batch").fetchall()))
-        h.publish(db,token,"0:change",self.now)
-        rows = h.check_inbox_thread(self.r.home,self.day)
-        google.return_value = dict(events=[dict(status="confirmed",id="x",summary="Private meeting",
-            start=dict(dateTime="2030-01-06T09:00+05:30"),end=dict(dateTime="2030-01-06T10:00+05:30"))])
-        rows["calendar"]=h.calendar(None,self.day)
-        self.assertEqual(rows["calendar"],[])
-        h.flag_conflicts(rows)
-        body = h.choose(rows,self.day,set(),True)[1]
-        self.assertIn("busy",body)
-        self.assertNotIn("Secret",body)
-        self.assertNotIn("Private meeting",body)
-        self.assertIsNone(h.choose(rows,self.day,{"id"},True))
