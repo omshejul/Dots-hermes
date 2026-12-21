@@ -44,7 +44,10 @@ class OfflineFixture : Application() {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk=[35], application=OfflineFixture::class, qualifiers="w390dp-h820dp-mdpi")
+// Cold launch needs its own Robolectric sandbox. Other activities initialize the process-wide
+// agent registry before this fixture can seed its saved account.
+@Config(sdk=[35], application=OfflineFixture::class, qualifiers="w390dp-h820dp-mdpi",
+    instrumentedPackages = ["app.dotshermes.data.gateway.OfflineFixture"])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class OfflineLaunchTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
