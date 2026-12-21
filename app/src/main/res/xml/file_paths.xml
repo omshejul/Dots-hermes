@@ -5,4 +5,5 @@
     <files-path name="voice" path="voice/" />
     <cache-path name="downloads" path="voice/" />
     <cache-path name="camera" path="camera/" />
+    <cache-path name="cards" path="cards/" />
 </paths>

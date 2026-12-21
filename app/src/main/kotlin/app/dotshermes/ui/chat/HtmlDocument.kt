@@ -18,7 +18,7 @@ internal fun MdBlock.Code.htmlPreviewMode(): HtmlPreviewMode? {
 
 internal const val MAX_HTML_BYTES = 128 * 1024
 internal const val MIN_HTML_HEIGHT = 80
-private const val MAX_HTML_HEIGHT = 20_000
+internal const val MAX_HTML_HEIGHT = 20_000
 
 // The outer page can report a bounded measurement. No app object is exposed to JavaScript.
 internal fun htmlHeight(title: String?): Int? =

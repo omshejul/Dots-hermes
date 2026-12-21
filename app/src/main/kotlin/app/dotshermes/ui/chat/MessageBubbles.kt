@@ -54,6 +54,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -366,7 +367,15 @@ private fun TextBubble(
     }
 
     var bounds by remember { mutableStateOf(Rect.Zero) }
-    fun openMenu() = onMenu(MessageTarget(message, text, bounds))
+    var copyCard by remember(message.id) { mutableStateOf<CardCopy?>(null) }
+    fun openMenu() {
+        // A failed automatic preview must never silently copy its source for WhatsApp.
+        val isCard = copyCard != null || html && blocks?.any {
+            it is MdBlock.Code && it.htmlPreviewMode() == HtmlPreviewMode.Render
+        } == true
+        val image = if (isCard) suspend { checkNotNull(copyCard).invoke() } else null
+        onMenu(MessageTarget(message, text, bounds, image))
+    }
 
     // Overlap only the bubble's bottom padding. Reserve the rest of the badge's measured height.
     Column(
@@ -411,6 +420,9 @@ private fun TextBubble(
                 val collapsed = long && !expanded
                 when {
                     literal -> Text(body, style = MaterialTheme.typography.bodyLarge, color = ink)
+                    blocks != null && html -> CompositionLocalProvider(
+                        LocalCardMenu provides CardMenu(::openMenu) { copyCard = it },
+                    ) { MarkdownText(blocks, colors, message.id) }
                     blocks != null && !collapsed -> MarkdownText(blocks, colors, message.id)
                     else -> {
                         val value = remember(body, blocks, ink, collapsed) {

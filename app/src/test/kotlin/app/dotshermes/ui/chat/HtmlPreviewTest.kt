@@ -1,6 +1,7 @@
 package app.dotshermes.ui.chat
 
 import android.app.Application
+import android.content.ClipboardManager
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
@@ -14,7 +15,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.core.view.descendants
+import app.dotshermes.R
+import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.MessageContent
+import app.dotshermes.data.model.Sender
 import app.dotshermes.ui.theme.DotPalettes
 import app.dotshermes.ui.theme.DotsTheme
 import app.dotshermes.ui.theme.Ink
@@ -27,6 +31,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowToast
+import java.time.Instant
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w360dp-h740dp-mdpi")
@@ -39,6 +45,39 @@ class HtmlPreviewTest {
     private lateinit var root: View
 
     private fun webViews() = (root.rootView as ViewGroup).descendants.filterIsInstance<WebView>().toList()
+
+    @Test fun mixedReplyOpensActionsFromTheCardAndNeverFallsBackToHtmlOnCaptureFailure() {
+        val text = "Before\n\n~~~html-preview\n$sample\n~~~\n\nAfter"
+        val message = ChatMessage("estimate", Sender.Agent, MessageContent.Text(text), Instant.EPOCH)
+        val nav = ChatNavigation(null, "owner")
+        var target by mutableStateOf<MessageTarget?>(null)
+        ui.setContent {
+            root = LocalView.current
+            DotsTheme(DotPalettes.Sky) {
+                val scope = rememberCoroutineScope()
+                MessageRow(0, ChatRow.Bubble(message, false, false, true, false), {}, {}, {},
+                    onMenu = { target = it }, onReply = {}, replySource = null, agentName = "Menaka",
+                    nav = nav, timeReveal = remember { TimestampReveal(scope, 80f) })
+                target?.let { MessageActions(it, nav, { target = null }, {}, onReply = {}) }
+            }
+        }
+        val clipboard = root.context.getSystemService(ClipboardManager::class.java)
+        ui.runOnIdle {
+            val view = webViews().single()
+            // Robolectric stubs WebView.performLongClick, so dispatch to its installed listener.
+            assertTrue(shadowOf(view).onLongClickListener.onLongClick(view))
+            assertNotNull(target?.copyCard)
+        }
+        ui.onNodeWithText("Copy").performClick()
+        ui.runOnIdle { assertEquals(text, clipboard.primaryClip!!.getItemAt(0).text) }
+        ui.onNodeWithText("Before").performTouchInput { longClick() }
+        ui.runOnIdle { assertNotNull(target?.copyCard) }
+        ui.onNodeWithText("Copy for WhatsApp").performClick()
+        ui.runOnIdle {
+            assertEquals(root.context.getString(R.string.html_copy_failed), ShadowToast.getTextOfLatestToast())
+            assertEquals(text, clipboard.primaryClip!!.getItemAt(0).text)
+        }
+    }
 
     @Test fun plainHtmlNeedsATapAndCanReturnToCopyableSource() {
         ui.setContent {

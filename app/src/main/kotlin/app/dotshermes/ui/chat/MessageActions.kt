@@ -1,6 +1,7 @@
 package app.dotshermes.ui.chat
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -42,14 +43,16 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import app.dotshermes.R
 import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.MessageContent
 import app.dotshermes.data.model.Sender
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-data class MessageTarget(val message: ChatMessage, val text: String, val bounds: Rect) {
+data class MessageTarget(val message: ChatMessage, val text: String, val bounds: Rect, val copyCard: CardCopy? = null) {
     val lift = Animatable(0f)
 }
 
@@ -75,15 +78,29 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
         focus.clearFocus()
         progress.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
     }
-    fun close(action: () -> Unit = {}) {
+    fun finish(copyCard: CardCopy? = null, action: () -> Unit = {}) {
         if (closing) return
         closing = true
         scope.launch {
+            if (copyCard != null) {
+                val copied = try {
+                    copyCard()
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                } catch (_: OutOfMemoryError) {
+                    false
+                }
+                if (!copied) Toast.makeText(context, R.string.html_copy_failed, Toast.LENGTH_SHORT).show()
+            }
             progress.animateTo(0f, tween(155, easing = FastOutLinearInEasing))
             onDismiss()
             action()
         }
     }
+    fun close(action: () -> Unit = {}) = finish(action = action)
     fun copy(value: String) = close { clipboard.setText(AnnotatedString(value)) }
     if (confirming && onDelete != null) AlertDialog(
         onDismissRequest = { confirming = false },
@@ -170,7 +187,7 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
                                 }
                             }
                         }
-                        Text(target.text, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                        if (target.copyCard == null) Text(target.text, maxLines = 4, overflow = TextOverflow.Ellipsis,
                             color = if (outgoing) palette.onBase else Ink.Primary, style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.widthIn(max = 296.dp).graphicsLayer {
                                 alpha = (progress.value * 3f).coerceAtMost(1f)
@@ -182,7 +199,8 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
                             if (original != null) {
                                 Action("Copy", Icons.Rounded.ContentCopy) { copy(original) }
                                 if (!outgoing) Action("Copy for WhatsApp", Icons.Rounded.Forum) {
-                                    copy(whatsAppText(original))
+                                    if (target.copyCard != null) finish(copyCard = target.copyCard)
+                                    else copy(whatsAppText(original))
                                 }
                                 Action("Select text", Icons.Rounded.SelectAll) { selecting = true }
                                 Action("Share", Icons.Rounded.Share) {

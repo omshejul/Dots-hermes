@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -27,11 +28,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import app.dotshermes.ui.theme.Ink
 import kotlinx.coroutines.delay
+
+// Only the rendered inline frame in a chat bubble participates in message actions.
+internal typealias CardCopy = suspend () -> Unit
+internal class CardMenu(val open: () -> Unit, val bind: (CardCopy?) -> Unit)
+internal val LocalCardMenu = compositionLocalOf<CardMenu?> { null }
 
 // WebView does not handle navigation, downloads, file selection or permission prompts for previews.
 internal class PreviewClient(private val onFailure: () -> Unit) : WebViewClient() {
@@ -95,6 +103,7 @@ internal fun HtmlFrame(document: String, onFailure: () -> Unit, zoom: Int? = nul
     val scrolls by rememberUpdatedState((measured ?: 0) > maxHeight)
     var browser by remember { mutableStateOf<WebView?>(null) }
     val fail by rememberUpdatedState(onFailure)
+    val menu by rememberUpdatedState(LocalCardMenu.current.takeIf { zoom == null })
 
     // A hung page, old renderer or unavailable system WebView must leave source and copy usable.
     LaunchedEffect(Unit) {
@@ -118,6 +127,13 @@ internal fun HtmlFrame(document: String, onFailure: () -> Unit, zoom: Int? = nul
                 val view = WebView(context)
                 holder.addView(view)
                 view.configurePreview({ measured = it }, { fail() })
+                menu?.let { card ->
+                    view.setOnLongClickListener {
+                        menu?.open()
+                        true
+                    }
+                    card.bind { view.copyCardImage(checkNotNull(measured), Ink.AgentBubble.toArgb()) }
+                }
                 view.setOnTouchListener { target, event ->
                     if (event.actionMasked == MotionEvent.ACTION_DOWN && scrolls) {
                         target.parent.requestDisallowInterceptTouchEvent(true)
@@ -132,6 +148,7 @@ internal fun HtmlFrame(document: String, onFailure: () -> Unit, zoom: Int? = nul
             holder
         },
         onRelease = { holder ->
+            menu?.bind(null)
             val view = holder.getChildAt(0) as? WebView
             holder.removeAllViews()
             view?.destroy()

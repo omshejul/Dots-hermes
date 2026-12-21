@@ -5,4 +5,5 @@
     <string name="html_zoom_in">Agrandir</string>
     <string name="html_zoom_out">Réduire</string>
     <string name="html_unavailable">Aperçu indisponible</string>
+    <string name="html_copy_failed">Impossible de copier l’image. Réessayez.</string>
 </resources>
