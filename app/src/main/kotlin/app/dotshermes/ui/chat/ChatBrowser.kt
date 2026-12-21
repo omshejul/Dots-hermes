@@ -242,8 +242,8 @@ internal fun ChatBrowser(
         opened?.let { (id, file) ->
             val message = messages.find { it.id == id } ?: return@let
             val attachment = message.content as? MessageContent.File
-            val mime = attachment?.mime ?: "audio/mp4"
-            AttachmentViewer(file, attachment?.name ?: "Voice message", mime,
+            val (name, mime) = message.attachmentInfo ?: return@let
+            AttachmentViewer(file, name, mime,
                 external = { attachments?.open(file, mime) }, historyAgent = attachments?.historyAgent,
                 receivedFile = attachment.takeIf { message.sender == Sender.Agent }) { opened = null }
         }

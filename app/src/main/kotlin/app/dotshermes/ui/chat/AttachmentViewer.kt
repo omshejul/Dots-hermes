@@ -4,10 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.widget.MediaController
-import android.widget.Toast
 import android.widget.VideoView
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -32,7 +29,6 @@ import app.dotshermes.attach.formatSize
 import app.dotshermes.data.model.MessageContent
 import app.dotshermes.ui.theme.Ink
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.zip.ZipFile
@@ -49,20 +45,15 @@ internal fun AttachmentViewer(
     close: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime.ifBlank { "application/octet-stream" })) { uri ->
-        if (uri != null) scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching { requireNotNull(context.contentResolver.openOutputStream(uri)).use { out -> file.inputStream().use { it.copyTo(out) } } }.isSuccess
-            }
-            if (ok && historyAgent != null) app.dotshermes.device.PhoneHistory.save(context, "file_saved", name, historyAgent)
-            Toast.makeText(context, if (ok) "Saved" else "Couldn’t save file", Toast.LENGTH_SHORT).show()
-        }
-    }
+    val export = rememberAttachmentExport(historyAgent)
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(Ink.Surface).systemBarsPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(name, Modifier.weight(1f), color = Ink.Primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.weight(1f)) {
+                    Text(name, color = Ink.Primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (captionBar == null) Text(formatSize(context, file.length()), color = Ink.Secondary,
+                        style = MaterialTheme.typography.labelSmall)
+                }
                 TextButton(onClick = close) { Text("Close") }
             }
             val ext = name.substringAfterLast('.', "").lowercase()
@@ -135,9 +126,9 @@ internal fun AttachmentViewer(
             }
             if (captionBar != null) {
                 if (previewReady && !failed) captionBar()
-            } else Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(formatSize(context, file.length()), Modifier.weight(1f), color = Ink.Secondary)
-                TextButton(onClick = { save.launch(name.substringAfterLast('/')) }) { Text("Save") }
+            } else Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                AttachmentButtons { export(it, name, mime) { file } }
                 if (external != null) TextButton(onClick = external) { Text("Open with") }
             }
         }

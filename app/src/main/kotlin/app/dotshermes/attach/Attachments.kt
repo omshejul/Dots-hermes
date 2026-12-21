@@ -29,6 +29,14 @@ internal class AttachmentTooLarge : java.io.IOException()
 private val unsafeName = Regex("""[/\\\p{Cc}\p{Cf}]""")
 private val contentType = Regex("""[a-z0-9.+_-]+/[a-z0-9.+_-]+""")
 
+internal fun safeAttachmentName(value: String, fallback: String): String =
+    value.substringAfterLast('/').substringAfterLast('\\').replace(unsafeName, "_").trim(' ', '.')
+        .takeIf { it.isNotBlank() && it.toByteArray().size <= 240 } ?: fallback
+
+internal fun attachmentMime(value: String?): String =
+    value?.substringBefore(';')?.trim()?.lowercase()?.takeIf { it.length <= 127 && contentType.matches(it) }
+        ?: "application/octet-stream"
+
 /**
  * Pièces jointes côté appareil : copie des fichiers choisis dans le stockage privé (le contenu
  * d'un `content://` peut disparaître), aperçus d'images et ouverture dans l'app adaptée.
@@ -63,14 +71,12 @@ class Attachments(private val context: Context) {
             if (c.moveToFirst()) {
                 val size = c.getColumnIndex(OpenableColumns.SIZE)
                 val index = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (index >= 0) name = c.getString(index).orEmpty().take(120).replace(unsafeName, "_").trim(' ', '.')
-                    .takeIf { it.isNotBlank() && it.toByteArray().size <= 240 } ?: fallback
+                if (index >= 0) name = safeAttachmentName(c.getString(index).orEmpty().take(120), fallback)
                 onName(name)
                 if (size >= 0 && !c.isNull(size) && c.getLong(size) > MAX_ATTACHMENT_BYTES) throw AttachmentTooLarge()
             }
         }
-        val mime = resolver.getType(uri)?.lowercase()?.takeIf { it.length <= 127 && contentType.matches(it) }
-            ?: "application/octet-stream"
+        val mime = attachmentMime(resolver.getType(uri))
         val dir = File(root, UUID.randomUUID().toString())
         if (!dir.mkdirs()) throw java.io.IOException()
         val target = File(dir, name)

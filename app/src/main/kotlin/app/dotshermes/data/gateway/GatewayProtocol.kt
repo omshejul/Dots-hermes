@@ -260,7 +260,18 @@ internal object GatewayProtocol {
                         ticketUntil = ticketUntil(event),
                     )
                 } else if (event.optString("kind") == "voice") {
+                    val mime = event.optString("mime").ifBlank { "audio/mp4" }
+                    val extension = when (mime.substringBefore(';').lowercase()) {
+                        "audio/ogg", "application/ogg", "audio/opus" -> "ogg"
+                        "audio/mpeg" -> "mp3"
+                        "audio/wav", "audio/x-wav" -> "wav"
+                        "audio/aac" -> "aac"
+                        "audio/webm" -> "webm"
+                        else -> "m4a"
+                    }
                     MessageContent.Voice(
+                        name = event.optString("name").ifBlank { "Voice message.$extension" },
+                        mime = mime,
                         durationMs = event.optLong("duration_ms"),
                         waveform = event.optJSONArray("waveform").floats(),
                         transcript = event.optString("transcript").takeIf { it.isNotBlank() },

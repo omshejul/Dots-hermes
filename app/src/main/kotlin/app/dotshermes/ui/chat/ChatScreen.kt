@@ -215,6 +215,7 @@ fun ChatScreen(
     val prefs = Dictation.prefs(context)
     val scope = rememberCoroutineScope()
     var uploading by remember { mutableStateOf(false) }
+    val export = key(agent, activeChat) { rememberChatExport(attachments) }
     var menu by remember(agent, activeChat) { mutableStateOf<MessageTarget?>(null) }
     var followUp by remember(agent, activeChat) { mutableStateOf<Pair<ChatMessage, FollowUp>?>(null) }
     val repo = remember(agent, connection?.demo) { agent?.takeUnless { connection?.demo == true }?.let(AppContainer.agents::repo) }
@@ -612,6 +613,7 @@ fun ChatScreen(
                                     onToggleVoice = { voice.onToggle(row.message.id) },
                                     onSeekVoice = { fraction -> voice.onSeek(row.message.id, fraction) },
                                     attachments = attachments,
+                                    onExport = export,
                                     onTakeover = onTakeover,
                                 )
                             }
@@ -792,7 +794,7 @@ fun ChatScreen(
         menu?.let { target ->
             val owner = agent
             val seq = target.message.seq
-            MessageActions(target, nav,
+            MessageActions(target, nav, onExport = export,
                 onFollowUp = if (state.room.isNotEmpty() || committing || uploading) null
                     else ({ followUp = target.message to it }),
                 onReport = if (onReport == null || target.message.speaker != null) null else ({ onReport(target.message) }),

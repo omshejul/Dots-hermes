@@ -4,6 +4,7 @@
     <files-path name="attachments" path="attachments/" />
     <files-path name="voice" path="voice/" />
     <cache-path name="downloads" path="voice/" />
+    <cache-path name="agent_downloads" path="agents/" />
     <cache-path name="camera" path="camera/" />
     <cache-path name="cards" path="cards/" />
 </paths>

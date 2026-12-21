@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -67,6 +68,7 @@ private val quickReactions = listOf("❤️", "👍", "👎", "😂", "😮", "�
 
 @Composable
 internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismiss: () -> Unit, onReact: (String) -> Unit,
+                   onExport: ExportAttachment? = null,
                    onDelete: (() -> Unit)? = null, onReport: (() -> Unit)? = null,
                    onFollowUp: ((FollowUp) -> Unit)? = null, onReply: () -> Unit) {
     var confirming by remember(target) { mutableStateOf(false) }
@@ -208,6 +210,10 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
                             Action("Reply", Icons.AutoMirrored.Rounded.Reply) { close(onReply) }
                             target.expandCard?.let { expand ->
                                 Action(stringResource(R.string.html_fullscreen), Icons.Rounded.Fullscreen) { close(expand) }
+                            }
+                            if (onExport != null && target.message.attachmentInfo != null) {
+                                Action("Save", Icons.Rounded.Download) { close { onExport(target.message, ExportAction.Save) } }
+                                Action("Share", Icons.Rounded.Share) { close { onExport(target.message, ExportAction.Share) } }
                             }
                             if (original != null) {
                                 Action("Copy", Icons.Rounded.ContentCopy) { copy(original) }

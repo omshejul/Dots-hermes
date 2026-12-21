@@ -46,6 +46,8 @@ sealed interface MessageContent {
         val waveform: List<Float>,
         val localPath: String? = null,
         val transcript: String? = null,
+        val name: String = "Voice message.m4a",
+        val mime: String = "audio/mp4",
     ) : MessageContent
 
     /** Pièce jointe (photo, PDF, vidéo…) dans un sens ou dans l'autre, avec sa légende éventuelle. */

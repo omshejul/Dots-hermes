@@ -618,7 +618,10 @@ class GatewayChatRepository(
         val file = message.content as? MessageContent.File
         if (file?.ticketUntil != null) return ticketFile(message, file, manual = true)
         val (localPath, cacheName, isVoice) = when (val c = message.content) {
-            is MessageContent.Voice -> Triple(c.localPath, "${message.remoteId}.m4a", true)
+            is MessageContent.Voice -> {
+                val ext = c.name.substringAfterLast('.', "").takeIf { it.matches(Regex("[a-zA-Z0-9]{1,10}")) } ?: "m4a"
+                Triple(c.localPath, "${message.remoteId}.$ext", true)
+            }
             is MessageContent.File -> Triple(c.localPath, "${message.remoteId}-${c.name.replace('/', '_')}", false)
             else -> return null
         }
@@ -626,6 +629,8 @@ class GatewayChatRepository(
         val remoteId = message.remoteId ?: return null
         val cached = File(audioCacheDir, cacheName)
         if (cached.exists()) return cached
+        // Previous builds cached every voice format under .m4a. Keep those notes available offline.
+        if (isVoice) File(audioCacheDir, "$remoteId.m4a").takeIf { it.isFile }?.let { return it }
         if (message.sender == Sender.User && message.seq != null) {
             val path = withContext(serial) { local?.mediaPath(message.seq) }
             path?.let { File(it) }?.takeIf { it.isFile }?.let { return it }
