@@ -165,13 +165,11 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
             if source not in active and task:
                 commitments.finish(db, task, "completed" if source in completed else "no_longer_relevant", now)
                 db.execute("DELETE FROM planned WHERE source=?", (source,))
-    for name in ("whatsapp", "gmail", "delegated"):
-        for flag, ident, text in results.get(name, [])[:8]:
-            if ident in seen or (name != "delegated" and flag):
-                continue
-            ref = name+":"+ident
-            if ref not in held and ref not in closed and ref not in results.get("reviewed_inbox", inbox):
-                candidates[ref] = text[:300]
+    # Inbox summaries are for urgent alerts and planner failures. Reintroducing them
+    # as reminder candidates after the live cursor advances would undo a quiet decision.
+    for _, ident, text in results.get("delegated", [])[:8]:
+        if ident not in seen:
+            candidates["delegated:"+ident] = text[:300]
     lookback, eligible, replies = [], {}, {}
     db.execute("DELETE FROM commitments WHERE state IN ('completed','no_longer_relevant') AND changed<=?", (now-86400,))
     topics = commitments.snapshot(db, now, closed=True)
@@ -325,7 +323,7 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
             if not db.execute("INSERT OR IGNORE INTO planned VALUES (?,?,?)", (source, ident, now)).rowcount:
                 continue
             db.execute("INSERT INTO tasks(id,title,due,priority,explicit,next) VALUES(?,?,?,1,1,?)", (ident,title,due,due))
-            if ":" in source and source.split(":")[0] in ("whatsapp","gmail","delegated"):
+            if source.startswith("delegated:"):
                 db.execute("INSERT OR IGNORE INTO heartbeat_seen VALUES (?,?)", (source.split(":",1)[1], now))
         except Exception:
             db.execute("ROLLBACK TO plan_reminder")
@@ -811,7 +809,7 @@ async def tick(r):
                 unlock.take(db, int(time.time()))
                 return
             selected = await asyncio.to_thread(review_live_inbox, r.home, now, inbox, held)
-            results = dict(results, inbox_context=selected, reviewed_inbox=set(inbox))
+            results = dict(results, inbox_context=selected)
         if not await asyncio.to_thread(allowed):
             unlock.take(db, int(time.time()))
             return

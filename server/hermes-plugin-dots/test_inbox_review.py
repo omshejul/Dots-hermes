@@ -47,6 +47,10 @@ class InboxReview(IsolatedAsyncioTestCase):
         self.assertNotIn("Lunch tomorrow?", str(logs.output))
         self.assertEqual(self.cursors(), {"gmail": self.now, "whatsapp": self.now})
         self.assertEqual(self.guard.call_count, 2)
+        # The handoff can outlive the messages returned by the direct read.
+        self.results["inbox_context"] = {}
+        await h.tick(self.r)
+        self.assertNotIn("Duplicate summary", self.model.call_args.args[1])
         self.r.a.send.assert_not_awaited()
 
     @patch.object(h, "google")
