@@ -92,9 +92,8 @@ class Check(IsolatedAsyncioTestCase):
                     context_only={}, worker_results={}, work_review_unlisted={}, inbox={mail: "Hi"},
                     held_questions={mail: "Reply?"}, lookback=evidence, can_delegate=[chat],
                     can_prepare=[task, chat, mail], can_catch_up=[chat], update_sources=[chat])
-        payload, originals = h._planner_input(**data)
-        compact = h.json.loads(payload)
-        self.assertLess(len(payload), len(h.json.dumps(data)))
+        compact, originals = h._planner_input(**data)
+        self.assertLess(len(h.json.dumps(compact)), len(h.json.dumps(data)))
         self.assertEqual(compact["lookback"][0][2], task)
         self.assertEqual(compact["lookback"][1], evidence[1])
         t, c, m = compact["can_prepare"]

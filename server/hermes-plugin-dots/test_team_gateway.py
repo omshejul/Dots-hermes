@@ -70,7 +70,22 @@ class TeamGateway(IsolatedAsyncioTestCase):
         await self.signal()
         self.assertFalse(self.team.wakes)
 
+    async def test_only_the_final_plan_is_applied_after_a_requested_opinion(self):
+        self.phone["routines"] = None
+        inbox = {"gmail-main:" + h.key("invite"): "Meeting tomorrow"}
+        self.reply.side_effect = [json.dumps(dict(consult="work", next_minutes=5)),
+                                  json.dumps(dict(source="gmail:1", priority="next", finding="Check timing.")),
+                                  json.dumps(dict(consult="planning", next_minutes=120))]
+        await h.plan(self.r, {"inbox_context":inbox}, [], self.now)
+        self.assertEqual([c.kwargs["stage"] for c in self.reply.call_args_list],
+                         ["heartbeat", "specialist_work", "heartbeat"])
+        self.assertEqual(self.schedule.minutes, 120)
+        final = json.loads(self.reply.call_args.args[1])
+        self.assertNotIn("consult_options", final)
+        self.assertEqual(final["private_findings"][0]["role"], "work")
+
     async def test_revoke_in_flight_leaves_no_decision(self):
+        await self.signal()
         def revoke(*args, **kwargs):
             self.phone["routines"] = None
             return self.answer(*args, **kwargs)

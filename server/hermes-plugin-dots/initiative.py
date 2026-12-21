@@ -70,7 +70,8 @@ def planning(db, candidates, active, now, *, context=()):
     ready = drafts(db, now)
     known = {row[0] for row in db.execute("SELECT source FROM preparations")}
     eligible = [s for s in candidates if s.startswith(("task:", "chat:", "event:", "open:")) and s not in known]
-    eligible.extend(s for s in context if s not in known)
+    eligible.extend(s for s in context if s not in known
+                    and not (s.startswith("gmail-") and "gmail:" + s.partition(":")[2] in known))
     return dict(ready={k:v.splitlines()[0] for k,v in ready.items()}, can_prepare=eligible)
 
 

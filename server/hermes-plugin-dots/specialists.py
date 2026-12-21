@@ -1,6 +1,6 @@
 """Private, serial Sol advisers. Only the central planner or the owner conversation can act."""
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime
 import hashlib
 import json
 import logging
@@ -10,27 +10,10 @@ import time
 
 from . import heartbeat, reminder_voice
 from .delegation import PRIVATE, UsageSkipped
+from .place_bridge import SPECIALISTS
 from .reminders import IST
 
 log = logging.getLogger(__name__)
-# Minute-of-day opportunities in IST. Changed evidence can bring a review forward.
-SLOTS = {
-    "care": (480, 1200),
-    "auditor": (0, *range(480, 1321, 120)),
-    "work": range(540, 1081, 30),
-    "personal": (480, 780, 1080, 1260),
-    "planning": (420, 1200),
-}
-
-
-def next_slot(role, now):
-    local = datetime.fromtimestamp(now, IST)
-    day = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    for minute in SLOTS[role]:
-        at = (day + timedelta(minutes=minute)).timestamp()
-        if at > now:
-            return int(at)
-    return int((day + timedelta(days=1, minutes=SLOTS[role][0])).timestamp())
 
 
 def low(battery):
@@ -87,7 +70,7 @@ def public_route(route, text):
         return dict(origin=origin, destination=destination, mode=mode)
 
 
-def packets(data, failures):
+def packets(data, failures, *, battery=True):
     """Project existing planner evidence onto the five questions. Never distribute draft bodies."""
     items = {**data["sources"], **data["context_only"]}
     tasks = {k:v for k,v in items.items() if k.startswith("task:")}
@@ -96,7 +79,9 @@ def packets(data, failures):
     owner = {ref:text for _,ref,text in data["lookback"][-12:] if ref.startswith("chat:")}
     dialogue = {f"turn:{i}":row for i,row in enumerate(data["lookback"][-8:])}
     routine = data.get("routines", {})
-    care = {k:routine for k in items if k.startswith(("routine:", "battery:"))}
+    if not battery:
+        routine = {k:v for k,v in routine.items() if k != "battery_now"}
+    care = {k:routine for k in items if k.startswith("routine:") or (battery and k.startswith("battery:"))}
     if not care and routine:
         care["context:routines"] = routine
     if data["wake_reason"]:
@@ -151,11 +136,10 @@ class Team:
             self.after[role] = now + (1800 if role == "care" else 300)
             self.changed.set()
 
-    def due(self, last, now):
-        times = [next_slot(role, last or now) for role in SLOTS]
-        times.extend(self.wakes.values())
+    def due(self, last):
+        times = list(self.wakes.values())
         times.extend(t for t, in self.db.execute("SELECT revisit FROM specialist_sessions WHERE revisit>?", (last,)))
-        return min(times)
+        return min(times, default=float("inf"))
 
     def rechecks(self, now):
         """Ask the existing inbox reader to refresh only the opaque references due for review."""
@@ -195,16 +179,25 @@ class Team:
         if valid():
             return parse(raw, packet["evidence"], role)
 
-    async def review(self, r, data, originals, failures, now, valid, *, trip=None):
+    async def review(self, r, data, originals, failures, now, valid, *, trip=None, requested=None):
         """Stage receipts until Menaka has actually received the findings."""
         findings, receipts = [], []
-        local = datetime.fromtimestamp(now, IST)
-        for role, evidence in packets(data, failures).items():
+        for role, evidence in packets(data, failures, battery=requested != "care").items():
+            if (requested and role != requested) or not valid():
+                continue
+            _, signature, revisit, reviews = self.session(role, now)
+            due = 0 < revisit <= now
+            event = self.wakes.get(role, now+1) <= now
             if role == "planning" and trip:
                 evidence.update(trip)
-            if not evidence or not valid():
+                trip_id = digest(originals[next(iter(trip))])
+                event |= signature != trip_id
+                signature = trip_id
+            if not evidence or not (requested or due or event):
                 continue
-            previous, old, revisit, reviews = self.session(role, now)
+            if role == "care" and event and not due and not low(data.get("routines", {}).get("battery_now", {})):
+                self.wakes.pop(role, None)
+                continue
             # Turn-local aliases can change on every heartbeat. Compare the underlying references.
             if role == "auditor":
                 for k, value in evidence.items():
@@ -215,23 +208,6 @@ class Team:
             for k, value in evidence.items():
                 if k.startswith(("meeting:", "topic:", "turn:", "failure:")):
                     refs[k] = digest(value)
-            if role == "care":
-                # Do not retain device observations or their fingerprints.
-                signature = ""
-                changed = low(data.get("routines", {}).get("battery_now", {})) or data["wake_reason"]
-            else:
-                signature = digest({refs[k]:v for k,v in evidence.items()})
-                changed = old != signature
-            due = 0 < revisit <= now
-            slot = previous and next_slot(role, previous) <= now
-            event = self.wakes.get(role, now+1) <= now
-            if not (event or due or changed or (role == "care" and (slot or not previous)) or
-                    (slot and (role == "auditor" or datetime.fromtimestamp(previous, IST).date() != local.date()))):
-                continue
-            if role == "work" and not (event or due or 9 <= local.hour < 19 or data["inbox"]):
-                continue
-            if not (event or due or slot) and previous > now-900:
-                continue
             packet = dict(now=data["now"], evidence=evidence, busy=data["busy"],
                           previous=[dict(at=datetime.fromtimestamp(x["at"], IST).isoformat(), priority=x["priority"],
                                          source=k) for x in reviews for k,v in refs.items() if v == x["ref"]])
@@ -263,18 +239,13 @@ class Team:
                     at = now + 60*result["revisit_minutes"]
                     revisit = min(revisit or at, at)
                     original = originals.get(result["source"])
-                    if original and re.fullmatch(r"(gmail|whatsapp):[a-f0-9]{64}", original):
+                    if original and heartbeat.INBOX_REF.fullmatch(original):
                         reviews[-1]["watch"] = original
                 if result["priority"] != "note":
                     findings.append(dict(role=role, **result))
             receipts.append((role, now, signature, revisit, json.dumps(reviews[-4:])))
             if result and result["priority"] == "now":
                 break
-        if findings and findings[-1]["priority"] == "now":
-            reviewed = {role for role, *_ in receipts}
-            for other, at in self.wakes.items():
-                if at <= now and other not in reviewed:
-                    self.wakes[other] = now + 180
         return findings, receipts
 
     def accept(self, receipts):
@@ -286,7 +257,7 @@ class Team:
 
 async def consult(r, role, brief, valid):
     team = r.a.heartbeat_schedule.team
-    if role not in SLOTS or not team:
+    if role not in SPECIALISTS or not team:
         return None
     packet = dict(now=datetime.now(IST).isoformat(), direct=True, evidence={"brief":brief})
     async with team.lock:

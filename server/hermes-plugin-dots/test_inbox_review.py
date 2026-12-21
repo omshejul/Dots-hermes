@@ -75,7 +75,8 @@ class InboxReview(IsolatedAsyncioTestCase):
     async def test_held_and_changed_evidence_survives_empty_selection(self):
         self.large_batch()
         self.db.execute("INSERT INTO decisions VALUES (?,?,?,0)", ("whatsapp:plan", "Lunch?", self.now+900))
-        self.inbox.update({"gmail:update": "Venue changed", "whatsapp:gone": "Cancelled"})
+        mailbox = "gmail-" + h.key("second@example.test")[:12]
+        self.inbox.update({mailbox + ":" + h.key(mailbox, "update"): "Venue changed", "whatsapp:gone": "Cancelled"})
         self.model.side_effect = ["[]", "{}"]
         await h.tick(self.r)
         review, plan = self.model.call_args_list
@@ -85,7 +86,9 @@ class InboxReview(IsolatedAsyncioTestCase):
         self.assertTrue(review.kwargs["tools_off"])
         self.assertEqual(len(json.loads(review.args[1])["rows"]), len(self.inbox))
         self.assertNotIn("whatsapp:plan", review.args[1])
-        self.assertEqual(set(json.loads(plan.args[1])["inbox"]), {"whatsapp:plan","gmail:update","whatsapp:gone"})
+        self.assertNotIn(mailbox, review.args[1])
+        self.assertNotIn(mailbox, plan.args[1])
+        self.assertEqual(set(json.loads(plan.args[1])["inbox"]), {"whatsapp:plan","gmail:1","whatsapp:gone"})
 
     async def test_bad_selection_and_timeout_use_local_rows_without_retry(self):
         self.large_batch()

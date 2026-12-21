@@ -57,8 +57,8 @@ class LiveInbox(TestCase):
         self.assertEqual(result["inbox_checked"], ["whatsapp", "gmail", second])
         self.assertEqual(result["inbox_unavailable"], ["gmail-" + h.key("offline@example.test")[:12]])
         contexts = result["inbox_context"]
-        self.assertIn("calendar invite attached", contexts["gmail:" + h.key("gmail", "same")])
-        self.assertIn("moved to Friday", contexts["gmail:" + h.key(second, "same")])
+        self.assertIn("calendar invite attached", contexts["gmail-main:" + h.key("gmail", "same")])
+        self.assertIn("moved to Friday", contexts[second + ":" + h.key(second, "same")])
         for private in ("@", "private.ics", "secret exception"):
             self.assertNotIn(private, str(result))
         self.sync.assert_called_once()
@@ -108,7 +108,7 @@ class LiveInbox(TestCase):
         self.chats = [self.chat("x", "See you tomorrow"), self.chat("y", "Password is xyz")]
         seen = {h.key("gmail", "seen"), h.key("wa", "123@s.whatsapp.net", "x")}
         result = h.live_inbox(self.home, self.now, {}, seen)
-        self.assertEqual(list(result["inbox_context"]), ["gmail:" + h.key("gmail", "update")])
+        self.assertEqual(list(result["inbox_context"]), ["gmail-main:" + h.key("gmail", "update")])
         self.assertIn("Reservation cancelled", str(result["inbox_context"]))
 
     def test_coverage_and_redaction(self):
@@ -137,16 +137,35 @@ class LiveInbox(TestCase):
     def test_held_mail_rechecks_one_item_without_reviving_old_mail_or_rewinding_chat(self):
         self.state.write_text(json.dumps({"second@example.test": {}}))
         other = "gmail-" + h.key("second@example.test")[:12]
-        self.mail["second@example.test"] = [self.message("unrelated", date="2030-03-01 09:00")]
+        self.mail["second@example.test"] = [self.message("other", date="2030-03-01 12:55")]
         self.mail["main@example.test"] = [self.message("fresh"), self.message("old", date="2030-03-01 09:30"),
                                           self.message("held", date="2030-03-01 09:00")]
         ident = h.key("gmail", "held")
         cursors = {"whatsapp": self.stamp-300, "gmail": self.stamp-3600, other: self.stamp-600}
-        result = h.live_inbox(self.home, self.now, cursors, {ident}, held=["gmail:" + ident])
-        self.assertEqual(list(result["inbox_context"]), ["gmail:" + ident, "gmail:" + h.key("gmail", "fresh")])
+        result = h.live_inbox(self.home, self.now, cursors, {ident}, held=["gmail-main:" + ident])
+        self.assertEqual(list(result["inbox_context"]), ["gmail-main:" + ident, "gmail-main:" + h.key("gmail", "fresh"),
+                                                         other + ":" + h.key(other, "other")])
         self.assertIn(datetime.fromtimestamp(self.stamp-300, h.IST).isoformat(), self.read.call_args_list[0].args)
-        self.assertIn(f"after:{self.stamp-86400}", " ".join(self.read.call_args_list[1].args))
+        for call in self.read.call_args_list[1:]:
+            start = self.stamp-86400 if "main@example.test" in call.args else cursors[other]
+            self.assertIn(f"after:{start}", " ".join(call.args))
         self.assertEqual(cursors["gmail"], self.stamp-3600)
+
+    def test_secondary_watch_and_legacy_hold_keep_their_keys(self):
+        self.state.write_text(json.dumps({"second@example.test": {}}))
+        other = "gmail-" + h.key("second@example.test")[:12]
+        ident = h.key(other, "held")
+        self.mail["second@example.test"] = [self.message("held", date="2030-03-01 09:00")]
+        cursors = {"gmail": self.stamp-300, other: self.stamp-600}
+        for prefix, primary_start in ((other, cursors["gmail"]), ("gmail", self.stamp-86400)):
+            self.read.reset_mock()
+            ref = prefix + ":" + ident
+            result = h.live_inbox(self.home, self.now, cursors, {ident}, held=[ref])
+            self.assertEqual(list(result["inbox_context"]), [ref])
+            self.assertEqual(result["inbox_checked"], ["whatsapp", "gmail", other])
+            for call in self.read.call_args_list[1:]:
+                start = primary_start if "main@example.test" in call.args else self.stamp-86400
+                self.assertIn(f"after:{start}", " ".join(call.args))
 
     def test_held_chat_keeps_its_slot_and_respects_fresh_replies(self):
         self.chats = [self.chat(str(i), "Meet tomorrow?", Timestamp="2030-03-01T07:15:00Z") for i in range(12)]
@@ -165,9 +184,9 @@ class LiveInbox(TestCase):
     def test_held_email_correction_supersedes_original_outside_window(self):
         self.mail["main@example.test"] = [self.message("new", threadId="proposal", body="Cancelled"),
                                           self.message("proposal", date="2030-03-01 10:00")]
-        held = ["gmail:" + h.key("gmail", "proposal")]
+        held = ["gmail-main:" + h.key("gmail", "proposal")]
         result = h.live_inbox(self.home, self.now, {"gmail": self.stamp-3600}, set(), held=held)
-        self.assertEqual(list(result["inbox_context"]), ["gmail:" + h.key("gmail", "new")])
+        self.assertEqual(list(result["inbox_context"]), ["gmail-main:" + h.key("gmail", "new")])
 
     def test_missing_work_state_and_chat_read_failures_allow_default_mail(self):
         self.state.unlink()
