@@ -425,6 +425,7 @@ fun HermesApp(
                         onClear = { viewModel.clearMain(fresh = false) },
                         onCleared = { activeAgent?.let { Dictation.discard(context, it, clearChat = true) }; agentSheetOpen = false },
                         onPalette = viewModel::setPalette,
+                        onDoodles = viewModel::setDoodles,
                         appVersion = updater.currentVersion,
                         updateStatus = updateStatusText(updateState, updater.enabled),
                         onUpdateRow = onUpdate,

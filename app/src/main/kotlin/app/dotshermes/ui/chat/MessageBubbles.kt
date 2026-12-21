@@ -15,6 +15,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.combinedClickable
@@ -281,6 +285,13 @@ internal fun reminderAttachment(text: String): String? {
     return if (title.isBlank() || '\n' in title) null else "$label\n$title"
 }
 
+// White on white and black on black still need a visible bubble edge.
+internal fun Modifier.bubbleSurface(shape: Shape, color: Color, mine: Boolean): Modifier {
+    val fill = clip(shape).background(color)
+    val blendsIn = mine && (if (Ink.dark) color.luminance() < .025f else color.luminance() > .87f)
+    return if (blendsIn) fill.border(1.dp, Ink.Separator, shape) else fill
+}
+
 /**
  * Bulle de texte. Les coins côté auteur se resserrent quand les bulles sont groupées (façon iMessage).
  * Tap or hold opens message actions. Double tap sends a heart.
@@ -328,8 +339,7 @@ private fun TextBubble(
         Box(
             modifier = Modifier
                 .widthIn(max = bubbleMaxWidth)
-                .clip(shape)
-                .background(if (fromUser) palette.base else Ink.AgentBubble)
+                .bubbleSurface(shape, if (fromUser) palette.base else Ink.AgentBubble, fromUser)
                 .onGloballyPositioned { bounds = it.boundsInRoot() }
                 .combinedClickable(
                     onClick = ::openMenu,

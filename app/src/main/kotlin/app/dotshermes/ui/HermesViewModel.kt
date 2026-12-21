@@ -21,6 +21,7 @@ import app.dotshermes.ui.chat.ChatRow
 import app.dotshermes.ui.chat.isCommandProgress
 import app.dotshermes.ui.chat.buildChatRows
 import app.dotshermes.ui.theme.ThemeMode
+import app.dotshermes.ui.theme.DoodleDensity
 import app.dotshermes.ui.theme.DotPalette
 import java.time.Instant
 import kotlinx.coroutines.flow.SharingStarted
@@ -321,6 +322,7 @@ class HermesViewModel(
     /** Réglages du dot principal de l'agent affiché : chaque agent a son nom et sa couleur. */
     private val activeStore get() = agents.appearance(agents.activeId.value ?: AgentStore.PRIMARY_ID)
 
+    fun setDoodles(density: DoodleDensity) = activeStore.setDoodles(density)
     fun setPalette(palette: DotPalette) = activeStore.setPalette(palette)
 
     fun setAgentName(name: String) = activeStore.setName(name)

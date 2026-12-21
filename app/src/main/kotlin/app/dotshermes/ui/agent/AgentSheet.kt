@@ -16,7 +16,6 @@ import androidx.compose.material3.RadioButton
 import app.dotshermes.push.ChatSound
 import app.dotshermes.push.Alarms
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,9 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,12 +48,10 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,7 +64,7 @@ import app.dotshermes.ui.components.GroupedCard
 import app.dotshermes.ui.components.Hairline
 import app.dotshermes.ui.components.ProfilePortrait
 import app.dotshermes.ui.theme.DotPalette
-import app.dotshermes.ui.theme.DotPalettes
+import app.dotshermes.ui.theme.DoodleDensity
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
 import app.dotshermes.ui.theme.ThemeMode
@@ -94,6 +89,7 @@ fun AgentSettings(
     updateStatus: String,
     onUpdateRow: () -> Unit,
     onDisconnect: () -> Unit,
+    onDoodles: (DoodleDensity) -> Unit,
     /** Appairer un autre agent Hermes (un autre profil, un autre gateway). */
     onAddAgent: (() -> Unit)? = null,
     /** Plusieurs agents : « Se déconnecter » devient « Retirer cet agent » (les autres restent). */
@@ -230,14 +226,9 @@ fun AgentSettings(
                 Hairline()
                 ThemePicker(appearance.theme, onTheme)
                 Hairline()
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    DotPalettes.all.forEach { option ->
-                        Swatch(option, selected = option.id == appearance.palette.id) { onPalette(option) }
-                    }
-                }
+                AccentPicker(appearance.palette, onPalette)
+                Hairline()
+                DoodlePicker(appearance.doodles, onDoodles)
             }
 
             Spacer(Modifier.height(16.dp))
@@ -281,7 +272,7 @@ private fun NameField(name: String, onName: (String) -> Unit) {
                 onValueChange = onName,
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.deep, textAlign = TextAlign.End),
-                cursorBrush = SolidColor(palette.base),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -314,22 +305,6 @@ private fun InfoRow(label: String, value: String) {
             modifier = Modifier.weight(2f, fill = false),
         )
     }
-}
-
-@Composable
-private fun Swatch(palette: DotPalette, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .border(2.dp, if (selected) palette.base else Color.Transparent, CircleShape)
-            .clickable(onClick = onClick)
-            .padding(5.dp)
-            .background(
-                Brush.radialGradient(listOf(lerp(palette.base, Color.White, 0.4f), palette.base, palette.deep)),
-                CircleShape,
-            ),
-    )
 }
 
 /** Clair / sombre / auto (suit le réglage du téléphone), en contrôle segmenté façon iOS. */

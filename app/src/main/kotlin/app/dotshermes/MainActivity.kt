@@ -17,6 +17,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
+import app.dotshermes.ui.theme.DotPalettes
 import android.content.Intent
 import android.os.Bundle
 import app.dotshermes.push.*
@@ -79,7 +80,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         if (Build.VERSION.SDK_INT >= 31) {
             val palette = AppContainer.agents.activeAppearance.value.palette.id
-            val theme = when (palette) {
+            val theme = when (DotPalettes.iconFor(palette).id) {
                 "bubblegum" -> R.style.LaunchBubblegum
                 "grape" -> R.style.LaunchGrape
                 "lime" -> R.style.LaunchLime

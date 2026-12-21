@@ -64,10 +64,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,7 +84,7 @@ import app.dotshermes.ui.dot.ClayDot
 import app.dotshermes.ui.dot.DotAccessory
 import app.dotshermes.ui.dot.DotMood
 import app.dotshermes.ui.dot.DotSpecies
-import app.dotshermes.ui.theme.DotPalette
+import app.dotshermes.ui.agent.AccentPicker
 import app.dotshermes.ui.theme.DotPalettes
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
@@ -97,11 +95,12 @@ import app.dotshermes.ui.DEFAULT_AGENT_NAME
 /** Apparence d'un sous-dot (gardée côté gateway) traduite pour la mascotte et le thème. */
 fun SubDot.appearance(theme: DotAppearance): DotAppearance = DotAppearance(
     name = name,
-    palette = DotPalettes.all.firstOrNull { it.id == palette } ?: DotPalettes.Sky,
+    palette = DotPalettes.fromId(palette),
     accessory = DotAccessory.entries.firstOrNull { it.name == accessory } ?: DotAccessory.WingedCap,
     species = DotSpecies.entries.firstOrNull { it.name == species } ?: DotSpecies.Nuage,
     theme = theme.theme,
     zenMode = theme.zenMode,
+    doodles = theme.doodles,
 )
 
 /** Nom d'un dot temporaire laissé vide : les premiers mots de sa mission, sinon [fallback]. */
@@ -318,7 +317,7 @@ fun DotEditor(
         mutableStateOf(existing?.palette ?: DotPalettes.all.firstOrNull { it.id != theme.palette.id }?.id ?: DotPalettes.Sky.id)
     }
     var confirmDelete by remember { mutableStateOf(false) }
-    val palette = DotPalettes.all.firstOrNull { it.id == paletteId } ?: DotPalettes.Sky
+    val palette = remember(paletteId) { DotPalettes.fromId(paletteId) }
     val speciesValue = DotSpecies.entries.firstOrNull { it.name == species } ?: DotSpecies.Nuage
     val canSave = mission.isNotBlank() && (kind == DotKind.Temporary || name.isNotBlank())
     val newLabel = stringResource(R.string.dot_new)
@@ -352,12 +351,8 @@ fun DotEditor(
                     placeholder = if (kind == DotKind.Temporary) nameFromMission(mission, missionLabel) else stringResource(R.string.dot_name_hint))
             }
 
-            SectionLabel(stringResource(R.string.settings_color))
-            GroupedCard {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    DotPalettes.all.forEach { option -> Swatch(option, option.id == paletteId) { paletteId = option.id } }
-                }
-            }
+            Spacer(Modifier.height(16.dp))
+            GroupedCard { AccentPicker(palette) { paletteId = it.id } }
 
             Spacer(Modifier.size(20.dp))
             PillButton(
@@ -404,7 +399,7 @@ private fun Field(value: String, onChange: (String) -> Unit, minLines: Int, plac
         BasicTextField(
             value = value, onValueChange = onChange, minLines = minLines, maxLines = if (minLines > 1) 8 else 1,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink.Primary),
-            cursorBrush = SolidColor(palette.base),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -425,13 +420,4 @@ private fun Segmented(labels: List<String>, selected: Int, onSelect: (Int) -> Un
             )
         }
     }
-}
-
-@Composable
-private fun Swatch(palette: DotPalette, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier.size(44.dp).clip(CircleShape).border(2.dp, if (selected) palette.base else Color.Transparent, CircleShape)
-            .clickable(onClick = onClick).padding(5.dp)
-            .background(Brush.radialGradient(listOf(lerp(palette.base, Color.White, 0.4f), palette.base, palette.deep)), CircleShape),
-    )
 }

@@ -3,6 +3,7 @@ package app.dotshermes.ui
 import android.content.Context
 import app.dotshermes.ui.dot.DotAccessory
 import app.dotshermes.ui.dot.DotSpecies
+import app.dotshermes.ui.theme.DoodleDensity
 import app.dotshermes.ui.theme.DotPalette
 import app.dotshermes.ui.theme.DotPalettes
 import app.dotshermes.ui.theme.ThemeMode
@@ -19,6 +20,7 @@ data class DotAppearance(
     val species: DotSpecies = DotSpecies.Menaka,
     val theme: ThemeMode = ThemeMode.System,
     val zenMode: Boolean = true,
+    val doodles: DoodleDensity = DoodleDensity.Dense,
 )
 
 const val DEFAULT_AGENT_NAME = "Menaka"
@@ -34,7 +36,9 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
     private val _state = MutableStateFlow(
         DotAppearance(
             name = prefs.getString(KEY_NAME, null) ?: DEFAULT_AGENT_NAME,
-            palette = DotPalettes.all.firstOrNull { it.id == prefs.getString(KEY_PALETTE, null) } ?: DotPalettes.Sky,
+            palette = DotPalettes.fromId(prefs.getString(KEY_PALETTE, null)),
+            doodles = DoodleDensity.entries.firstOrNull { it.name == prefs.getString(KEY_DOODLES, null) }
+                ?: DoodleDensity.Dense,
             zenMode = prefs.getBoolean(KEY_ZEN, true),
             theme = ThemeMode.entries.firstOrNull { it.name == prefs.getString(KEY_THEME, null) } ?: ThemeMode.System,
         ),
@@ -46,6 +50,11 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
         val clean = name.replace('\n', ' ').take(AGENT_NAME_MAX)
         _state.update { it.copy(name = clean) }
         prefs.edit().putString(KEY_NAME, clean).apply()
+    }
+
+    fun setDoodles(density: DoodleDensity) {
+        _state.update { it.copy(doodles = density) }
+        prefs.edit().putString(KEY_DOODLES, density.name).apply()
     }
 
     fun setPalette(palette: DotPalette) {
@@ -65,7 +74,7 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
 
     /** Agent retiré : on oublie son apparence (le thème, commun, reste). */
     fun forget() {
-        prefs.edit().remove(KEY_NAME).remove(KEY_PALETTE).remove(KEY_ACCESSORY).remove(KEY_SPECIES).apply()
+        prefs.edit().remove(KEY_NAME).remove(KEY_PALETTE).remove(KEY_DOODLES).remove(KEY_ACCESSORY).remove(KEY_SPECIES).apply()
         _state.update { DotAppearance(theme = it.theme, zenMode = it.zenMode) }
     }
 
@@ -84,6 +93,7 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
         const val KEY_THEME = "theme"
         const val KEY_SPECIES = "species"
         const val KEY_NAME = "name"
+        const val KEY_DOODLES = "doodles"
         const val KEY_PALETTE = "palette"
         const val KEY_ACCESSORY = "accessory"
     }

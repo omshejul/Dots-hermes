@@ -104,7 +104,7 @@ fun FileBubble(
     val ink = if (fromUser) palette.onBase else Ink.Primary
     Column(
         Modifier.widthIn(max = if (attachment.isImage) 240.dp else 280.dp)
-            .clip(RoundedCornerShape(20.dp)).background(container).combinedClickable(onLongClick = onLongClick, onClick = ::open)
+            .bubbleSurface(RoundedCornerShape(20.dp), container, fromUser).combinedClickable(onLongClick = onLongClick, onClick = ::open)
     ) {
         if (attachment.isImage) {
             val image = preview

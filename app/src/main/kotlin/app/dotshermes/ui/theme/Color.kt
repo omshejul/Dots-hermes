@@ -5,6 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.ColorUtils
 import androidx.annotation.StringRes
 import app.dotshermes.R
 
@@ -21,7 +24,31 @@ data class DotPalette(
     val deep: Color,
     val light: Color,
     val onBase: Color,
-)
+) {
+    val custom get() = id.startsWith('#')
+}
+
+enum class DoodleDensity(@param:StringRes val label: Int, val spacing: Float) {
+    Light(R.string.doodles_light, 1f),
+    Medium(R.string.doodles_medium, .81f),
+    Dense(R.string.doodles_dense, .66f),
+}
+
+internal fun Color.onAccent(): Color =
+    if (ColorUtils.calculateContrast(android.graphics.Color.WHITE, toArgb()) >= 4.5) Color.White else Color.Black
+
+// Keep links and controls readable, even for a white accent in light mode or black in dark mode.
+internal fun Color.readableAccent(dark: Boolean): Color {
+    val ink = if (dark) android.graphics.Color.WHITE else android.graphics.Color.BLACK
+    val surface = if (dark) 0xFF26262B.toInt() else 0xFFF2F2F6.toInt()
+    for (step in 0..20) {
+        val tint = ColorUtils.blendARGB(toArgb(), ink, step / 20f)
+        if (ColorUtils.calculateContrast(tint, surface) >= 4.5) return Color(tint)
+    }
+    return Color(ink)
+}
+
+internal fun Color.hex() = "#" + (toArgb() and 0xFFFFFF).toString(16).padStart(6, '0').uppercase()
 
 object DotPalettes {
     val Tangerine = DotPalette("tangerine", R.string.color_tangerine, Color(0xFFFF8A3D), Color(0xFFE5611C), Color(0xFFFFEDE0), Color.White)
@@ -32,6 +59,31 @@ object DotPalettes {
     val Grape = DotPalette("grape", R.string.color_grape, Color(0xFF8E6BFF), Color(0xFF6844E8), Color(0xFFEEE8FF), Color.White)
 
     val all = listOf(Tangerine, Bubblegum, Sky, Lime, Sun, Grape)
+    private val rgb = Regex("#[0-9A-Fa-f]{6}")
+
+    fun fromId(id: String?): DotPalette =
+        all.firstOrNull { it.id == id } ?: id?.let(::custom) ?: Sky
+
+    fun custom(hex: String): DotPalette? {
+        if (!rgb.matches(hex)) return null
+        val base = Color(0xFF000000.toInt() or hex.drop(1).toInt(16))
+        val pastel = Color(ColorUtils.blendARGB(base.toArgb(), android.graphics.Color.WHITE, .84f))
+        return DotPalette(base.hex(), R.string.color_custom, base, base.readableAccent(false), pastel, base.onAccent())
+    }
+
+    // Android launcher aliases are packaged resources. Keep every portrait and splash in sync.
+    fun iconFor(id: String): DotPalette {
+        val palette = fromId(id)
+        if (!palette.custom) return palette
+        val target = palette.base.convert(ColorSpaces.Oklab)
+        return all.minBy { preset ->
+            val swatch = preset.base.convert(ColorSpaces.Oklab)
+            val l = swatch.red - target.red
+            val a = swatch.green - target.green
+            val b = swatch.blue - target.blue
+            l * l + a * a + b * b
+        }
+    }
 }
 
 /**

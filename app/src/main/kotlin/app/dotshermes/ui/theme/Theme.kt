@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 
@@ -22,14 +23,22 @@ fun DotsTheme(palette: DotPalette, dark: Boolean = false, content: @Composable (
     val spec = tween<Color>(durationMillis = 450)
     val base by animateColorAsState(palette.base, spec, label = "base")
     // En sombre, le pastel devient une teinte profonde de la couleur, et l'accent s'éclaircit pour rester lisible.
-    val deep by animateColorAsState(if (dark) lerp(palette.base, Color.White, 0.3f) else palette.deep, spec, label = "deep")
+    val custom = palette.custom
+    val accent = remember(palette, dark) {
+        when {
+            !dark -> palette.deep
+            custom -> palette.base.readableAccent(true)
+            else -> lerp(palette.base, Color.White, 0.3f)
+        }
+    }
+    val deep by animateColorAsState(accent, spec, label = "deep")
     val light by animateColorAsState(if (dark) lerp(Color(0xFF1C1C20), palette.base, 0.26f) else palette.light, spec, label = "light")
-    val onBase by animateColorAsState(palette.onBase, spec, label = "onBase")
+    val onBase = if (base == palette.base) palette.onBase else base.onAccent()
     val animated = palette.copy(base = base, deep = deep, light = light, onBase = onBase)
 
     val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
-        primary = base,
-        onPrimary = onBase,
+        primary = if (custom) deep else base,
+        onPrimary = if (custom) deep.onAccent() else onBase,
         primaryContainer = light,
         secondary = deep,
         background = Ink.Surface,

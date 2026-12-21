@@ -81,7 +81,7 @@ fun VoiceBubble(
     Column(Modifier.pointerInput(onLongClick) {
         if (onLongClick != null) detectTapGestures(onLongPress = { onLongClick() })
     }, horizontalAlignment = if (fromUser) Alignment.End else Alignment.Start) {
-        Column(Modifier.clip(RoundedCornerShape(22.dp)).background(container)
+        Column(Modifier.bubbleSurface(RoundedCornerShape(22.dp), container, fromUser)
             .padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(

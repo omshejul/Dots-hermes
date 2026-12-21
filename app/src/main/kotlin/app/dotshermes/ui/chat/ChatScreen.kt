@@ -499,7 +499,7 @@ fun ChatScreen(
     }
 
     Box(Modifier.fillMaxSize().background(Ink.Surface)) {
-        ChatDoodles()
+        ChatDoodles(appearance.doodles)
         Box(Modifier.fillMaxSize().imePadding()
             .then(if (menu != null || attachmentsOpen) Modifier.clearAndSetSemantics {} else Modifier)) {
             LazyColumn(
@@ -952,7 +952,7 @@ private fun Composer(
                                 value = value,
                                 onValueChange = { edit = it; onDraftChange(it.text) },
                                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink.Primary),
-                                cursorBrush = SolidColor(palette.base),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 maxLines = if (recording) 2 else 6,
                                 modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
                             )

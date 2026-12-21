@@ -481,4 +481,16 @@
         <item quantity="one">%1$d message non lu</item>
         <item quantity="other">%1$d messages non lus</item>
     </plurals>
+    <string name="doodles_label">Densité des motifs</string>
+    <string name="doodles_light">Légère</string>
+    <string name="doodles_medium">Moyenne</string>
+    <string name="doodles_dense">Dense</string>
+    <string name="accent_color">Couleur d’accent</string>
+    <string name="color_custom">Sur mesure</string>
+    <string name="color_editor">Couleur personnalisée</string>
+    <string name="color_hex">Couleur hexadécimale</string>
+    <string name="color_invalid">Saisissez six chiffres hexadécimaux</string>
+    <string name="color_hue">Teinte</string>
+    <string name="color_spectrum">Saturation et luminosité</string>
+    <string name="color_apply">Appliquer</string>
 </resources>

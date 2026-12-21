@@ -138,7 +138,7 @@ internal fun ReminderScreen(item: DueReminder, look: DotAppearance, action: (Str
     val time = DateFormat.getTimeFormat(LocalContext.current).format(Date(item.at))
     BoxWithConstraints(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(warm, paper, paper)))) {
         val actionHeight = minOf(240.dp, maxHeight * .46f)
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = .46f }) { ChatDoodles() }
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = .46f }) { ChatDoodles(look.doodles) }
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 22.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

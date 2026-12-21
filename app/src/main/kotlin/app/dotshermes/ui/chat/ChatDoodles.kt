@@ -13,15 +13,19 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
 import androidx.core.graphics.PathParser
+import app.dotshermes.ui.theme.DoodleDensity
 import app.dotshermes.ui.theme.Ink
 import kotlin.math.roundToInt
 
 @Composable
-internal fun ChatDoodles() {
-    val density = LocalDensity.current.density
+internal fun ChatDoodles(doodles: DoodleDensity, thumbnail: Boolean = false) {
+    val density = LocalDensity.current.density * if (thumbnail) .52f else 1f
     val dark = Ink.dark
-    val pattern = remember(density, dark) {
-        val tile = Bitmap.createBitmap((252 * density).roundToInt(), (231 * density).roundToInt(), Bitmap.Config.ARGB_8888)
+    val pattern = remember(density, dark, doodles, thumbnail) {
+        // Bring the centers closer together without shrinking the illustrations.
+        val spacing = doodles.spacing
+        val tile = Bitmap.createBitmap((252 * density * spacing).roundToInt(),
+            (231 * density * spacing).roundToInt(), Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(tile)
         canvas.scale(density, density)
         val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -30,10 +34,11 @@ internal fun ChatDoodles() {
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
             color = if (dark) 0x23FFC9AB else 0x26904266
+            if (thumbnail) alpha = 104
         }
         fun motif(path: String, x: Float, y: Float, angle: Float, scale: Float) {
             canvas.save()
-            canvas.translate(x, y)
+            canvas.translate(x * spacing, y * spacing)
             canvas.rotate(angle)
             canvas.scale(scale, scale)
             canvas.drawPath(requireNotNull(PathParser.createPathFromPathData(path)), pen)

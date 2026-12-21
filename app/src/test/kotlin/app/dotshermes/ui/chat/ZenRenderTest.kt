@@ -911,7 +911,7 @@ class ZenRenderTest {
             DotsTheme(look.palette, dark = true) {
                 Box(Modifier.background(Ink.Grouped).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
                     AgentSettings(AgentProfile("Menaka", ""), ConnectionState.Connected("test", 0), look.copy(name = "Menaka"),
-                    {}, {}, {}, { "ok" }, {}, {}, {}, "0.3.10", "Check for updates", {}, {})
+                    {}, {}, {}, { "ok" }, {}, {}, {}, "0.3.10", "Check for updates", {}, {}, onDoodles = {})
                 }
             }
         }

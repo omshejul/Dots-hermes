@@ -12,7 +12,7 @@ import app.dotshermes.ui.theme.DotPalettes
 internal object LauncherIcon {
     // Keep the launcher's gradient and foreground insets even when the device uses a square mask.
     fun portrait(context: Context, palette: String, size: Int): Bitmap {
-        val icon = when (palette) {
+        val icon = when (DotPalettes.iconFor(palette).id) {
             DotPalettes.Bubblegum.id -> R.mipmap.ic_launcher_bubblegum
             DotPalettes.Tangerine.id -> R.mipmap.ic_launcher_tangerine
             DotPalettes.Grape.id -> R.mipmap.ic_launcher_grape
@@ -28,7 +28,7 @@ internal object LauncherIcon {
 
     fun sync(context: Context, palette: String) {
         val pm = context.packageManager
-        val target = DotPalettes.all.find { it.id == palette } ?: DotPalettes.Sky
+        val target = DotPalettes.iconFor(palette)
         val changes = DotPalettes.all.mapNotNull { color ->
             val component = ComponentName(context, "app.dotshermes.Launcher_${color.id}")
             val enabled = when (pm.getComponentEnabledSetting(component)) {
