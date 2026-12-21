@@ -9,7 +9,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
 from . import heartbeat as h, initiative as i, reminder_voice, reminders
-from .adapter import _History, DotsAdapter
+from .adapter import _History, DotsAdapter, ticket_context
 from .place_bridge import PlaceBridge
 
 
@@ -68,7 +68,7 @@ class Plans(IsolatedAsyncioTestCase):
         guide = DotsAdapter._channel_prompt(self.a,"owner")
         self.assertIn(self.decision["question"],guide)
         self.assertNotIn(turn,guide)
-        self.assertIn(turn, DotsAdapter._ticket_context(self.a, self.hist.get(turn)))
+        self.assertIn(turn, ticket_context(self.a, self.hist.get(turn)))
         self.assertNotIn(turn,DotsAdapter._channel_prompt(NS(**{**vars(self.a),"_rooms":{"owner":1}}),"owner"))
         self.ticket.update(owner_turn=turn, size=len(self.data))
         await self.bridge.start(self.home)
@@ -174,7 +174,7 @@ class Plans(IsolatedAsyncioTestCase):
         (self.a._files_dir/"original.pdf").write_bytes(self.data)
         owner = self.user("Please show the ticket", reply_to=message)
         ticket = dict(self.ticket,chat_file=message,owner_turn=owner)
-        self.assertIn('"quoted": true', DotsAdapter._ticket_context(self.a, self.hist.get(owner)))
+        self.assertIn('"quoted": true', ticket_context(self.a, self.hist.get(owner)))
         self.a._rooms["owner"]=True
         with self.assertRaises(ValueError):
             await self.bridge.present_ticket(ticket,None)

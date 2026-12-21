@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 
 async def album(adapter, frame, origin=None):
+    from .adapter import ticket_context
     from gateway.platforms.base import cache_media_bytes
     from gateway.platforms.event import MessageEvent, MessageType
 
@@ -87,5 +88,6 @@ async def album(adapter, frame, origin=None):
             raw_message={"type": "file"},
             timestamp=datetime.now(tz=UTC),
             channel_prompt=adapter._channel_prompt("owner"),
+            channel_context=ticket_context(adapter, prepared[-1][1]),
         )
     )

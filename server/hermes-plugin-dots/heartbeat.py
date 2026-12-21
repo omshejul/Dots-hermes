@@ -482,7 +482,7 @@ def inbox_excerpt(sender, sent, text, *, after=None):
                  r"prescription|diagnosis|patient|newsletter|promo code|limited time offer)\b",
                  name + " " + text, re.I):
         return ""
-    text = re.split(r"(?i)\b(?:on .{1,120} wrote:|original message\b|unsubscribe\b)", text, 1)[0]
+    text = re.split(r"(?i)\b(?:on .{1,120} wrote:|original message\b|unsubscribe\b)", text, maxsplit=1)[0]
     text = re.sub(r"(?i)(?:https?://|www\.)\S+|\S+@\S+|\[url removed\]|\b[\w-]{24,}\b", " ", text)
     text = re.sub(r"(?i)\b(?:pnr|(?:booking|ticket|reservation|meeting) (?:id|ref(?:erence)?|code|number))"
                   r"\s*[:#-]?\s*\S+|\+?\d{2,4}[ .-]\d{3,5}[ .-]\d{3,5}\b|\+?\b\d{5,}\b", " ", text)
