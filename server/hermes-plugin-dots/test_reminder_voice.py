@@ -1,4 +1,4 @@
-"""Isolated planner accounting with synthetic app-server notifications."""
+"""Isolation and usage accounting with a synthetic app-server."""
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
@@ -25,7 +25,9 @@ class IsolatedTurns(TestCase):
                              dict(threadId="another", tokenUsage=dict(total=dict(inputTokens=800))))
         with self.assertLogs(voice.log, "INFO") as logs:
             self.assertEqual(voice.compose("private", [], Path("/missing-auth")), "SKIP")
+        client.initialize.assert_called_once_with()
         start, turn = client.request.call_args_list
+        self.assertNotIn("isolatedDynamicTools", start.args[1])
         self.assertEqual(start.args[1]["model"], "gpt-6-luna")
         self.assertEqual(turn.args[1]["effort"], "low")
         self.assertIn("private", turn.args[1]["input"][0]["text"])
@@ -33,6 +35,48 @@ class IsolatedTurns(TestCase):
         self.assertEqual(logs.records[0].getMessage(),
             "Menaka tokens stage=reminder model=gpt-6-luna effort=low input=100 cached=60 output=20 reasoning=5")
         client.close.assert_called_once()
+
+    def test_strict_sends_payload_only_to_confirmed_thread(self):
+        client = self.client()
+        client.request.return_value = dict(isolatedDynamicTools=True, thread=dict(id="new", ephemeral=True))
+        reply = voice.isolated_reply("Review", "sensitive payload", "test", Path("/missing-auth"), strict=True)
+        self.assertEqual(reply, "SKIP")
+        client.initialize.assert_called_once_with(capabilities={"experimentalApi": True})
+        start, turn = client.request.call_args_list
+        self.assertEqual(start.args[0], "thread/start")
+        params = start.args[1]
+        self.assertIs(params["isolatedDynamicTools"], True)
+        self.assertIs(params["ephemeral"], True)
+        self.assertEqual(params["environments"], [])
+        self.assertEqual(params["dynamicTools"], [])
+        self.assertEqual(params["baseInstructions"], "Review")
+        self.assertTrue(params["developerInstructions"])
+        self.assertNotIn("sensitive payload", str(params))
+        self.assertEqual(turn.args[0], "turn/start")
+        self.assertEqual(turn.args[1]["threadId"], "new")
+        self.assertEqual(turn.args[1]["input"], [{"type": "text", "text": "sensitive payload"}])
+        client.close.assert_called_once()
+
+    def test_strict_rejects_unconfirmed_isolation_before_sending_payload(self):
+        thread = {"id": "old", "ephemeral": True}
+        for ack in (
+            {"thread": thread},
+            {"thread": thread, "isolatedDynamicTools": False},
+            {"thread": thread, "isolatedDynamicTools": "true"},
+            {"thread": thread, "isolatedDynamicTools": 1},
+            {"thread": {"id": "old"}, "isolatedDynamicTools": True},
+            {"thread": {"id": "old", "ephemeral": False}, "isolatedDynamicTools": True},
+            {"thread": {"id": "", "ephemeral": True}, "isolatedDynamicTools": True},
+        ):
+            with self.subTest(ack=ack):
+                client = self.client()
+                client.request.return_value = ack
+                with self.assertRaisesRegex(RuntimeError, "did not confirm"):
+                    voice.isolated_reply("Review", "sensitive payload", "test", Path("/missing-auth"), strict=True)
+                client.request.assert_called_once()
+                self.assertEqual(client.request.call_args.args[0], "thread/start")
+                self.assertNotIn("sensitive payload", str(client.mock_calls))
+                client.close.assert_called_once()
 
     def test_medium_default_and_optional_usage(self):
         for stats, expected in [(None, "input=unknown"), ({"last": {"inputTokens": 50}}, "input=50"),

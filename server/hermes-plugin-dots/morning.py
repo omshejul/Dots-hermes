@@ -16,7 +16,7 @@ from .reminder_voice import isolated_reply
 
 log = logging.getLogger(__name__)
 FILES = ("PROFILE.md", "CONTINUITY.md", "REFLECTION.md")
-LIMIT = 50
+LIMIT = 49
 
 
 def notes(home):

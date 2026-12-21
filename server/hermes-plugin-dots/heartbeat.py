@@ -174,7 +174,7 @@ def _planner_output(raw, originals):
 async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     import yaml
     from .reminder_voice import isolated_reply
-    from .reminders import checkin, stamp
+    from .reminders import checkin, stamp, quiet_since
     from .morning import notes
     from . import initiative, followups, commitments, delegation
     db = r.db
@@ -233,8 +233,8 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
                 replies[src] = m["seq"], m["ts"]/1000
                 if m["ts"]/1000 <= now-300:
                     eligible[src] = m["seq"]
-    count, last = db.execute("SELECT sum(sent>=?),max(sent) FROM nudges WHERE casual=1",
-                             (int(midnight(now).timestamp()),)).fetchone()
+    since = quiet_since(db, int(midnight(now).timestamp()))
+    count, last = db.execute("SELECT sum(sent>=?),max(sent) FROM nudges WHERE casual=1", (since,)).fetchone()
     can_nudge = not (pending or (count or 0) >= 3 or now-(last or 0) < 7200
             or any(now-m.get("ts",0)/1000 < 180 for m in recent if m.get("type") == "message")
             or not 8 <= datetime.fromtimestamp(now, IST).hour < 22
@@ -251,7 +251,7 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     today = datetime.fromtimestamp(now, IST).date()
     candidates.update(list(reversed(recent_sources.items()))[:16])
     candidates.update(sorted(active.items(), key=lambda x: x[1][1] or "9999"))
-    remaining = 3 - db.execute("SELECT count(*) FROM planned WHERE sent>=?", (int(midnight(now).timestamp()),)).fetchone()[0]
+    remaining = 3 - db.execute("SELECT count(*) FROM planned WHERE sent>=?", (since,)).fetchone()[0]
     work = {k:v for k,v in candidates.items() if k in known}
     candidates = dict(list((k,v) for k,v in candidates.items() if k not in known)[:60])
     # Reserve space across the horizon so a busy week cannot crowd out later months.
@@ -271,6 +271,8 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     options = delegation.opportunities(db, candidates, prep_sources)
     existing = list(db.execute("SELECT title,due FROM tasks WHERE next IS NOT NULL ORDER BY due"))
     schedule = getattr(r.a, "heartbeat_schedule", None)
+    team = getattr(schedule, "team", None)
+    epoch = team.epoch if team else None
     remaining = max(0, min(remaining, 2))
     prompt = Path(__file__).with_name("HEARTBEAT.md").read_text()
 
@@ -284,6 +286,7 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     bridge = getattr(r.a, "places", None)
     consent = bridge.routine_consent() if bridge else None
     routine_source = "routine:" + today.isoformat()
+    battery_source = "battery:" + today.isoformat()
     if consent:
         try:
             response = await asyncio.wait_for(bridge.call(dict(tool="get_device_info", sections=["routines"])), 2)
@@ -294,8 +297,12 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
         summary = response.get("routines")
         if summary and bridge.routine_consent() is consent:
             state["routines"] = summary
-            if can_nudge and routine_source not in known and ("today" in summary or "battery_now" in summary):
-                candidates[routine_source] = "See routines for timely practical help"
+            from .specialists import low
+            if (can_nudge and low(summary.get("battery_now", {})) and battery_source not in known
+                    and not db.execute("SELECT 1 FROM tasks WHERE next BETWEEN ? AND ?", (now-900,now+900)).fetchone()):
+                candidates[battery_source] = "Charging suggestion only, if it would help now"
+            elif can_nudge and routine_source not in known and ("today" in summary or "battery_now" in summary):
+                candidates[routine_source] = "Routine help only. Do not suggest charging."
     payload, originals = _planner_input(now=datetime.fromtimestamp(now, IST).isoformat(), sources=references(candidates),
                               inbox=inbox, held_questions=held, can_ask=can_ask,
                               work_review_unlisted=unlisted, can_delegate=options,
@@ -311,14 +318,37 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
                               update_sources=list(replies), can_nudge=can_nudge,
                               preferences=memory["PROFILE.md"][:50], feedback=memory["REFLECTION.md"][:50],
                               calendar=agenda or [], busy=busy)
+    def valid():
+        return (not r.busy() and r.hist.seq == seq and (not team or (epoch == team.epoch
+                and "owner" not in getattr(r.a, "_rooms", {}) and getattr(r.a, "_running", True)))
+                and ("routines" not in state or bridge.routine_consent() is consent))
+
+    receipts = []
+    if team:
+        if not valid():
+            raise delegation.UsageSkipped
+        data = json.loads(payload)
+        failures = {"failure:"+key(m.get("id")): [m.get("name"),m.get("ts")] for m in recent
+                    if m.get("type") == "tool" and m.get("state") == "error" and m.get("chat") == "owner"
+                    and not (m.get("room") or m.get("speaker")) and m.get("ts",0) > (now-86400)*1000}
+        advice, receipts = await team.review(r, data, originals, dict(list(failures.items())[-6:]), now, valid)
+        if not valid() or not await asyncio.to_thread(allowed) or not valid():
+            raise delegation.UsageSkipped
+        if advice:
+            data["private_findings"] = advice
+            payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
     raw = await asyncio.to_thread(isolated_reply, prompt, payload, model, r.home / "codex/auth.json",
                                   max_chars=3200, timeout=45, tools_off=True, effort="low", stage="heartbeat")
     items = _planner_output(raw, originals)
     if not isinstance(items, (dict, list)):
         raise ValueError("Invalid heartbeat plan")
-    if r.busy() or r.hist.seq != seq or ("routines" in state and bridge.routine_consent() is not consent):
+    if not valid():
+        if team:
+            raise delegation.UsageSkipped
         return
+    if team:
+        team.accept(receipts)
     saved = None
     if isinstance(items, dict):
         if "wake_on_unlock" in items:
@@ -363,7 +393,9 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
             source, title, due = item["source"], item["title"].strip(), stamp(item["at"])
             if source in inbox or source in held or source not in candidates or not 0 < len(title) <= 120 or not now+120 <= due <= now+604800:
                 continue
-            if source == routine_source and (saved or due > now+900 or bridge.routine_consent() is not consent):
+            if source in (routine_source, battery_source) and (saved or due > now+900 or bridge.routine_consent() is not consent):
+                continue
+            if source == battery_source and (due > now+600 or due <= time.time()):
                 continue
             if source.startswith(("task:", "event:")) and candidates[source][1] and datetime.fromtimestamp(due, IST).date().isoformat() > max(today.isoformat(), candidates[source][1]):
                 continue
@@ -442,7 +474,8 @@ def review(rows, answer):
         name = label(sender)
         who = f" from {name}" if name and len(name) <= 36 and all(
             c.isalpha() or c in " .'-" for c in name) else ""
-        items[ident] = (source.lower(), bool(match[1]), ident, f"{source}{who} {reasons[match[3]]}.")
+        reason = "may need a safety check" if match[3] == "safety" and not match[1] else reasons[match[3]]
+        items[ident] = (source.lower(), bool(match[1]), ident, f"{source}{who} {reason}.")
     return list(items.values())
 
 
@@ -901,8 +934,9 @@ async def tick(r):
         seen.update(s.partition(":")[2] for s, in db.execute("SELECT source FROM decisions"))
     if not urgent_item and any(now - m.get("ts", 0)/1000 < 180 for m in recent if m.get("type") == "message"):
         return
+    from .reminders import quiet_since
     count, last = db.execute("SELECT sum(sent>=?),max(sent) FROM nudges WHERE casual=1",
-                             (int(midnight(now).timestamp()),)).fetchone()
+                             (quiet_since(db, int(midnight(now).timestamp())),)).fetchone()
     casual = ((count or 0) < 3 and now - (last or 0) >= 7200 and not any(
         start <= now < end for start,end in getattr(results.get("calendar"), "busy", [])))
     item = urgent_item or choose(results, datetime.fromtimestamp(now, IST), seen, casual)
@@ -929,9 +963,13 @@ async def tick(r):
 
 class HeartbeatSchedule:
     """One model decision per check. Time-sensitive signals may shorten it."""
-    def __init__(self, db):
+    def __init__(self, db, *, specialists=False):
         self.db = db
         self.changed = asyncio.Event()
+        self.team = None
+        if specialists:
+            from .specialists import Team
+            self.team = Team(db, self.changed)
         unlock.init(db)
         self.retry_unlock_after = 0
         self.minutes = None
@@ -975,6 +1013,8 @@ class HeartbeatSchedule:
             self.db.execute("INSERT OR IGNORE INTO heartbeat_signals VALUES ('chat',?,?)", (situation, end))
         else:
             return {"error": "Unknown situation"}
+        if self.team and situation != "resolved":
+            self.team.wake("work" if situation == "urgent_inbox" else "planning", delay=60)
         self.changed.set()
         return {"status": "assessed", "interval_minutes": self.interval(now)}
 
@@ -1004,6 +1044,8 @@ class HeartbeatSchedule:
         if local >= morning:
             morning += timedelta(days=1)
         due = min(self.last + self.interval(now)*60, morning.timestamp())
+        if self.team:
+            due = min(due, self.team.due(self.last, now))
         for (start,) in self.db.execute("SELECT expires FROM heartbeat_signals WHERE source='calendar' AND expires>?", (now,)):
             if start - now > 2700:
                 due = min(due, start - 2700)
@@ -1030,6 +1072,7 @@ async def heartbeat(reminders):
                 except asyncio.TimeoutError:
                     pass
             schedule.minutes = None
+            started = int(time.time())
             if unlock.triggered(schedule.db, time.time()):
                 # A busy conversation or urgent alert goes first. Never spin during collection.
                 schedule.retry_unlock_after = time.time() + 20
@@ -1038,6 +1081,11 @@ async def heartbeat(reminders):
             except Exception as exc:
                 log.warning("Heartbeat paused until next tick (%s)", type(exc).__name__)
                 schedule.decide(10)
+            if schedule.team:
+                # Consume only opportunities already due when the check started. Do not spin on denial.
+                for role, at in list(schedule.team.wakes.items()):
+                    if at <= started:
+                        schedule.team.wakes.pop(role, None)
             schedule.record(int(time.time()))
         except Exception:
             log.exception("Heartbeat schedule unavailable, retrying in one minute")

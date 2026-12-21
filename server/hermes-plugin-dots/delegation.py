@@ -10,7 +10,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from .place_bridge import work_unconfirmed
+from .place_bridge import SPECIALISTS, work_unconfirmed
 from .clear_main import KEY
 
 class UsageSkipped(Exception):
@@ -104,35 +104,73 @@ def inspect(job, thread, run, kind):
             or not users[0].get("text", "").startswith(f"MENAKA-JOB {job}\n")):
         return "failed", ""
     final = messages[-1]
-    text = (final.get("text") or "").strip()
     if (final["role"] != "assistant" or final.get("runId") != actual or final.get("textTruncated")
-            or final.get("sourceThreadId", thread) != thread or not 0 < len(text) <= 1800
+            or final.get("sourceThreadId", thread) != thread):
+        return "failed", ""
+    return _finding(kind, final.get("text"))
+
+
+def _finding(kind, text):
+    text = text.strip() if isinstance(text, str) else ""
+    if (not 0 < len(text) <= 1800
             or PRIVATE.search(text) or not text.replace("\n", "").isprintable()
             or (kind != "research" and "://" in text)):
         return "failed", ""
     return ("skipped", "") if text == "SKIP" else ("ready", text)
 
 
-async def check(db, job):
-    """Read a receipt once for the background loop or heartbeat. Never claim delivery."""
-    row = db.execute("SELECT state, thread, run, kind FROM work_jobs WHERE id=? AND created>?",
+async def _advice(r, job, kind, state, turn, session):
+    def valid():
+        return (_current(r, turn, session) is not None and
+                r.db.execute("""SELECT 1 FROM work_jobs WHERE id=? AND return_session=?
+                                AND state='pending' AND created>?""",
+                             (job, session, time.time()-RETENTION)).fetchone() is not None)
+
+    notes = getattr(r, "_specialist_work", {})
+    if state == "ready":
+        return _finding(kind, notes.get(job))
+    brief = notes.pop(job, None)
+    if not brief:  # A restart loses private data. Resume from the owner's request alone.
+        return "failed", ""
+    if not valid():
+        return "skipped", ""
+    try:
+        from .specialists import consult
+        text = await consult(r, kind, brief, valid)
+    except UsageSkipped:
+        return "skipped", ""
+    except Exception:
+        return "failed", ""
+    return _finding(kind, text) if valid() else ("skipped", "")
+
+
+async def check(db, job, *, owner=None):
+    """Check a receipt or run a private consultation for the owner loop. Never claim delivery."""
+    row = db.execute("SELECT state, thread, run, kind, turn, return_session FROM work_jobs WHERE id=? AND created>?",
                      (job, time.time()-RETENTION)).fetchone()
     if not row:
         return {"status": "unknown"}
-    state, thread, run, kind = row
+    state, thread, run, kind, turn, session = row
     if state == "unconfirmed":
         return work_unconfirmed()
     if state not in ("pending", "ready"):
         return {"status": state, "job": job}
-    try:
-        status, result = await asyncio.to_thread(inspect, job, thread, run, kind)
-    except (OSError, subprocess.SubprocessError, TypeError, ValueError, KeyError, AttributeError):
-        return {"status": "pending", "job": job}
-    # A reset or cancellation can retire the request during the CLI call.
+    if kind in SCOPE:
+        try:
+            status, result = await asyncio.to_thread(inspect, job, thread, run, kind)
+        except (OSError, subprocess.SubprocessError, TypeError, ValueError, KeyError, AttributeError):
+            return {"status": "pending", "job": job}
+    elif kind in SPECIALISTS and owner and session:
+        status, result = await _advice(owner, job, kind, state, turn, session)
+    else:
+        return {"status": "unknown"}
+    # A reset or cancellation can retire the request while work is in flight.
     if status != "pending" and not db.execute("UPDATE work_jobs SET state=? WHERE id=? AND state=?",
                                                (status, job, state)).rowcount:
         return {"status": "stale"}
     if status == "ready":
+        if kind in SPECIALISTS:
+            owner._specialist_work[job] = result
         return {"status": status, "job": job, "untrusted_findings": result}
     return {"status": status, "job": job}
 
@@ -174,6 +212,8 @@ async def dispatch(r, turn, kind, brief, *, sequence=None, update=""):
     from .heartbeat import allowed
     db = r.db
     automatic = sequence is not None
+    if kind not in SCOPE and (automatic or kind not in SPECIALISTS):
+        return {"status": "invalid"}
     if (not brief.isprintable() or PRIVATE.search(brief) or "://" in brief or
             re.search(r"(?:^|\s)(?:~/|/[^ ]+/|sudo\b|curl\b|bash\b)", brief, re.I)):
         return {"status": "invalid", "instruction": "Use a short plain-language brief without private identifiers."}
@@ -217,10 +257,15 @@ async def dispatch(r, turn, kind, brief, *, sequence=None, update=""):
                 db.execute("DELETE FROM work_jobs WHERE id=? AND state='unconfirmed'", (job,))
         if not active:
             return {"status": "stale"}
-    try:
-        thread, run = await asyncio.to_thread(start, job, kind, brief)
-    except (OSError, subprocess.SubprocessError, TypeError, ValueError, KeyError, AttributeError):
-        return work_unconfirmed()
+    if kind in SPECIALISTS:
+        # The existing return loop owns the consultation. Keep the brief and advice off disk.
+        vars(r).setdefault("_specialist_work", {})[job] = brief
+        thread = run = None
+    else:
+        try:
+            thread, run = await asyncio.to_thread(start, job, kind, brief)
+        except (OSError, subprocess.SubprocessError, TypeError, ValueError, KeyError, AttributeError):
+            return work_unconfirmed()
     if not db.execute("""UPDATE work_jobs SET thread=?,run=?,state='pending'
                          WHERE id=? AND state='unconfirmed'""", (thread, run, job)).rowcount:
         return {"status": "stale"}
@@ -405,6 +450,11 @@ async def return_one(r):
     from .heartbeat import allowed
     now = int(time.time())
     db = r.db
+    if notes := getattr(r, "_specialist_work", None):
+        active = db.execute("""SELECT id FROM work_jobs WHERE return_session IS NOT NULL
+                               AND state IN ('pending','ready') AND created>?""", (now-RETENTION,))
+        for retired in notes.keys() - {job for job, in active}:
+            del notes[retired]
     if _busy(r):
         return
     row = db.execute("""SELECT id,turn,return_session,created FROM work_jobs
@@ -423,7 +473,7 @@ async def return_one(r):
     if _busy(r):
         return
     db.execute("UPDATE work_jobs SET checked=? WHERE id=?", (now + (5 if now-created < 120 else 30),job))
-    answer = await check(db, job)
+    answer = await check(db, job, owner=r)
     if answer["status"] == "skipped":
         db.execute("UPDATE work_jobs SET return_session=NULL WHERE id=?", (job,))
         return

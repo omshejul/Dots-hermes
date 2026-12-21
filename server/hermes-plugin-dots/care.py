@@ -9,7 +9,7 @@ from pathlib import Path
 from . import commitments, initiative
 from .heartbeat import allowed, google, label
 from .morning import notes
-from .reminders import IST
+from .reminders import IST, quiet_since
 from .reminder_voice import isolated_reply
 
 
@@ -104,7 +104,7 @@ def available(r, now, night, recent):
     last, late, any_nudge, count = r.db.execute(
         """SELECT max(CASE WHEN id LIKE 'care:%' THEN sent END),
                   max(CASE WHEN id LIKE 'care:night:%' THEN sent END), max(sent), sum(sent>=?)
-           FROM nudges WHERE casual=1""", (now-86400,)).fetchone()
+           FROM nudges WHERE casual=1""", (quiet_since(r.db, now-86400),)).fetchone()
     if (count or 0) >= 3 or (any_nudge and now-any_nudge < 7200) or (night and late and now-late < 72*3600):
         return None
     if last and now - last < initiative.DAY:
@@ -174,7 +174,7 @@ async def prepare(r, night):
     model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
     raw = await asyncio.to_thread(isolated_reply, Path(__file__).with_name("CARE.md").read_text(),
                                   json.dumps(payload, ensure_ascii=False), model,
-                                  r.home / "codex/auth.json", max_chars=500, timeout=22, tools_off=True)
+                                  r.home / "codex/auth.json", max_chars=500, timeout=22, tools_off=True, effort="low")
     result = parse(raw, payload)
     if not result or seq != r.hist.seq or r.busy():
         return ""

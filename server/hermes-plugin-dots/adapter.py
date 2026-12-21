@@ -867,7 +867,7 @@ class DotsAdapter(BasePlatformAdapter):
             from . import followups
             self._followup_loop = asyncio.create_task(followups.run(self.reminders))
             from .heartbeat import HeartbeatSchedule, heartbeat
-            self.heartbeat_schedule = HeartbeatSchedule(self.reminders.db)
+            self.heartbeat_schedule = HeartbeatSchedule(self.reminders.db, specialists=True)
             from .place_bridge import PlaceBridge
             self.places = PlaceBridge(self)
             try:
@@ -1066,6 +1066,13 @@ class DotsAdapter(BasePlatformAdapter):
         kind = frame.get("type")
         if kind in ("message", "voice", "file", "file_part", "clear_main") and hasattr(self, "morning"):
             await self.morning.yield_to_chat()
+        if kind == "care_battery":
+            phone = self._clients.get(ws, {})
+            team = getattr(getattr(self, "heartbeat_schedule", None), "team", None)
+            if (team and phone.get("native") and phone.get("routines")
+                    and phone["routines"] is self.places.routine_consent()):
+                team.wake("care")
+            return
         if kind == "link_preview":
             if ws in self._clients:
                 if not hasattr(self, "_link_previews"):
@@ -2047,6 +2054,10 @@ class DotsAdapter(BasePlatformAdapter):
         """Same as typing /stop in that chat: Hermes interrupts its running turn. Not written to the conversation."""
         if chat == OWNER and self._agent_name == "Menaka" and OWNER not in self._rooms:
             self._end_work(cancel=True)
+            team = getattr(getattr(self, "heartbeat_schedule", None), "team", None)
+            if team:
+                team.epoch += 1
+                team.wakes.clear()
         await self.handle_message(MessageEvent(text="/stop", message_type=MessageType.TEXT, source=self._source(chat),
                                                message_id=uuid.uuid4().hex, timestamp=datetime.now(tz=UTC)))
 
@@ -2235,6 +2246,9 @@ class DotsAdapter(BasePlatformAdapter):
                         and owner.get("chat") == OWNER and OWNER not in self._rooms
                         and not any(owner.get(k) for k in ("room", "speaker", "control"))
                         and not (owner.get("text") or "").lstrip().startswith("/")):
+                    team = getattr(getattr(self, "heartbeat_schedule", None), "team", None)
+                    if team:
+                        team.wake("personal", delay=180)
                     self._work_turn = event.message_id
                     self._work_timer = asyncio.create_task(self._watch_work(event.message_id))
             self._turns[chat] = event.message_id
@@ -2330,6 +2344,11 @@ class DotsAdapter(BasePlatformAdapter):
             return
         fields = {"state": "error" if failed else "done", "duration_ms": int((time.monotonic() - started) * 1000)}
         self._history.update(call_id, **fields)
+        team = getattr(getattr(self, "heartbeat_schedule", None), "team", None)
+        if failed and team:
+            event = self._history.get(call_id)
+            if event and event.get("chat") == OWNER and OWNER not in self._rooms:
+                team.wake("auditor", delay=60)
         await self._push({"type": "tool_update", "id": call_id, **fields})
 
     # -- Push --------------------------------------------------------------------------------------

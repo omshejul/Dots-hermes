@@ -30,7 +30,7 @@ def clear(db):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='commitments'").fetchone():
         db.execute("DELETE FROM tasks WHERE urgent=0 AND next IS NULL")
         db.execute("DELETE FROM commitments")
-    for table in ("preparations", "habit_consent", "followups", "followup_seen", "unlock_wake", "decisions", "work_jobs"):
+    for table in ("preparations", "habit_consent", "followups", "followup_seen", "unlock_wake", "decisions", "work_jobs", "specialist_sessions"):
         if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
             db.execute(f"DELETE FROM {table}")
 

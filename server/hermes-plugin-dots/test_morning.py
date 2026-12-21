@@ -30,12 +30,12 @@ class Tests(IsolatedAsyncioTestCase):
 
     def test_limits_and_links(self):
         m.save(self.home,self.data)
-        for bad in [["x"]*51,["x\ny"],["x"*241]]:
+        for bad in [["x"]*50,["x\ny"],["x"*241]]:
             with self.assertRaises(ValueError):
                 m.save(self.home,dict(self.data,**{"PROFILE.md":bad}))
         self.assertEqual(m.notes(self.home),self.data)
-        m.save(self.home,{name:["x"]*50 for name in m.FILES})
-        self.assertEqual(len(m.notes(self.home)["PROFILE.md"]),50)
+        m.save(self.home,{name:["x"]*49 for name in m.FILES})
+        self.assertEqual(len(m.notes(self.home)["PROFILE.md"]),49)
         profile = self.home/"memories/PROFILE.md"
         profile.unlink()
         profile.symlink_to(self.home/"config.yaml")
@@ -96,5 +96,5 @@ class Tests(IsolatedAsyncioTestCase):
         self.session._interrupt_event.clear.assert_called_once()
 
     def test_instructions(self):
-        for name in ("ROUTINES.md","REFLECT.md","HEARTBEAT.md"):
-            self.assertLessEqual(len(Path(__file__).with_name(name).read_text().splitlines()),50)
+        for path in Path(__file__).parent.glob("*.md"):
+            self.assertLess(len(path.read_text().splitlines()), 50, path.name)

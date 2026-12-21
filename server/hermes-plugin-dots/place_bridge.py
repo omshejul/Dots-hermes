@@ -53,6 +53,9 @@ def safe_update(text: str) -> bool:
                 r"background (?:task|process)|handoff|dispatch\w*|exec|cli|shell|bash|vps)\b", text, re.I))
 
 
+SPECIALISTS = ("personal", "work", "care", "auditor", "planning")
+
+
 def work_request(args):
     """Drop an unsuitable optional note so the adapter can use its localized update."""
     if args.keys() - {"tool", "owner_turn", "kind", "brief", "job", "update"}:
@@ -68,7 +71,7 @@ def work_request(args):
         return args if not (brief or job or update) else None
     if kind == "status":
         return args if not (brief or update) and (not job or re.fullmatch(r"[0-9a-f]{32}", job)) else None
-    if kind not in ("inbox", "research", "review") or job or len(brief) > 700 or not brief.strip():
+    if kind not in ("inbox", "research", "review", *SPECIALISTS) or job or len(brief) > 700 or not brief.strip():
         return None
     return dict(args, update="") if update and not safe_update(update) else args
 
@@ -136,6 +139,8 @@ def routine_summary(result, focus):
     if (focus in ("all", "battery") and isinstance(battery, dict) and type(battery.get("percent")) is int
             and 0 <= battery["percent"] <= 100 and type(battery.get("charging")) is bool):
         summary["battery_now"] = dict(percent=battery["percent"], charging=battery["charging"])
+        if type(battery.get("unplugged")) is bool:
+            summary["battery_now"]["unplugged"] = battery["unplugged"]
     return dict(summary, window_days=30) if summary else {}
 
 
