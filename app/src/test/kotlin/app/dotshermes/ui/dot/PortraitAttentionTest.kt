@@ -25,6 +25,36 @@ import org.robolectric.annotation.Config
 class PortraitAttentionTest {
     @get:Rule val ui = createComposeRule()
 
+    @Test fun blinksContinueAcrossRapidChatChangesAndFinishWhileTyping() {
+        var mood by mutableStateOf(DotMood.Idle)
+        lateinit var pose: State<PaperPose>
+        ui.mainClock.autoAdvance = false
+        ui.setContent { pose = rememberPaperPose(mood) }
+        val moods = listOf(DotMood.Keyboard, DotMood.Thinking, DotMood.Talking, DotMood.Warm)
+        var closed = false
+        var blinks = 0
+        for (frame in 1..455) {
+            if (frame <= 162 && frame % 18 == 0) {
+                ui.runOnIdle { mood = moods[(frame / 18 - 1) % moods.size] }
+            }
+            ui.mainClock.advanceTimeByFrame()
+            val current = pose.value
+            if (!closed && current.blink == 1f) {
+                closed = true
+                blinks++
+                if (blinks == 2) assertEquals(PaperPose.forMood(DotMood.Keyboard).gazeY, current.gazeY)
+            }
+            if (closed && current.blink == 0f) closed = false
+            if (frame == 150) {
+                assertEquals(1, blinks)
+                assertFalse(closed)
+            }
+            if (blinks == 2 && !closed) break
+        }
+        assertEquals(2, blinks)
+        assertFalse(closed)
+    }
+
     @Test fun extendedTypingKeepsHerLookingDownAndSendingReleasesHerGaze() {
         lateinit var attention: PortraitAttention
         lateinit var pose: State<PaperPose>

@@ -69,11 +69,14 @@ internal fun poseAt(from: PaperPose, to: PaperPose, ms: Float): PaperPose {
     )
 }
 
+private const val BlinkDuration = 305f
+
+// Close quickly, hold both lids together for a few frames, then open more gently.
 internal fun blinkAt(ms: Float): Float = when {
-    ms <= 0f || ms >= 240f -> 0f
-    ms < 82f -> smooth(ms / 82f)
-    ms < 115f -> 1f
-    else -> smooth((240f - ms) / 125f)
+    ms <= 0f || ms >= BlinkDuration -> 0f
+    ms < 85f -> smooth(ms / 85f)
+    ms < 165f -> 1f
+    else -> smooth((BlinkDuration - ms) / 140f)
 }
 
 private fun smooth(t: Float) = t * t * (3f - 2f * t)
@@ -109,8 +112,7 @@ internal enum class QuietMoment {
             else -> poseAt(back, PaperPose.Rest, (ms - 2_600) * .9f)
         }
         val breath = sin((ms / 3_400 * Math.PI)).toFloat()
-        val blink = if (this == Exhale) blinkAt((ms - 1_150) * .65f) else blinkAt(ms - 1_700)
-        return pose.copy(blink = blink, drop = pose.drop - 9f * breath * breath)
+        return pose.copy(drop = pose.drop - 9f * breath * breath)
     }
 }
 
@@ -120,18 +122,34 @@ internal fun rememberPaperPose(mood: DotMood): State<PaperPose> {
     val pose = remember { mutableStateOf(PaperPose.Rest) }
     val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
     var lastMoment by remember { mutableStateOf<QuietMoment?>(null) }
+    suspend fun frames(duration: Float, draw: (Float) -> Unit) {
+        val start = withFrameNanos { it }
+        var ms = 0f
+        while (ms < duration) {
+            ms = withFrameNanos { (it - start) / (1_000_000f * scale) }
+            draw(ms.coerceAtMost(duration))
+        }
+    }
+
+    // A new message or keystroke can interrupt a turn, but never restart the blink timer.
+    val lids = remember { mutableFloatStateOf(0f) }
+    val sleeping = mood == DotMood.Sleeping
+    LaunchedEffect(sleeping, scale) {
+        lids.floatValue = 0f
+        if (sleeping || scale <= 0f) return@LaunchedEffect
+        delay(Random.nextLong(1_250, 1_850))
+        while (true) {
+            frames(BlinkDuration) { lids.floatValue = blinkAt(it) }
+            delay(Random.nextLong(2_350, 4_350))
+        }
+    }
     LaunchedEffect(mood, scale) {
         if (scale <= 0f) {
             pose.value = PaperPose.Rest
             return@LaunchedEffect
         }
         suspend fun play(duration: Float, frame: (Float) -> PaperPose) {
-            val start = withFrameNanos { it }
-            var ms = 0f
-            while (ms < duration) {
-                ms = withFrameNanos { (it - start) / (1_000_000f * scale) }
-                pose.value = frame(ms.coerceAtMost(duration))
-            }
+            frames(duration) { pose.value = frame(it) }
         }
         val target = PaperPose.forMood(mood)
         val from = pose.value
@@ -164,7 +182,6 @@ internal fun rememberPaperPose(mood: DotMood): State<PaperPose> {
                 beats = Random.nextInt(4, 8)
                 continue
             }
-            play(240f) { held.copy(blink = blinkAt(it)) }
             if (mood == DotMood.Keyboard) {
                 val scan = held.copy(gazeX = 6f, tilt = -1f)
                 play(720f) { poseAt(held, scan, it) }
@@ -180,7 +197,13 @@ internal fun rememberPaperPose(mood: DotMood): State<PaperPose> {
             }
         }
     }
-    return pose
+    return remember {
+        derivedStateOf {
+            val base = pose.value
+            val blink = lids.floatValue
+            if (blink == 0f) base else base.copy(blink = base.blink + (1f - base.blink) * blink)
+        }
+    }
 }
 
 internal fun PaperPose.glance(random: Random): PaperPose {

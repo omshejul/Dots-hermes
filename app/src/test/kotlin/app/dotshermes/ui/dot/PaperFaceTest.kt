@@ -30,8 +30,17 @@ class PaperFaceTest {
         assertTrue(poseAt(listening, thinking, 530f).swing < 0)
         assertEquals(turn, poseAt(turn, PaperPose.Rest, 0f))
         assertEquals(PaperPose.Rest, poseAt(turn, PaperPose.Rest, 720f))
-        assertEquals(1f, blinkAt(90f))
-        assertEquals(0f, blinkAt(240f))
+    }
+
+    @Test fun eyelidsMeetForSeveralFramesEvenAtThirtyFps() {
+        assertEquals(0f, blinkAt(0f))
+        assertTrue(blinkAt(42f) in 0.4f..0.6f)
+        for (phase in 0..33) {
+            val closed = (phase..320 step 34).count { blinkAt(it.toFloat()) == 1f }
+            assertTrue(closed >= 2)
+        }
+        assertTrue(blinkAt(235f) in 0.4f..0.6f)
+        assertEquals(0f, blinkAt(305f))
     }
 
     @Test fun blinkingChangesOnlyTheEyesAtHeaderSize() {
