@@ -1,6 +1,5 @@
 package app.dotshermes.ui.chat
 
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -10,11 +9,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MarkdownTest {
-    private val colors = MdColors(Color.Black, Color.Blue, Color.LightGray)
+    private fun paragraph(text: String) = (parseMarkdown(text).single() as MdBlock.Paragraph).text
 
     @Test
     fun `inline markers are removed and styled`() {
-        val result = inlineMarkdown("Salut **Rémi**, lance `ls -la` _vite_ et ~~pas ça~~", colors)
+        val result = paragraph("Salut **Rémi**, lance `ls -la` *vite* et ~pas ça~")
         assertEquals("Salut Rémi, lance ls -la vite et pas ça", result.text)
         val bold = result.spanStyles.single { it.item.fontWeight == FontWeight.SemiBold }
         assertEquals("Rémi", result.text.substring(bold.start, bold.end))
@@ -24,7 +23,7 @@ class MarkdownTest {
 
     @Test
     fun `links and bare urls become clickable, snake_case stays intact`() {
-        val result = inlineMarkdown("Voir [la doc](https://ex.com/a) ou https://hermes.dev/x. Variable mon_nom_de_var.", colors)
+        val result = paragraph("Voir [la doc](https://ex.com/a) ou https://hermes.dev/x. Variable mon_nom_de_var.")
         assertEquals("Voir la doc ou https://hermes.dev/x. Variable mon_nom_de_var.", result.text)
         val urls = result.getLinkAnnotations(0, result.length).map { (it.item as LinkAnnotation.Url).url }
         assertEquals(listOf("https://ex.com/a", "https://hermes.dev/x"), urls)
@@ -70,9 +69,6 @@ class MarkdownTest {
     }
 
     @Test fun whatsappFormatting() {
-        val rich = inlineMarkdown("*Bold* _italic_ ~done~", colors)
-        assertEquals("Bold italic done", rich.text)
-        assertEquals(FontWeight.SemiBold, rich.spanStyles.first().item.fontWeight)
         assertEquals("*Today*\n\n- *Call* mum\n- ~Pay~\n\nMap https://example.com/a_b",
             whatsAppText("## Today\n- **Call** mum\n- ~~Pay~~\n\n[Map](https://example.com/a_b)"))
         val code = "```\n**literal**\n\n\nfoo_bar\n```"
@@ -85,7 +81,7 @@ class MarkdownTest {
         val url = "https://example.com/A_(B)?q=file__v2__draft"
         assertEquals("*Read more $url*", whatsAppText("**[Read more]($url)**"))
         assertEquals(url, whatsAppText("[$url]($url)"))
-        assertEquals("Read more", inlineMarkdown("[Read more]($url)", colors).text)
+        assertEquals("Read more", paragraph("[Read more]($url)").text)
         assertEquals("---", whatsAppText("---"))
         assertEquals("*Day* Mon\n*Plan* Walk | Run", whatsAppText("| Day | Plan |\n|---|---|\n| Mon | Walk | Run |"))
         assertEquals("*Bold* _italic_ ~done~", whatsAppText("*Bold* _italic_ ~done~"))

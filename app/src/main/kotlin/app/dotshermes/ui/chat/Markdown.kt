@@ -68,11 +68,9 @@ internal const val IMAGE = "chat-image"
 internal const val EQUATION = "chat-equation"
 internal const val DISPLAY_EQUATION = "chat-display-equation"
 
-private fun AnnotatedString.Builder.appendNode(
-    node: Node, colors: MdColors?, allowLink: Boolean = true, whatsappStars: Boolean = false,
-) {
+private fun AnnotatedString.Builder.appendNode(node: Node, colors: MdColors?, allowLink: Boolean = true) {
     fun children() {
-        node.children().forEach { appendNode(it, colors, allowLink, whatsappStars) }
+        node.children().forEach { appendNode(it, colors, allowLink) }
     }
     fun styled(style: SpanStyle, marker: String) {
         if (colors == null) {
@@ -87,9 +85,8 @@ private fun AnnotatedString.Builder.appendNode(
         is HtmlInline -> append(node.literal)
         is StrongEmphasis -> styled(SpanStyle(fontWeight = FontWeight.SemiBold), if (node.parent is Emphasis) "_" else "*")
         is Emphasis -> {
-            val legacyBold = whatsappStars && node.openingDelimiter == "*"
             val marker = if (node.firstChild is StrongEmphasis) "*" else node.openingDelimiter
-            styled(if (legacyBold) SpanStyle(fontWeight = FontWeight.SemiBold) else SpanStyle(fontStyle = FontStyle.Italic), marker)
+            styled(SpanStyle(fontStyle = FontStyle.Italic), marker)
         }
         is Strikethrough -> styled(SpanStyle(textDecoration = TextDecoration.LineThrough), "~")
         is Code -> if (colors == null) append("`${node.literal}`")
@@ -104,7 +101,7 @@ private fun AnnotatedString.Builder.appendNode(
             val target = webTarget(destination)
             val start = length
             val label = buildAnnotatedString {
-                node.children().forEach { appendNode(it, colors, allowLink = false, whatsappStars = whatsappStars) }
+                node.children().forEach { appendNode(it, colors, allowLink = false) }
                 if (length == 0) append(if (node is Image) "Image" else destination)
             }
             append(label)
@@ -124,14 +121,6 @@ private fun AnnotatedString.Builder.appendNode(
             )
         }
     }
-}
-
-// This compatibility entry point also accepts older WhatsApp-format messages.
-// The chat document renderer below always uses CommonMark emphasis.
-fun inlineMarkdown(text: String, colors: MdColors): AnnotatedString = buildAnnotatedString {
-    val nodes = parser.parse(text).children().flatMap { it.children() }.toList()
-    val legacy = nodes.any { it is Strikethrough && it.openingDelimiter == "~" }
-    nodes.forEach { appendNode(it, colors, whatsappStars = legacy) }
 }
 
 fun parseMarkdown(
