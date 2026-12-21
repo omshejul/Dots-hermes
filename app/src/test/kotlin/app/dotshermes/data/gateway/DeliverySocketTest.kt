@@ -49,6 +49,11 @@ class DeliverySocketTest {
         .put("dots",JSONArray()).put("revision",1).put("history",JSONArray())
     private fun agent() = JSONObject().put("type","message").put("role","agent").put("id","a")
         .put("seq",1).put("ts",1).put("text","hello").put("chat", MAIN_CHAT)
+    private fun ticket() = agent().put("id","pass").put("seq",2).put("kind","file").put("final",true)
+        .put("ticket",true).put("reminder",true).put("ticket_until", System.currentTimeMillis() + 60_000)
+        .put("name","Ticket.pdf").put("mime","application/pdf").put("size",5)
+    private fun original() = JSONObject().put("type","file_data").put("id","pass")
+        .put("name","Ticket.pdf").put("mime","application/pdf").put("data","JVBERi0=")
     private fun ack(frame: JSONObject, seq: Int) = JSONObject().put("type","ack").put("seq",seq)
         .put("id","sent$seq").put("ts", seq).put("client_id",frame.getString("client_id"))
     private fun eventually(condition: () -> Boolean) = runBlocking {
@@ -62,7 +67,7 @@ class DeliverySocketTest {
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val frame = JSONObject(text)
-                    if (frame.getString("type") in listOf("hello","file","voice","message","reaction"))
+                    if (frame.getString("type") in listOf("hello","file","voice","message","reaction","file_get"))
                         incoming.add(webSocket to frame)
                 }
             }))
@@ -78,6 +83,76 @@ class DeliverySocketTest {
         if (::repo.isInitialized) repo.disconnect()
         scope.cancel()
         server.shutdown()
+    }
+
+    @Test fun onlyExplicitPrivateTicketsAreEligible() {
+        fun expiry(event: JSONObject) = (GatewayProtocol.toMessage(event)!!.content as MessageContent.File).ticketUntil
+        for ((name, mime) in listOf("Ticket.pdf" to "application/pdf", "Ticket.png" to "image/png", "Ticket.jpg" to "image/jpeg")) {
+            assertNotNull(expiry(ticket().put("name", name).put("mime", mime).put("size",8 * 1024 * 1024)))
+        }
+        for ((key, value) in listOf("ticket" to false, "ticket" to "true", "reminder" to false,
+            "final" to false, "role" to "user", "chat" to "other", "room" to JSONArray(), "speaker" to "guest",
+            "turn" to "group", "id" to "../pass", "mime" to "text/html", "name" to "Document.pdf", "size" to 0,
+            "size" to 8 * 1024 * 1024 + 1, "ticket_until" to "later")) {
+            assertNull(key, expiry(ticket().put(key, value)))
+        }
+    }
+
+    @Test fun ticketPrefetchSurvivesOfflineRestoreAndDoesNotRingOrRefetch() {
+        val event = ticket()
+        send(event)
+        assertEquals("pass", next("file_get").getString("id"))
+        send(event)
+        send(original())
+        eventually { app.cacheDir.resolve("voice/tickets/main").listFiles()?.any { it.name.endsWith("Ticket.pdf") } == true }
+        val file = requireNotNull(runBlocking { repo.attachmentFile("pass") })
+        assertEquals("%PDF-", file.readText())
+        assertTrue(repo.receipts.counts.value.isEmpty())
+        assertNull(incoming.poll(200, TimeUnit.MILLISECONDS))
+        repo.disconnect()
+        start()
+        eventually { repo.messages.value.any { it.remoteId == "pass" } }
+        assertEquals(file, runBlocking { repo.attachmentFile("pass") })
+        send(welcome().put("seq",2))
+        eventually { repo.connection.value is ConnectionState.Connected }
+        assertNull(incoming.poll(200, TimeUnit.MILLISECONDS))
+        send(JSONObject().put("type","main_cleared").put("result","ok").put("seq",3))
+        eventually { !file.exists() }
+    }
+
+    @Test fun truncatedTicketIsRetriedOnReconnectAndExpiredTicketsStayManual() {
+        val event = ticket()
+        send(welcome().put("seq",2).put("history",JSONArray().put(event)))
+        assertEquals("pass", next("file_get").getString("id"))
+        send(original().put("data","JVBERg==")) // Same encoded length, one byte missing.
+        send(agent().put("id","after").put("seq",3))
+        eventually { repo.messages.value.last().remoteId == "after" }
+        repo.disconnect()
+        start()
+        send(welcome().put("seq",3))
+        assertEquals("pass", next("file_get").getString("id"))
+        send(original())
+        assertEquals("%PDF-", runBlocking { repo.attachmentFile("pass") }?.readText())
+        send(ticket().put("id","expired").put("seq",4).put("ticket_until", System.currentTimeMillis() - 1))
+        eventually { repo.messages.value.last().remoteId == "expired" }
+        assertNull(incoming.poll(200, TimeUnit.MILLISECONDS))
+        runBlocking {
+            val manual = async(Dispatchers.IO) { repo.attachmentFile("expired") }
+            assertEquals("expired", next("file_get").getString("id"))
+            send(original().put("id","expired"))
+            assertEquals("%PDF-", manual.await()?.readText())
+        }
+    }
+
+    @Test fun historyClearDropsAnInFlightTicket() {
+        send(ticket())
+        assertEquals("pass", next("file_get").getString("id"))
+        send(JSONObject().put("type","main_cleared").put("result","ok").put("seq",3))
+        send(original())
+        send(agent().put("id","after").put("seq",4))
+        eventually { repo.messages.value.singleOrNull()?.remoteId == "after" }
+        assertNull(runBlocking { repo.attachmentFile("pass") })
+        assertTrue(app.cacheDir.resolve("voice/tickets/main").listFiles().isNullOrEmpty())
     }
 
     @Test fun rejectedAndMissingMediaDontBlockLaterTextAndRetryReusesId() {

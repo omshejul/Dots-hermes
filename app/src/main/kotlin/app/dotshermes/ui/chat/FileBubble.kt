@@ -82,7 +82,9 @@ fun FileBubble(
     var preview by remember(messageId, attachment.localPath) { mutableStateOf<ImageBitmap?>(null) }
     var unavailable by remember(messageId, attachment.localPath) { mutableStateOf(false) }
 
-    if (attachment.isImage) {
+    // Once a private ticket expires, opening the original again requires a tap.
+    val showImage = attachment.isImage && (attachment.ticketUntil ?: Long.MAX_VALUE) > System.currentTimeMillis()
+    if (showImage) {
         LaunchedEffect(messageId, attachment.localPath) {
             val file = controls.load(messageId)
             preview = file?.let { withContext(Dispatchers.IO) { decodePreview(it)?.asImageBitmap() } }
@@ -111,7 +113,7 @@ fun FileBubble(
         Modifier.widthIn(max = if (attachment.isImage) 240.dp else 280.dp)
             .bubbleSurface(RoundedCornerShape(20.dp), container, fromUser).combinedClickable(onLongClick = onLongClick, onClick = ::open)
     ) {
-        if (attachment.isImage && !unavailable) {
+        if (showImage && !unavailable) {
             val image = preview
             Box(Modifier.background(Ink.Fill), contentAlignment = Alignment.Center) {
                 if (image != null) {

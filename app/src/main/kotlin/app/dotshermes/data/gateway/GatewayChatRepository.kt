@@ -67,6 +67,7 @@ import app.dotshermes.device.MessageDraft
 import app.dotshermes.device.issue
 import app.dotshermes.push.inUse
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private const val TAG = "GatewayChat"
 private val ReconnectBackoffMs = longArrayOf(1_000, 2_000, 5_000, 10_000, 30_000)
@@ -185,7 +186,14 @@ class GatewayChatRepository(
     @Volatile private var watchingScreen = false
 
     /** Téléchargements de vocaux et pièces jointes en cours, par identifiant distant. */
-    private val audioRequests = ConcurrentHashMap<String, CompletableDeferred<ByteArray?>>()
+    private class Download(val ticket: MessageContent.File? = null) {
+        val result = CompletableDeferred<ByteArray?>()
+    }
+    private val audioRequests = ConcurrentHashMap<String, Download>()
+    // Keep each agent isolated under the existing read-grant FileProvider root.
+    private val ticketDir = File(context.cacheDir, "voice/tickets/$localAgent")
+    private val ticketLock = Mutex()
+    private var ticketCleanup: Job? = null
 
     /** Jetons web demandés (appairage d'un navigateur), par `ref` : la réponse `web_token` la reprend. */
     private val webTokenRequests = ConcurrentHashMap<String, CompletableDeferred<WebTokenResult>>()
@@ -226,6 +234,7 @@ class GatewayChatRepository(
             try {
                 val disk = LocalChat.open(context, localAgent, link)
                 local = disk
+                expireTickets()
                 val meta = disk.restore()
                 val dots = GatewayProtocol.toDots(meta.optJSONArray("dots"))
                 lastSeq = meta.optLong("seq")
@@ -255,7 +264,10 @@ class GatewayChatRepository(
     internal fun forget(link: GatewayConfig) {
         retired = true
         previews.forget()
-        scope.launch(serial) { LocalChat.open(context, localAgent, link).forget() }
+        scope.launch(serial) {
+            expireTickets(clear = true)
+            LocalChat.open(context, localAgent, link).forget()
+        }
     }
 
     override suspend fun connect(config: GatewayConfig) {
@@ -269,7 +281,13 @@ class GatewayChatRepository(
         _connection.value = ConnectionState.Connecting(context.getString(R.string.gateway_connecting))
         val outcome = CompletableDeferred<String>().also { firstOutcome = it }
         try {
-            withContext(serial) { if (this@GatewayChatRepository.config === config) open(config) }
+            withContext(serial) {
+                if (this@GatewayChatRepository.config === config) {
+                    // Explicit pairing can replace the server behind this agent slot.
+                    expireTickets(clear = true)
+                    open(config)
+                }
+            }
         } catch (e: IllegalArgumentException) {
             outcome.complete(context.getString(R.string.gateway_error_invalid_url))
         }
@@ -573,6 +591,8 @@ class GatewayChatRepository(
 
     override suspend fun attachmentFile(messageId: String): File? {
         val message = findMessage(messageId) ?: return null
+        val file = message.content as? MessageContent.File
+        if (file?.ticketUntil != null) return ticketFile(message, file, manual = true)
         val (localPath, cacheName, isVoice) = when (val c = message.content) {
             is MessageContent.Voice -> Triple(c.localPath, "${message.remoteId}.m4a", true)
             is MessageContent.File -> Triple(c.localPath, "${message.remoteId}-${c.name.replace('/', '_')}", false)
@@ -586,18 +606,81 @@ class GatewayChatRepository(
             val path = withContext(serial) { local?.mediaPath(message.seq) }
             path?.let { File(it) }?.takeIf { it.isFile }?.let { return it }
         }
-        val ws = socket ?: return null
-        val request = audioRequests.getOrPut(remoteId) { CompletableDeferred() }
-        ws.send(if (isVoice) GatewayProtocol.audioGet(remoteId) else GatewayProtocol.fileGet(remoteId))
-        val bytes = withTimeoutOrNull(60_000) { request.await() }
-        if (bytes == null) {
-            audioRequests.remove(remoteId)
-            return null
-        }
+        val bytes = download(remoteId, isVoice) ?: return null
         return withContext(Dispatchers.IO) {
             audioCacheDir.mkdirs()
             cached.writeBytes(bytes)
             cached
+        }
+    }
+
+    private suspend fun download(id: String, voice: Boolean, ticket: MessageContent.File? = null): ByteArray? {
+        val ws = socket ?: return null
+        val request = Download(ticket)
+        val active = audioRequests.putIfAbsent(id, request)
+        if (active != null) return withTimeoutOrNull(60_000) { active.result.await() }
+        try {
+            if (!ws.send(if (voice) GatewayProtocol.audioGet(id) else GatewayProtocol.fileGet(id))) return null
+            return withTimeoutOrNull(60_000) { request.result.await() }
+        } finally {
+            audioRequests.remove(id, request)
+            request.result.complete(null)
+        }
+    }
+
+    // Called on serial. Only keep the extra offline copy until the event ends.
+    private fun expireTickets(clear: Boolean = false, clearedThrough: Long = 0) {
+        ticketCleanup?.cancel()
+        val now = System.currentTimeMillis()
+        var next = Long.MAX_VALUE
+        for (file in ticketDir.listFiles().orEmpty()) {
+            val until = file.name.substringBefore('-').toLongOrNull() ?: 0L
+            val seq = file.name.substringAfter('-').substringBefore('-').toLongOrNull() ?: 0L
+            if (clear || until <= now || seq <= clearedThrough) file.delete() else next = minOf(next, until)
+        }
+        if (next != Long.MAX_VALUE) ticketCleanup = scope.launch(serial) {
+            delay(next - now)
+            expireTickets()
+        }
+    }
+
+    private fun prefetchTickets(messages: List<ChatMessage>) {
+        val origin = socket ?: return
+        for (message in messages) {
+            val file = message.content as? MessageContent.File ?: continue
+            if ((file.ticketUntil ?: continue) <= System.currentTimeMillis()) continue
+            scope.launch(serial) { if (socket === origin) ticketFile(message, file) }
+        }
+    }
+
+    // Serialize prefetch and taps. A disconnect or failed write leaves no partial ticket.
+    private suspend fun ticketFile(message: ChatMessage, file: MessageContent.File, manual: Boolean = false): File? = withContext(serial) {
+        ticketLock.withLock {
+            val expiry = file.ticketUntil ?: return@withLock null
+            // An explicit tap after expiry can still retrieve the original. Discard it on the next cleanup.
+            val until = if (manual && expiry <= System.currentTimeMillis()) 0L else expiry
+            val id = message.remoteId ?: return@withLock null
+            fun valid() = !retired && (until == 0L || System.currentTimeMillis() < until) &&
+                "$MAIN_CHAT:${message.seq}" !in receipts.hidden.value &&
+                chats.value[MAIN_CHAT]?.messages?.any { it.remoteId == id && it.content == file } == true
+            if (!valid()) return@withLock null
+            val cached = File(ticketDir, "$until-${message.seq}-$id-${file.name}")
+            if (cached.isFile && cached.length() == file.size) return@withLock cached
+            val origin = socket ?: return@withLock null
+            val bytes = download(id, false, file) ?: return@withLock null
+            if (bytes.size.toLong() != file.size || socket !== origin || !valid()) return@withLock null
+            val temp = File(ticketDir, "pending")
+            try {
+                ticketDir.mkdirs()
+                temp.writeBytes(bytes)
+                if (!temp.renameTo(cached)) return@withLock null
+                if (until > 0) expireTickets()
+                cached
+            } catch (_: java.io.IOException) {
+                null
+            } finally {
+                temp.delete()
+            }
         }
     }
 
@@ -798,6 +881,13 @@ class GatewayChatRepository(
         reactionRetry?.cancel()
         socket?.close(1000, null)
         socket = null
+        cancelDownloads()
+    }
+
+    private fun cancelDownloads() {
+        audioRequests.forEach { (id, request) ->
+            if (audioRequests.remove(id, request)) request.result.complete(null)
+        }
     }
 
     private inner class Listener : WebSocketListener() {
@@ -871,6 +961,7 @@ class GatewayChatRepository(
         consent?.result?.complete(false)
         DraftReview.pending.value?.takeIf { it.agent == localAgent }?.cancel()
         socket = null
+        cancelDownloads()
         receiptTimeout?.cancel()
         reactionRetry?.cancel()
         sending = null
@@ -1035,6 +1126,7 @@ class GatewayChatRepository(
                         if (message.remoteId != it.id) it.result.complete(false)
                     }
                     upsert(chat, listOf(message))
+                    if (chat == MAIN_CHAT) prefetchTickets(listOf(message))
                     incomingMessage(frame)
                 }
                 bumpSeq(frame)
@@ -1120,6 +1212,7 @@ class GatewayChatRepository(
             "main_cleared" -> {
                 val result = frame.optString("result")
                 if (result == "ok") {
+                    expireTickets(clear = true)
                     lastSeq = maxOf(lastSeq, frame.getLong("seq"))
                     receipts.readThrough(MAIN_CHAT, frame.getLong("seq"))
                     updateChat(MAIN_CHAT) { data ->
@@ -1139,8 +1232,14 @@ class GatewayChatRepository(
             "activity_snapshot" -> _activitySnapshot.value = GatewayProtocol.toActivity(frame)
             "usage" -> _usage.value = GatewayProtocol.toUsage(frame)
             "audio", "file_data" -> {
-                val bytes = frame.optString("data").takeIf { it.isNotEmpty() }?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }
-                audioRequests.remove(frame.optString("id"))?.complete(bytes)
+                val request = audioRequests.remove(frame.optString("id")) ?: return
+                val data = frame.optString("data")
+                val ticket = request.ticket
+                val valid = ticket == null || (frame.optString("type") == "file_data" &&
+                    frame.optString("mime") == ticket.mime && frame.optString("name") == ticket.name &&
+                    data.length.toLong() == (ticket.size + 2) / 3 * 4)
+                val bytes = if (valid && data.isNotEmpty()) runCatching { Base64.getDecoder().decode(data) }.getOrNull() else null
+                request.result.complete(bytes?.takeIf { ticket == null || it.size.toLong() == ticket.size })
             }
             "edit" -> updateWhere({ it.remoteId == frame.optString("id") }) {
                 it.copy(content = GatewayProtocol.textContent(frame))
@@ -1183,7 +1282,8 @@ class GatewayChatRepository(
 
     private fun incomingMessage(event: JSONObject, replay: Boolean = false) {
         if (event.optString("type") != "message" || event.optString("role") != "agent" ||
-            event.has("reminder_group") || event.optBoolean("reminder") || event.optString("kind") == "takeover" ||
+            event.has("reminder_group") || event.optBoolean("reminder") || event.optBoolean("ticket") ||
+            event.optString("kind") == "takeover" ||
             !event.optBoolean("final", true) || GatewayProtocol.speakerOf(event) != null) return
         val body = event.optString("text").ifBlank {
             if (event.optString("kind") == "voice") "Voice message" else event.optString("name")
@@ -1211,6 +1311,7 @@ class GatewayChatRepository(
         onDots(GatewayProtocol.toDots(frame.optJSONArray("dots")))
         confirmed(replayed)
         if (frame.optBoolean("reset")) {
+            expireTickets(clearedThrough = frame.optLong("reset_seq"))
             // Nouvelle fenêtre (première connexion ou trop de retard) : le dot principal repart de sa page
             // la plus récente, les sous-dots rechargeront la leur à l'ouverture. On garde le non-envoyé.
             chats.update { all ->
@@ -1250,6 +1351,7 @@ class GatewayChatRepository(
             latencyMs = (SystemClock.elapsedRealtime() - helloSentAt).toInt(),
         )
         firstOutcome?.complete("")
+        prefetchTickets(chats.value[MAIN_CHAT]?.messages.orEmpty())
         if (watchingScreen) socket?.send(GatewayProtocol.screenWatch(true))
         requestFirstPage(_activeChat.value)
         flush()
@@ -1301,6 +1403,7 @@ class GatewayChatRepository(
         val page = if (events == null) emptyList() else List(events.length()) { events.getJSONObject(it) }
         confirmed(page)
         val older = GatewayProtocol.toMessages(page)
+        if (chat == MAIN_CHAT) prefetchTickets(older)
         val olderTools = page.filter { it.optString("type") == "tool" }.mapNotNull(::tool)
         updateChat(chat) { data ->
             val knownMessages = data.messages.mapNotNullTo(HashSet()) { it.remoteId }

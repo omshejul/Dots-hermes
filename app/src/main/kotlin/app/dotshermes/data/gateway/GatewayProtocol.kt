@@ -49,6 +49,24 @@ internal object GatewayProtocol {
 
     fun fileGet(remoteId: String): String = JSONObject().put("type", "file_get").put("id", remoteId).toString()
 
+    // Only a private, final gateway ticket may initiate a download without a tap.
+    private fun ticketUntil(event: JSONObject): Long? {
+        if (event.opt("ticket") != true || event.opt("reminder") != true || event.opt("final") != true ||
+            event.opt("chat") != MAIN_CHAT || event.opt("role") != "agent" || !event.isNull("room") ||
+            !event.isNull("speaker") || !event.isNull("turn") || !event.isNull("control") || event.optLong("seq") <= 0 ||
+            !event.optString("id").matches(Regex("[A-Za-z0-9_-]{1,128}"))) return null
+        val mime = when (event.opt("name")) {
+            "Ticket.pdf" -> "application/pdf"
+            "Ticket.png" -> "image/png"
+            "Ticket.jpg" -> "image/jpeg"
+            else -> return null
+        }
+        val size = event.opt("size")
+        if (event.opt("mime") != mime || (size !is Int && size !is Long) ||
+            event.optLong("size") !in 1L..8L * 1024 * 1024) return null
+        return (event.opt("ticket_until") as? Long)?.takeIf { it > 0 }
+    }
+
     fun screenWatch(on: Boolean, takeover: Boolean = false): String =
         JSONObject().put("type", "screen_watch").put("on", on).put("takeover", takeover).toString()
 
@@ -239,6 +257,7 @@ internal object GatewayProtocol {
                         mime = event.optString("mime", "application/octet-stream"),
                         size = event.optLong("size"),
                         caption = event.optString("text"),
+                        ticketUntil = ticketUntil(event),
                     )
                 } else if (event.optString("kind") == "voice") {
                     MessageContent.Voice(

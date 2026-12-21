@@ -55,6 +55,7 @@ sealed interface MessageContent {
         val size: Long,
         val localPath: String? = null,
         val caption: String = "",
+        val ticketUntil: Long? = null,
     ) : MessageContent {
         val isImage: Boolean get() = mime.startsWith("image/")
     }
