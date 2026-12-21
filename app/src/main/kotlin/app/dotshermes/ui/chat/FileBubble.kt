@@ -146,6 +146,7 @@ fun FileBubble(
                     )
                 }
             }
+            if (!fromUser) HtmlAttachment(messageId, attachment, controls)
         }
         if (excerpt != null) Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) { excerpt() }
         if (!attachment.isImage || attachment.caption.isNotBlank() || footer != null) {
