@@ -305,6 +305,203 @@ def is_connected(config) -> bool:
     return validate_config(config)
 
 
+def _search_text(event):
+    """Visible owner conversation only. Never send a stored reply fallback or raw card markup."""
+    if (event.get("type") != "message" or event.get("role") not in ("user", "agent")
+            or event.get("chat", OWNER) != OWNER or not event.get("id")
+            or event.get("kind") not in (None, "text", "voice", "file") or not event.get("final", True)
+            or any(event.get(k) for k in ("room", "speaker", "control", "hidden", "deleted"))
+            or event["id"].startswith("review-")):
+        return ""
+    text = event.get("text") or ""
+    if event.get("reply_to") and event["role"] == "user" and text.startswith("> "):
+        text = text.partition("\n\n")[2]
+    if event.get("kind") == "voice":
+        text = event.get("transcript") or ""
+    if event.get("kind") == "file":
+        text = (event.get("name") or "File") + " " + text
+    if event["role"] == "agent":
+        if text.strip().startswith(("⚙", "⚡ Interrupting current task.", "Codex thread could not be resumed;")):
+            return ""
+        if _CARD_MARKUP.search(text):
+            text = re.sub(r"(?is)<(style|script)\b[^>]*>.*?</\1\s*>|<!--.*?-->", " ", text)
+            text = html.unescape(re.sub(r"(?i)<[^<>]+>|(?:```|~~~)(?:html(?:-preview)?)?", " ", text))
+    return " ".join(text.split())
+
+
+def _search_candidates(path, request, hidden, zone, anchor, plan):
+    """Stream the private history off the socket loop. Only a shortlist goes to the model."""
+    import heapq
+    import sqlite3
+    from contextlib import closing
+    from datetime import date
+
+    terms = plan.get("terms")
+    if not isinstance(terms, list):
+        raise ValueError("Invalid search terms")
+    words = set()
+    for term in (terms + plan.get("alternatives", []))[:24]:
+        if isinstance(term, str) and 0 < len(term.strip()) <= 80:
+            words.add(term.strip().casefold())
+            words.update(part for part in term.casefold().split() if len(part) > 2)
+    literal = request["query"].casefold()
+    words.add(literal)
+    day = request.get("day")
+    start = day or plan.get("since")
+    end = day or plan.get("until")
+    if start:
+        start = date.fromisoformat(start)
+    if end:
+        end = date.fromisoformat(end)
+    sender = plan.get("from")
+    before = anchor if plan.get("before") is True else None
+
+    def rows(db):
+        # Exclude whole room turns, even the final answer without a speaker.
+        rooms = {row[0] for row in db.execute(
+            """SELECT id FROM events WHERE chat=? AND json_array_length(data,'$.room')>0
+               UNION SELECT json_extract(data,'$.turn') FROM events WHERE chat=? AND json_extract(data,'$.speaker') IS NOT NULL""",
+            (OWNER, OWNER)) if row[0]}
+        later = None
+        for seq, data in db.execute("SELECT seq,data FROM events WHERE chat=? ORDER BY seq DESC", (OWNER,)):
+            if seq in hidden or (before and seq >= before):
+                continue
+            m = json.loads(data)
+            if m.get("turn") in rooms or (sender in ("user", "agent") and sender != m.get("role")):
+                continue
+            sent = datetime.fromtimestamp((m.get("ts") or 0) / 1000, zone)
+            if (start and sent.date() < start) or (end and sent.date() > end):
+                continue
+            text = _search_text(m)
+            if not text:
+                continue
+            body = text.casefold()
+            matches = [w for w in words if w in body]
+            score = len(matches) + 10 * (literal in matches)
+            pos = body.find(max(matches, key=len)) if matches else 0
+            offset = max(0, pos - 140)
+            snippet = ("…" if offset else "") + text[offset:offset + 510]
+            if offset + 510 < len(text):
+                snippet += "…"
+            row = dict(id=m["id"], seq=seq, ts=m["ts"], sender=m["role"], text=snippet,
+                       time=sent.isoformat(timespec="milliseconds"))
+            # Keep a short answer with its question, even if only one side names the topic.
+            if later:
+                other_score, other, parent = later
+                linked = parent == row["id"]
+                yield other_score, other["seq"], other, row if linked else None
+                if linked:
+                    yield score, seq, row, other
+                    later = None
+                    continue
+            later = score, row, m.get("reply_to") or m.get("turn")
+        if later:
+            yield later[0], later[1]["seq"], later[1], None
+
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        best = heapq.nlargest(36, rows(db))
+    # Skip unrelated filler if there are lexical hits. For a pure time or broad meaning
+    # query, rank the most recent exchanges in the requested period.
+    shortlist = {}
+    for score, seq, row, related in best:
+        if not score and best[0][0]:
+            break
+        shortlist[seq] = row
+        if related:
+            shortlist[related["seq"]] = related
+        if len(shortlist) >= 36:
+            break
+    return list(shortlist.values())[:36]
+
+
+def _search_ranked(candidates, ranking):
+    """The model may select evidence by number, never supply its own excerpt or destination."""
+    def indices(key):
+        values = ranking.get(key, [])
+        if not isinstance(values, list) or any(type(n) is not int or not 1 <= n <= len(candidates) for n in values):
+            raise ValueError("Unknown search result")
+        return list(dict.fromkeys(values))
+
+    hits, sources = indices("hits"), indices("sources")
+    answer = ranking.get("answer")
+    if not (isinstance(answer, str) and answer.strip() and len(answer) <= 500 and
+            1 <= len(sources) <= 6 and set(sources) <= set(hits)):
+        answer, sources = "", []
+    order = (sources + [n for n in hits if n not in sources])[:12]
+    return dict(hits=[candidates[n-1] for n in order], answer=answer.strip(), sources=len(sources))
+
+
+async def _search_chat(adapter, ws, frame, boundary):
+    from zoneinfo import ZoneInfo
+    from .reminder_voice import search_json
+
+    response = dict(type="chat_search", ref=frame["ref"], ok=False)
+    history = adapter._history
+
+    def current():
+        return (ws in adapter._clients and history.reset_seq == boundary
+                and adapter._clients[ws].get("search_ref") == frame["ref"])
+
+    try:
+        if not current():
+            return
+        hidden = frame.get("hidden", [])
+        queries = frame.get("previous", [])
+        query = frame["query"]
+        if not (isinstance(query, str) and 0 < len(query.strip()) <= 500
+                and isinstance(hidden, list) and len(hidden) <= 50000 and all(type(n) is int for n in hidden)
+                and isinstance(queries, list) and len(queries) <= 3
+                and all(isinstance(q, str) and len(q) <= 500 for q in queries)):
+            return
+        zone = ZoneInfo(frame.get("zone", "Asia/Kolkata"))
+        request = dict(query=query.strip(), today=datetime.now(zone).date().isoformat(), previous=queries)
+        anchor = frame.get("anchor") if queries else None
+        if anchor is not None and type(anchor) is not int:
+            return
+        if anchor is not None:
+            if anchor in hidden or not 0 < anchor <= history.seq:
+                return
+            match = history._db.execute("SELECT data FROM events WHERE chat=? AND seq=?", (OWNER, anchor)).fetchone()
+            if not match:
+                return
+            event = json.loads(match[0])
+            if event.get("turn") and (history.get(event["turn"]) or {}).get("room"):
+                return
+            request["prior_match"] = _search_text(event)[:250]
+            if not request["prior_match"]:
+                return
+        if frame.get("day"):
+            request["day"] = frame["day"]
+        auth = get_hermes_home() / "codex/auth.json"
+        plan = await asyncio.to_thread(search_json, auth, request)
+        if not current():
+            return
+        candidates = await asyncio.to_thread(_search_candidates, history.path, request, set(hidden),
+                                             zone, anchor, plan)
+        if anchor and plan.get("before") is True:
+            request["earlier_only"] = True
+        if not current():
+            return
+        ranking = {"hits": []}
+        if candidates:
+            excerpts = [dict(n=i, sender=m["sender"], time=m["time"], text=m["text"])
+                        for i, m in enumerate(candidates, 1)]
+            ranking = await asyncio.to_thread(search_json, auth, request, excerpts)
+        if not current():
+            return
+        result = _search_ranked(candidates, ranking)
+        for hit in result["hits"]:
+            original = history.get(hit["id"])
+            if not original or original.get("seq") != hit["seq"] or hit["text"].strip("…") not in _search_text(original):
+                return
+        response.update(result, ok=True)
+    except Exception as exc:
+        logger.warning("Private chat search failed (%s)", type(exc).__name__)
+    finally:
+        if current():
+            await adapter._push(response, ws)
+
+
 class _History:
     """The whole conversation in SQLite: appends and in-place patches are single-row writes, and the
     app pages back through it (``history_page``) instead of receiving a fixed window."""
@@ -312,6 +509,7 @@ class _History:
     def __init__(self, path: Path):
         import sqlite3
         path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
         self._db = sqlite3.connect(path, isolation_level=None)  # autocommit: one statement, one write
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, id TEXT, data TEXT NOT NULL)")
@@ -1117,6 +1315,22 @@ class DotsAdapter(BasePlatformAdapter):
             if (team and phone.get("native") and phone.get("routines")
                     and phone["routines"] is self.places.routine_consent()):
                 team.wake("care")
+            return
+        if kind == "chat_search":
+            client = self._clients.get(ws, {})
+            ref = frame.get("ref")
+            if not client.get("native") or not isinstance(ref, str) or not 0 < len(ref) <= 80:
+                return
+            pending = getattr(self, "_search_task", None)
+            if frame.get("cancel"):
+                if client.get("search_ref") == ref:
+                    client.pop("search_ref", None)
+                return
+            if frame.get("chat") != OWNER or (pending and not pending.done()):
+                await self._push(dict(type="chat_search", ref=ref, ok=False), ws)
+                return
+            client["search_ref"] = ref
+            self._search_task = asyncio.create_task(_search_chat(self, ws, frame, self._history.reset_seq))
             return
         if kind == "link_preview":
             if ws in self._clients:
