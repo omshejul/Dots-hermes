@@ -41,6 +41,7 @@ class InboxReview(IsolatedAsyncioTestCase):
         self.model.assert_called_once()
         plan = self.model.call_args
         self.assertEqual(plan.args[2], "planner")
+        self.assertEqual((plan.kwargs["effort"], plan.kwargs["stage"]), ("low", "heartbeat"))
         self.assertTrue(plan.kwargs["tools_off"])
         self.assertEqual(json.loads(plan.args[1])["inbox"], self.inbox)
         self.assertNotIn("Duplicate summary", plan.args[1])
@@ -78,6 +79,9 @@ class InboxReview(IsolatedAsyncioTestCase):
         self.model.side_effect = ["[]", "{}"]
         await h.tick(self.r)
         review, plan = self.model.call_args_list
+        self.assertEqual(review.args[2], "gpt-6-luna")
+        self.assertEqual(review.kwargs.get("effort", "medium"), "medium")
+        self.assertEqual(review.kwargs["stage"], "inbox")
         self.assertTrue(review.kwargs["tools_off"])
         self.assertEqual(len(json.loads(review.args[1])["rows"]), len(self.inbox))
         self.assertNotIn("whatsapp:plan", review.args[1])

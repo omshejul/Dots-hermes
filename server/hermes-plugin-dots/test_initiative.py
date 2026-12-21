@@ -121,7 +121,7 @@ class Initiative(IsolatedAsyncioTestCase):
         self.assertNotIn("Room only", str(payload))
         self.assertIn("Waiting for quote",payload["context_only"].values())
         self.assertEqual(payload["reminder_limit"],0)
-        self.assertNotIn(self.source,payload["can_prepare"])
+        self.assertNotIn(payload["lookback"][0][1],payload["can_prepare"])
         self.assertEqual(len(i.drafts(self.db,self.now)),1)
         with patch.object(i.time,"time",return_value=self.now):
             self.assertIn(self.item["body"],i.command(self.db,"/drafts",1))

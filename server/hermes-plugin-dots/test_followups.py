@@ -68,6 +68,8 @@ class FollowUps(IsolatedAsyncioTestCase):
         self.now += 2280
         await f.prepare(self.r, False)
         self.assertIn("Done", self.model.call_args.args[1])
+        self.assertEqual(self.model.call_args.args[2], "gpt-6-luna")
+        self.assertEqual(self.model.call_args.kwargs["effort"], "low")
         self.a._notify.assert_called_once()
         self.assertEqual(f.plans(self.db, self.now), [])
 
@@ -160,7 +162,7 @@ class FollowUps(IsolatedAsyncioTestCase):
         self.assertTrue(await self.review())
         seen = json.loads(self.model.call_args.args[1])
         self.assertIn("Not yet", str(seen["lookback"]))
-        self.assertNotIn(self.key, seen["sources"])
+        self.assertNotIn(seen["lookback"][0][1], seen["sources"])
         self.assertEqual(list(self.db.execute("SELECT * FROM tasks")), [])
         restarted = reminders.Reminders(self.a, self.r.runner, self.r.home)
         self.now += 15
