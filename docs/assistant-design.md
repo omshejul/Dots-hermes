@@ -12,6 +12,8 @@ Menaka decides what to say, prepare or schedule. A recommendation cannot approve
 
 New private messages, owner tool errors, an urgency assessment or a consented battery signal can bring a review forward. Mail, calendar, task and routine changes are observed when the gateway refreshes those sources. Unlock checks depend on the phone and existing permission settings.
 Direct requests use the [private work route](../server/guides/work.md). Only the supplied brief goes to the adviser. A failed or lost job cannot be treated as a completed request.
+Menaka handles [Maps questions](../server/guides/plans.md) directly. Planning can flag an upcoming walk or drive between named public landmarks from a recent owner message. The gateway checks the two literal names and mode before requesting a standard estimate. Only the rounded duration goes back to the planner for timing. The advisers have no tools.
+For Maps, provision the official `https://mapstools.googleapis.com/mcp` endpoint as `mcp_servers.google_maps` in the private Hermes Codex profile, with its API-restricted key in the `X-Goog-Api-Key` HTTP header. Keep the profile owner-only and credentials outside Git. Disabling the server or excluding `compute_routes` also disables automatic route checks.
 One adviser runs at a time. Immediate advice goes first to the planner, ordinary advice goes into its combined review, and background notes leave only a private review receipt. Real alarms and urgent alerts have priority.
 An adviser may request a check in 10 minutes to 24 hours. The next check still needs current evidence. A new private reply renews the allowance for unsolicited nudges. Cooldowns, quiet hours, calendar conflicts and unanswered checks still matter.
 

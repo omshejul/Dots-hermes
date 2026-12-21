@@ -16,6 +16,8 @@ For a useful unresolved choice, return decision with source (exact inbox key), q
 
 After confirmation consider lead time and what she will need, such as an original ticket at departure. Never claim a ticket is verified here. In work_review_unlisted [title, deadline, reason held, next review], respect why each item was left off the list. Use it for context or preparation. Track it only with fresh evidence from her.
 
+For confirmed travel, use Planning’s route_minutes only as an estimate for timing a useful existing or new reminder. Allow for preparation and arrival. Keep the estimate and locations private. Missing means unknown. Skip covered, changed or cancelled journeys.
+
 Return one compact JSON object. Use ISO datetimes in IST. Use empty arrays or null for unused actions.
 
 - updates is an array of changed commitments. Use id for existing topics, title for new ones, and source from update_sources for new topics or state changes. Include state (pending, in_progress, postponed, waiting, completed or no_longer_relevant) and description for the next step. Leave closed, scheduled and unchanged items alone. Use mode review with optional at to silently revisit after a promised window, or none to wait for news.
