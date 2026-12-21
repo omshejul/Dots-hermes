@@ -21,7 +21,7 @@ IST = ZoneInfo("Asia/Kolkata")
 log = logging.getLogger(__name__)
 SCHEMA = {
     "name": "menaka_tasks",
-    "description": "Track private commitments via track with state and optional mode. Use id to update, title when new, description for context and question for a scheduled check. Review means silently reconsider at or after at. None waits for news. List first. Use add for a requested phone alert in India time. For a pending private reply, follow_up sets a separate non-ringing check-in. Supply mode and a short status question in title. List returns tasks and followups. Use the fu- id to replace or cancel a follow-up without affecting an alarm.",
+    "description": "Track private commitments via track with state and optional mode. Use id to update, title when new, description for context and question for a scheduled check. Review means silently reconsider at or after at. None waits for news. Use add for a requested phone alert in India time and verify the saved or matched item it returns. For a pending private reply, follow_up sets a separate non-ringing check-in. Supply mode and a short status question in title. Use list to find existing tasks, commitments and followups. Use the fu- id to replace or cancel a follow-up without affecting an alarm.",
     "parameters": {
         "type": "object",
         "required": ["action"],
@@ -206,6 +206,12 @@ def _before(db, ident):
     return db.execute("SELECT title,due,urgent,period,explicit FROM tasks WHERE id=?", (ident,)).fetchone()
 
 
+def _task(ident, title, due, priority, explicit, urgent, description, period):
+    return dict(id=ident, title=title, at=datetime.fromtimestamp(due, IST).isoformat(),
+                repeat={0:"once",1:"daily",7:"weekly"}[period], priority=priority,
+                urgent=bool(urgent), description=description, explicit=bool(explicit))
+
+
 def manage(db, args):
     action = args["action"]
     now = int(time.time())
@@ -239,16 +245,9 @@ def manage(db, args):
             "followups": followups.plans(db, now),
             "commitments": [commitments.public(item) for item in commitments.snapshot(db, now).values()],
             "tasks": [
-                {
-                    "id": i,
-                    "title": t,
-                    "at": datetime.fromtimestamp(d, IST).isoformat(),
-                    "repeat": {0:"once",1:"daily",7:"weekly"}[period], "priority": p, "urgent": bool(u), "description": desc,
-                    "explicit": bool(e),
-                    "last_reminded": last,
-                }
-                for i, t, d, p, e, last, u, desc, period in db.execute(
-                    "SELECT id,title,due,priority,explicit,last,urgent,description,period FROM tasks WHERE next IS NOT NULL ORDER BY last DESC,due"
+                dict(_task(*item), last_reminded=last)
+                for *item, last in db.execute(
+                    "SELECT id,title,due,priority,explicit,urgent,description,period,last FROM tasks WHERE next IS NOT NULL ORDER BY last DESC,due"
                 )
             ],
         }
@@ -269,17 +268,13 @@ def manage(db, args):
         period = PERIOD.get(args.get("repeat","once"))
         if period is None or (period and not urgent):
             raise ValueError("Daily and weekly ringing alarms require urgent=true")
-        if period:
-            old = db.execute("SELECT id FROM tasks WHERE title=? COLLATE NOCASE AND due=?", (title, due)).fetchone()
-            previous = _before(db, old[0]) if old else None
-            db.execute("UPDATE tasks SET period=?,urgent=1,explicit=1,next=due WHERE title=? COLLATE NOCASE AND due=?",
-                       (period, title, due))
         ident = uuid.uuid4().hex[:16]
-        db.execute(
-            """INSERT INTO tasks(id,title,due,priority,explicit,next,urgent,description,checkin,period)
-                   SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM tasks
-                       WHERE title=? COLLATE NOCASE AND
-                       (due=? OR (period>0 AND period=? AND (due-?) % (period*86400)=0)))""",
+        match = """title=? COLLATE NOCASE AND
+                   (due=? OR (period>0 AND period=? AND (due-?) % (period*86400)=0))"""
+        params = (title, due, period, due)
+        saved = db.execute(
+            f"""INSERT INTO tasks(id,title,due,priority,explicit,next,urgent,description,checkin,period)
+                   SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE {match})""",
             (
                 ident,
                 title,
@@ -288,14 +283,29 @@ def manage(db, args):
                 int(urgent or explicit),
                 due, int(urgent), args.get("description", "").strip()[:500],
                 checkin(args.get("question"), args.get("options")), period,
-                title, due, period, due,
+                *params,
             ),
-        )
-        if period and old:
-            _task_outcome(db, old[0], action, previous)
-        else:
-            _task_outcome(db, ident, action)
-        return manage(db, {"action": "list"})
+        ).rowcount
+        previous = None
+        if not saved:
+            ident, existing_due = db.execute(
+                f"SELECT id,due FROM tasks WHERE {match} ORDER BY (due=?) DESC LIMIT 1", (*params, due)
+            ).fetchone()
+            if period and existing_due == due:
+                previous = _before(db, ident)
+                saved = db.execute(
+                    """UPDATE tasks SET period=?,urgent=1,explicit=1,next=due WHERE id=?
+                       AND (period!=? OR urgent!=1 OR explicit!=1 OR next IS NOT due)""",
+                    (period, ident, period),
+                ).rowcount
+        if saved:
+            _task_outcome(db, ident, action, previous)
+        rollover(db, now)
+        *item, scheduled = db.execute(
+            "SELECT id,title,due,priority,explicit,urgent,description,period,next IS NOT NULL FROM tasks WHERE id=?",
+            (ident,),
+        ).fetchone()
+        return dict(_task(*item), status="saved" if saved else "matched", scheduled=bool(scheduled))
     previous = _before(db, args.get("id"))
     if action == "done":
         row = db.execute("SELECT due,period FROM tasks WHERE id=? AND period>0", (args["id"],)).fetchone()

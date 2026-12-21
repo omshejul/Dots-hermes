@@ -61,7 +61,7 @@ class Tests(IsolatedAsyncioTestCase):
                 "at": r.datetime.fromtimestamp(self.now, r.IST).isoformat(),
                 "explicit": explicit,
             },
-        )["tasks"]
+        )
 
     async def test_profile_changes_even_if_first_due_time_stays_the_same(self):
         self.a._clients = {"phone": {"profile_reminders": True}, "web": {"web":"session", "profile_reminders": True}, "old": {}}
@@ -78,8 +78,10 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertEqual(self.s.profile()["items"], [])
 
     async def test_opportunity(self):
-        self.add()
-        self.assertEqual(len(self.add()), 1)
+        first = self.add()
+        self.assertEqual(first["status"], "saved")
+        self.assertTrue(first["scheduled"])
+        self.assertEqual(self.add(explicit=True), dict(first, status="matched"))
         await self.s.tick(False)
         self.allowed.return_value = False
         await self.s.tick(True)
@@ -92,6 +94,7 @@ class Tests(IsolatedAsyncioTestCase):
         topic, = r.manage(self.db, {"action":"list"})["commitments"]
         self.assertEqual(topic["state"], "pending")
         self.assertFalse(topic["ready"])
+        self.assertFalse(self.add()["scheduled"])
 
     async def test_scheduled_fallback(self):
         self.add()
@@ -180,7 +183,7 @@ class Tests(IsolatedAsyncioTestCase):
         self.a._notify.assert_not_called()
 
     async def test_edit(self):
-        task = self.add()[0]
+        task = self.add()
         self.assertEqual(
             r.manage(
                 self.db, {"action": "later", "id": task["id"], "at": "2030-02-02"}
@@ -258,9 +261,10 @@ class Tests(IsolatedAsyncioTestCase):
     async def test_twice_daily_dismiss_retry_and_cancel(self):
         for clock in ("10:30","21:30"):
             args = dict(action="add",title="Tablets",urgent=True,at="2030-02-01T"+clock)
-            r.manage(self.db,args)
-            for _ in range(2):
-                r.manage(self.db,dict(args,repeat="daily"))
+            first = r.manage(self.db,args)
+            daily = r.manage(self.db,dict(args,repeat="daily"))
+            self.assertEqual(daily, dict(first, repeat="daily", status="saved"))
+            self.assertEqual(r.manage(self.db,dict(args,repeat="daily")), dict(daily, status="matched"))
         self.assertEqual(len(self.s.profile()["items"]),2)
         self.a._activity_of.return_value="typing"
         for day in ("01","02","03"):
@@ -283,11 +287,13 @@ class Tests(IsolatedAsyncioTestCase):
     def test_retries_match_same_time_in_cycle(self):
         for repeat, retry in (("daily", "02"), ("weekly", "08")):
             args = dict(action="add", title=repeat, urgent=True, repeat=repeat, at="2030-02-01T10:30")
-            first = r.manage(self.db, args)["tasks"]
-            again = r.manage(self.db, dict(args, title=repeat.upper(), at=f"2030-02-{retry}T10:30"))["tasks"]
-            self.assertEqual(first, again)
-        other = r.manage(self.db, dict(args, at="2030-02-02T10:30"))["tasks"]
-        self.assertEqual(len(other), 3)
+            first = r.manage(self.db, args)
+            self.assertNotIn("tasks", first)
+            again = r.manage(self.db, dict(args, title=repeat.upper(), at=f"2030-02-{retry}T10:30", description="changed"))
+            self.assertEqual(again, dict(first, status="matched"))
+        other = r.manage(self.db, dict(args, at="2030-02-02T10:30"))
+        self.assertEqual(other["status"], "saved")
+        self.assertEqual(len(r.manage(self.db, {"action":"list"})["tasks"]), 3)
 
     async def test_alarm_history_failure_retries(self):
         r.manage(self.db, dict(action="add", title="Keys", urgent=True, repeat="daily", at="2030-02-01T09:01"))
@@ -321,7 +327,7 @@ class Tests(IsolatedAsyncioTestCase):
         events = {}
         self.hist.get = events.get
         self.hist.add = lambda e: events.setdefault(e["id"], e)
-        task, = self.add(explicit=True)
+        task = self.add(explicit=True)
         self.add(explicit=True)
         r.manage(self.db, dict(action="list"))
         r.manage(self.db, dict(action="later", id=task["id"], at="2030-02-02T10:30"))
@@ -365,7 +371,7 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertEqual([("Daily alarm set",)], self.db.execute("SELECT label FROM chat_actions").fetchall())
 
     def test_done_never_follows_a_failed_or_repeated_tap(self):
-        task, = self.add(explicit=True)
+        task = self.add(explicit=True)
         self.db.execute("UPDATE tasks SET batch='a' WHERE id=?", (task['id'],))
         self.assertTrue(r.respond(self.db, "a", "done", self.now))
         self.assertFalse(r.respond(self.db, "a", "done", self.now))
@@ -431,7 +437,7 @@ class ReminderChat(IsolatedAsyncioTestCase):
         self.assertEqual(self.s.hint(), 0)
 
     async def test_timed_snooze_retries_keep_one_linked_reply_and_one_alert(self):
-        task, = r.manage(self.db, dict(action="add", at="2030-02-01T09:00", explicit=True, **self.args))["tasks"]
+        task = r.manage(self.db, dict(action="add", at="2030-02-01T09:00", explicit=True, **self.args))
         await self.s.flush_actions()
         await self.s.tick(False)
         batch = self.a._notify.call_args.args[1]

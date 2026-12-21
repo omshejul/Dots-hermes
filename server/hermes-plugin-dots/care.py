@@ -146,13 +146,21 @@ async def prepare(r, night):
                 if m.get("role") in ("agent","user") and (m.get("text") or m.get("transcript"))
                 and not m.get("room") and not m.get("speaker") and not m.get("control") and not m.get("ticket")]
     memory = notes(r.home)
-    work = {} if night or mode == "followup" else initiative.drafts(r.db, now)
-    samples = {} if night or mode == "followup" else initiative.habit_samples(r.db, now)
-    choices = ["night"] if night else ["outcome", "feeling", "waiting", "routine", "prep"]
-    topics = commitments.snapshot(r.db, now, closed=True) if not night else {}
-    if mode == "followup":
-        choices = ["followup"]
-    elif not night:
+    payload = dict(now=local.isoformat(), night=night, messages=messages, response_windows=windows,
+                   profile=memory["PROFILE.md"][:50], feedback=memory["REFLECTION.md"][:50])
+    topics = {} if night else commitments.snapshot(r.db, now, closed=True)
+    if not night:
+        payload.update(finished=finished, commitments=memory["CONTINUITY.md"][:50],
+                       tracked=[commitments.public(c) for c in topics.values()],
+                       reminders=[row[0] for row in r.db.execute("SELECT title FROM tasks WHERE next IS NOT NULL LIMIT 40")])
+    if night:
+        payload["choices"] = ["night"]
+    elif mode == "followup":
+        payload.update(choices=["followup"], unanswered=recent[-1]["text"], samples={}, drafts=[])
+    else:
+        work = initiative.drafts(r.db, now)
+        samples = initiative.habit_samples(r.db, now)
+        choices = ["outcome", "feeling", "waiting", "routine", "prep"]
         if any(c["ready"] for c in topics.values()):
             choices.append("commitment")
         if samples:
@@ -162,15 +170,7 @@ async def prepare(r, night):
         if not r.db.execute("SELECT 1 FROM nudges WHERE id LIKE 'care:day:interest:%' AND sent>?",
                             (now-7*86400,)).fetchone():
             choices.append("interest")
-    payload = dict(now=local.isoformat(), night=night, messages=messages, choices=choices,
-                   samples=samples, finished=[] if night else finished, response_windows=windows,
-                   drafts=[v.splitlines()[0] for v in work.values()],
-                   profile=memory["PROFILE.md"][:50], commitments=memory["CONTINUITY.md"][:50],
-                   feedback=memory["REFLECTION.md"][:50],
-                   tracked=[commitments.public(c) for c in topics.values()],
-                   reminders=[row[0] for row in r.db.execute("SELECT title FROM tasks WHERE next IS NOT NULL LIMIT 40")])
-    if mode == "followup":
-        payload["unanswered"] = recent[-1]["text"]
+        payload.update(choices=choices, samples=samples, drafts=[v.splitlines()[0] for v in work.values()])
     model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
     raw = await asyncio.to_thread(isolated_reply, Path(__file__).with_name("CARE.md").read_text(),
                                   json.dumps(payload, ensure_ascii=False), model,

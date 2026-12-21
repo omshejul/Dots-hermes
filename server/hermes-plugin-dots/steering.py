@@ -34,17 +34,17 @@ def install(runner):
         if (getattr(source.platform, "value", None) != "dots" or event.internal
                 or event.get_command() or runner._effective_busy_input_mode(source) != "steer"):
             return await original(event, source, session_key, adapter)
-        # A lookup return has a single delivery receipt (possibly already a ticket).
-        # Keep a person’s next message on its own turn instead of folding it into that receipt.
         target = adapter
         if target is None and hasattr(runner, "_delivery_adapter_for"):
             target = runner._delivery_adapter_for(source)
-        if getattr(source, "chat_id", None) == "owner" and getattr(target, "_work_return", None):
+        # Only plain text and voice transcripts can steer. Keep uploads intact
+        # and give messages during a private lookup return their own turn.
+        kind = event.message_type.value
+        steerable = kind == "voice" or (kind == "text" and not event.media_urls)
+        private_return = getattr(source, "chat_id", None) == "owner" and getattr(target, "_work_return", None)
+        if not steerable or private_return:
             runner._queue_or_replace_pending_event(session_key, event)
             return True, None
-        kind = event.message_type.value
-        if kind not in ("text", "voice") or (kind == "text" and event.media_urls):
-            return True, "Could you send that attachment again once I’m done?"
         try:
             state = runner._peek_session_state(session_key)
             turn = state.turn if state else None

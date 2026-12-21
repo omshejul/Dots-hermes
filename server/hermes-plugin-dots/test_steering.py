@@ -13,6 +13,7 @@ class Steering(IsolatedAsyncioTestCase):
                          _effective_busy_input_mode=lambda source: 'steer',
                          _peek_session_state=lambda key: NS(turn=self.turn),
                          _prepare_busy_steer_text=AsyncMock(return_value='Thursday'),
+                         _queue_or_replace_pending_event=Mock(),
                          _steer_text_with_origin=lambda text, event: text,
                          _fold_into_running_turn=Mock())
         install(self.runner)
@@ -29,21 +30,37 @@ class Steering(IsolatedAsyncioTestCase):
 
     async def test_voice(self):
         self.event.message_type.value = 'voice'
+        self.event.media_urls = ['note.ogg']
         self.assertEqual(await self.send(), (True, None))
         self.runner._prepare_busy_steer_text.assert_awaited_once()
+        self.session.request_steer.assert_called_once_with('Thursday')
+        self.runner._queue_or_replace_pending_event.assert_not_called()
+
+    async def test_uploads_queue_intact(self):
+        queue = self.runner._queue_or_replace_pending_event
+        for kind, files in [('photo', ['a.jpg', 'b.jpg']), ('audio', ['song.ogg']),
+                            ('document', ['a.pdf']), ('video', ['a.mp4']), ('text', ['a.jpg'])]:
+            self.event.message_type.value = kind
+            self.event.media_urls = files
+            self.event.text = 'caption'
+            self.assertEqual(await self.send(), (True, None))
+            queue.assert_called_once_with('key', self.event)
+            queue.reset_mock()
+        self.runner._prepare_busy_steer_text.assert_not_awaited()
+        self.session.request_steer.assert_not_called()
 
     async def test_rejection_is_handled_once(self):
         self.session.request_steer.return_value = False
         handled, warning = await self.send()
         self.assertTrue(handled and warning)
         self.session.request_steer.assert_called_once()
+        self.runner._queue_or_replace_pending_event.assert_not_called()
         self.original.assert_not_awaited()
 
     async def test_message_during_private_return_retains_its_own_turn(self):
         self.source.chat_id = "owner"
         target = NS(_work_return=object())
         self.runner._delivery_adapter_for = Mock(return_value=target)
-        self.runner._queue_or_replace_pending_event = Mock()
         self.assertEqual(await self.send(), (True, None))
         self.runner._queue_or_replace_pending_event.assert_called_once_with("key", self.event)
         self.session.request_steer.assert_not_called()

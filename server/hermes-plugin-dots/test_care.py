@@ -31,6 +31,10 @@ class Care(IsolatedAsyncioTestCase):
     async def test_confirm_once_and_cooldown(self):
         ticket = await care.prepare(self.r, True)
         self.assertTrue(ticket)
+        data = json.loads(self.reply.call_args.args[1])
+        self.assertEqual(data["choices"], ["night"])
+        self.assertTrue({"messages", "response_windows", "profile", "feedback"} <= data.keys())
+        self.assertTrue(data.keys().isdisjoint({"commitments", "tracked", "reminders", "drafts", "samples", "finished"}))
         self.r.a.send.assert_not_called()
         self.assertFalse(await care.deliver(self.r, "wrong"))
         self.assertTrue(await care.deliver(self.r, ticket))
@@ -92,6 +96,7 @@ class Care(IsolatedAsyncioTestCase):
             self.assertEqual(data["choices"], ["followup"])
             self.assertEqual(data["unanswered"], self.rows[-1]["text"])
             self.assertEqual(data["samples"], {})
+            self.assertTrue({"commitments", "tracked", "reminders"} <= data.keys())
             self.r.a.send.assert_not_called()
             self.assertTrue(await care.deliver(self.r, ticket))
             self.assertFalse(await care.deliver(self.r, ticket))

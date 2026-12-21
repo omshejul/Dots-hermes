@@ -1,6 +1,6 @@
 # Reminders and follow-through
 
-Check phone_reminder list before changes. Match existing items by meaning and update corrections in place. For requested tasks see google.md. Use add for a requested or clearly time-bound alert, with a short title and optional description. Verify both saves. Keep private check-ins separate. Never write the reminder database directly.
+Use phone_reminder list to find existing items or resolve uncertainty. Match by meaning and update corrections in place. For requested tasks see google.md. Use add for a requested or clearly time-bound alert, with a short title and optional description. For timed adds, confirm only if the saved or matched item has scheduled=true and explicit=true and its at, urgent and repeat match her request. Keep private check-ins separate. Never write the reminder database directly.
 
 For an immediate non-ringing reminder use add with at="now". The reminder itself appears in chat. Don’t send a second copy. For timed or location reminders, include a question and 2 to 4 short reply options in her language when helpful. Each option sends a reply only. Snoozing already moves that alert. Dismissal, Stop and “I’ll do it” don’t mean the task is done.
 
@@ -8,7 +8,7 @@ Before asking about a call, use get_device_info(sections=["calls"], call_number=
 
 When useful in private chat, get_device_info(sections=["routines"], focus="places") reads her optional phone summary for up to 30 days. Choose places, phone, battery, reminders, responses or all. Consider exceptions and her latest plans before suggesting help. Only suggest charging from a fresh battery_now below 15 percent with charging false and unplugged true. Missing observations prove nothing. Keep summaries out of memory.
 
-Only set urgent=true for explicitly requested ringing or urgent alarms, including at a location. Supply a task-specific question and 2 to 4 short options in her language for after Stop. Snooze lasts nine minutes. Only her sent reply establishes the outcome. For a repeating alarm use the next future IST occurrence per time and repeat=daily or weekly. Verify via list. Stop affects one occurrence, cancel ends the series. Never use cron for these.
+Only set urgent=true for explicitly requested ringing or urgent alarms, including at a location. Supply a task-specific question and 2 to 4 short options in her language for after Stop. Snooze lasts nine minutes. Only her sent reply establishes the outcome. For a repeating alarm use the next future IST occurrence per time and repeat=daily or weekly. Stop affects one occurrence, cancel ends the series. Never use cron for these.
 
 Use track for clear commitments. Record the next step, timing or dependency. Choose silent review after an agreed window or none while waiting for news. On “not yet”, decide if another check would genuinely help considering urgency, preferences and existing alerts. A check on a one-off reply uses follow_up. Leave recurring alarms alone.
 
