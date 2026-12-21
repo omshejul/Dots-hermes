@@ -5,6 +5,9 @@ import type { WebAgent } from "./types";
  * navigation privée ou avec le stockage bloqué, l'app marche quand même, le temps de l'onglet.
  */
 const KEY = "dots.agents.v1";
+// Discard the old unscoped private answer cache. Answers now live on the paired client.
+try { localStorage.removeItem("dots.clarify.v1"); } catch { /* storage disabled */ }
+
 let memory: WebAgent[] = [];
 const listeners = new Set<(agents: WebAgent[]) => void>();
 
@@ -42,5 +45,14 @@ export function removeAgent(agent: WebAgent): void {
 
 export function onAgentsChange(listener: (agents: WebAgent[]) => void): () => void {
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  const changed = (event: StorageEvent) => {
+    if (event.key !== KEY && event.key !== null) return;
+    memory = [];
+    listener(loadAgents());
+  };
+  window.addEventListener("storage", changed);
+  return () => {
+    window.removeEventListener("storage", changed);
+    listeners.delete(listener);
+  };
 }

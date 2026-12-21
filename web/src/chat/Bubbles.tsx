@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ChatMessage } from "../gateway/model";
 import { lang } from "../i18n";
 import type { GatewayClient } from "../gateway/GatewayClient";
@@ -40,7 +40,7 @@ export function MessageRow({
   return (
     <div class={`row ${fromUser ? "is-user" : "is-agent"}${tight ? " is-tight" : ""}`}>
       {body}
-      {row.showReceipt && <div class="receipt">{receiptLabel(message)}</div>}
+      {row.showReceipt && !message.uploadFailed && <div class="receipt">{receiptLabel(message)}</div>}
     </div>
   );
 }
@@ -100,23 +100,28 @@ function TextBubble({ row, onReact }: { row: Extract<ChatRow, { type: "bubble" }
 
 /* -- Pièces jointes et vocaux -------------------------------------------------------------------- */
 
-function useAttachment(client: GatewayClient, message: ChatMessage, kind: "file" | "audio") {
+export function useAttachment(client: GatewayClient, message: ChatMessage, kind: "file" | "audio") {
   const [state, setState] = useState<"idle" | "loading" | "error">("idle");
   const url = useRef<string | null>(null);
   const content = useRef<Blob | null>(null);
-  useEffect(() => () => void (url.current && URL.revokeObjectURL(url.current)), []);
+  const mounted = useRef(true);
+  useLayoutEffect(() => () => {
+    mounted.current = false;
+    if (url.current) URL.revokeObjectURL(url.current);
+  }, []);
   async function load(): Promise<string | null> {
     if (url.current) return url.current;
     if (!message.id) return null;
     setState("loading");
     try {
       const blob = await client.fetchAttachment(message.id, kind);
+      if (!mounted.current) return null;
       content.current = blob;
       url.current = URL.createObjectURL(blob);
       setState("idle");
       return url.current;
     } catch {
-      setState("error");
+      if (mounted.current) setState("error");
       return null;
     }
   }
@@ -144,7 +149,7 @@ function FileBubble({ message, client }: { message: ChatMessage; client: Gateway
 
   return (
     <div class={`attachment ${fromUser ? "is-user" : "is-agent"}`}>
-      <button type="button" class="file-card" onClick={download} disabled={state === "loading"} title={t.download}>
+      <button type="button" class="file-card" onClick={download} disabled={!message.id || state === "loading"} title={t.download}>
         <span class="file-icon">{isImage ? <Icon name="image" size={18} /> : ext ? <b>{ext}</b> : <Icon name="read" size={18} />}</span>
         <span class="file-meta">
           <span class="file-name">{name}</span>
