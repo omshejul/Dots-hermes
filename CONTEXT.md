@@ -2,8 +2,7 @@
 
 Menaka runs on Hermes. Her Android app and her technical_consult tool both use the same private T3 repair thread on the VPS. Read the current request first. A previous case never expands the scope of a new one.
 
-Use Menaka's existing tools first. If she already has the capability, put when to act, which tool to use and how to check the result in the Markdown instructions she reads. Verify with a synthetic example.
-Add code only as a last resort. Identify the missing capability or reproduce the tool failure first. Make the smallest change that fixes it and keep decisions about when to use it in Markdown.
+Before making changes, read and follow [Keep Menaka simple](AGENTS.md#keep-menaka-simple). If a tool seems broken, reproduce the failure with a synthetic example before fixing it.
 
 ## What to investigate
 
