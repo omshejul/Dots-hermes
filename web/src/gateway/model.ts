@@ -1,3 +1,4 @@
+import { EMPTY_MARKS, type Marks } from "./saved";
 import type { AccessoryId, PaletteId, SpeciesId } from "../types";
 
 /**
@@ -59,6 +60,11 @@ export interface ChatMessage {
   turn: string | null;
   final: boolean;
   delivery: Delivery;
+  replyTo?: string;
+  /** Service notices and command results are never assistant follow-up targets. */
+  notice?: boolean;
+  uploadFailed?: boolean;
+  reactionFailed?: boolean;
   /** Réaction de l'utilisateur (posée ici) et de l'agent (trame `reaction`). */
   reactions: { user?: string; agent?: string };
   // Pièce jointe et vocal
@@ -117,6 +123,8 @@ export const EMPTY_CHAT: ChatState = {
  * les sous-dots, plus de quoi dessiner le sélecteur de dots.
  */
 export interface GatewaySnapshot extends Omit<ChatState, "unread"> {
+  marks: Marks;
+  cleared: number;
   status: ConnectionStatus;
   /** Nom du profil annoncé par `welcome` (le nom choisi dans l'app reste prioritaire à l'affichage). */
   serverName: string | null;
@@ -131,6 +139,8 @@ export interface GatewaySnapshot extends Omit<ChatState, "unread"> {
 
 export const EMPTY_SNAPSHOT: GatewaySnapshot = {
   ...EMPTY_CHAT,
+  marks: EMPTY_MARKS,
+  cleared: 0,
   status: "connecting",
   serverName: null,
   activeChat: MAIN_CHAT,
@@ -171,6 +181,17 @@ export function chatOf(event: Json): string {
   return str(event.chat) || MAIN_CHAT;
 }
 
+export function reactionsOf(value: unknown): ChatMessage["reactions"] {
+  const result: ChatMessage["reactions"] = {};
+  if (value && typeof value === "object") {
+    for (const key of ["agent", "user"] as const) {
+      const emoji = (value as Json)[key];
+      if (typeof emoji === "string" && emoji) result[key] = emoji;
+    }
+  }
+  return result;
+}
+
 /** Événement d'historique ou trame live (`message`, `approval`, `clarify`) → message ; null sinon. */
 export function toMessage(event: Json): ChatMessage | null {
   const id = str(event.id);
@@ -183,7 +204,7 @@ export function toMessage(event: Json): ChatMessage | null {
     turn: str(event.turn) || null,
     final: event.final !== false,
     delivery: "read" as Delivery,
-    reactions: {},
+    reactions: reactionsOf(event.reactions),
     text: str(event.text),
   };
   switch (event.type) {
@@ -194,6 +215,9 @@ export function toMessage(event: Json): ChatMessage | null {
         type: "message",
         role: event.role === "user" ? "user" : "agent",
         kind,
+        replyTo: typeof event.reply_to === "string" && event.reply_to ? event.reply_to : undefined,
+        notice: !!(event.control || event.reminder || event.personal_check || event.action || event.speaker ||
+          (event.kind && event.kind !== "text" && kind === "text") || !["user", "agent"].includes(event.role)),
         name: event.name != null ? str(event.name) : undefined,
         mime: event.mime != null ? str(event.mime) : undefined,
         size: event.size != null ? num(event.size) : undefined,

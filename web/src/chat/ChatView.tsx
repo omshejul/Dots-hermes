@@ -6,12 +6,18 @@ import type { GatewayClient } from "../gateway/GatewayClient";
 import { MAIN_CHAT, type GatewaySnapshot } from "../gateway/model";
 import { useGateway } from "../gateway/registry";
 import type { AccessoryId, PaletteId, SpeciesId, WebAgent } from "../types";
-import { MessageRow, TypingBubble } from "./Bubbles";
-import { dayLabel } from "./format";
+import { captionFits, validFile, type Draft, type Reply } from "../gateway/composition";
+import { a } from "./actionStrings";
+import { TypingBubble } from "./Bubbles";
+import { ChatBrowser } from "./ChatBrowser";
+import { ActionRow, SelectionBar, type ChatActions } from "./MessageActions";
+import type { Section } from "./navigation";
+import { dayLabel, formatSize } from "./format";
 import { Icon } from "./icons";
 import { buildChatRows } from "./rows";
 import { t } from "./strings";
 import { ToolTrail } from "./ToolTrail";
+import "./actions.css";
 
 /** Humeur de la mascotte selon l'activité (ChatScreen.kt `toMood`), endormie hors ligne. */
 function moodOf(s: GatewaySnapshot): DotMood {
@@ -28,9 +34,6 @@ function statusLabel(s: GatewaySnapshot): string {
   if (s.activity === "typing") return t.typing;
   return t.online;
 }
-
-/** Un brouillon par conversation (agent + dot), gardé quand on passe de l'une à l'autre. */
-const drafts = new Map<string, string>();
 
 /** Nom et mascotte d'un dot : le principal (apparence choisie dans l'app) ou un sous-dot. */
 export interface DotLook {
@@ -60,7 +63,43 @@ export function ChatView({ agent, client }: { agent: WebAgent; client: GatewayCl
   const snapshot = useGateway(client)!;
   const looks = looksOf(agent, snapshot);
   const look = looks.find((l) => l.chat === snapshot.activeChat) ?? looks[0];
-  const chatKey = `${agent.session_id}:${look.chat}`;
+  return <Conversation key={`${look.chat}:${snapshot.cleared}`} {...{ client, snapshot, look, looks }} />;
+}
+
+function Conversation({ client, snapshot, look, looks }: {
+  client: GatewayClient; snapshot: GatewaySnapshot; look: DotLook; looks: DotLook[];
+}) {
+  const [section, browse] = useState<Section | null>(null);
+  const [requested, setRequested] = useState<Set<string>>(new Set());
+  const selected = useMemo(() => new Set(snapshot.messages.flatMap((m) => m.id && requested.has(m.id) ? [m.id] : [])),
+    [requested, snapshot.messages]);
+  const [target, setTarget] = useState<string | null>(null);
+  const [reply, setReply] = useState(() => client.getDraft().reply);
+  function changeReply(next?: Reply) {
+    client.setDraft({ ...client.getDraft(), reply: next });
+    setReply(next);
+  }
+  const deselect = () => setRequested(new Set());
+  const actions: ChatActions = {
+    selected,
+    select(id) {
+      const next = new Set(selected);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      setRequested(next);
+    },
+    reply: (id, quote) => changeReply({ id, quote }),
+    jump(id) {
+      browse(null);
+      setTarget(id);
+    },
+  };
+  useEffect(() => {
+    if (!selected.size) return;
+    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") deselect(); };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [selected.size]);
   const header = useRef<HTMLElement>(null);
   const [headerHeight, setHeaderHeight] = useState(0);
 
@@ -79,21 +118,25 @@ export function ChatView({ agent, client }: { agent: WebAgent; client: GatewayCl
 
   return (
     <section class="chat" style={{ ...paletteStyle(look.palette), "--header-h": `${headerHeight}px` }}>
-      <ChatHeader headerRef={header} look={look} looks={looks} client={client} snapshot={snapshot} />
-      <Thread key={chatKey} client={client} snapshot={snapshot} look={look} />
-      <Composer key={chatKey} draftKey={chatKey} client={client} name={look.name} />
+      <ChatHeader headerRef={header} {...{ look, looks, client, snapshot, browse }} />
+      <Thread {...{ client, snapshot, look, actions, target }} clearTarget={() => setTarget(null)} />
+      {selected.size ? <SelectionBar {...{ selected, client, snapshot }} close={deselect} /> :
+        <Composer client={client} reply={reply} clearReply={() => changeReply()} name={look.name} />}
+      {section && <ChatBrowser initial={section} {...{ client, snapshot }} name={look.name} jump={actions.jump} close={() => browse(null)} />}
     </section>
   );
 }
 
 function ChatHeader({
   headerRef,
+  browse,
   look,
   looks,
   client,
   snapshot,
 }: {
   headerRef: Ref<HTMLElement>;
+  browse: (section: Section) => void;
   look: DotLook;
   looks: DotLook[];
   client: GatewayClient;
@@ -105,13 +148,24 @@ function ChatHeader({
   useEffect(() => {
     if (!menuOpen) return;
     const close = () => setMenuOpen(false);
+    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
     window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", escape);
+    };
   }, [menuOpen]);
 
   return (
     <header class="chat-header" ref={headerRef}>
-      <div class="chat-header-side" />
+      <div class="chat-header-side">
+        <button class="icon-btn" type="button" aria-label={a.browse} title={a.browse} onClick={() => browse("messages")}>
+          <Icon name="search" size={19} />
+        </button>
+        {snapshot.marks.pin.size > 0 && <button class="bare pinned-count" type="button" title={a.pinned}
+          aria-label={a.pinned} onClick={() => browse("pinned")}><Icon name="pin" />{snapshot.marks.pin.size}</button>}
+      </div>
       <div class="chat-identity">
         <ClayDot species={look.species} palette={look.palette} accessory={look.accessory} mood={moodOf(snapshot)} size={56} />
         <div class="chat-name t-title-sm">{look.name}</div>
@@ -141,6 +195,12 @@ function ChatHeader({
           </button>
           {menuOpen && (
             <div class="menu" role="menu">
+              {(["media", "links", "files", "pinned", "starred"] as const).map((section) =>
+                <button type="button" role="menuitem" key={section} class="menu-item" onClick={() => { setMenuOpen(false); browse(section); }}>
+                  <Icon name={{ media: "image", links: "web", files: "read", pinned: "pin", starred: "star" }[section]} />
+                  {a[section]}
+                </button>)}
+
               <button
                 type="button"
                 role="menuitem"
@@ -199,7 +259,13 @@ const STICK_PX = 80;
 /** Distance du haut à partir de laquelle on demande la page précédente. */
 const PREFETCH_PX = 400;
 
-function Thread({ client, snapshot, look }: { client: GatewayClient; snapshot: GatewaySnapshot; look: DotLook }) {
+function Thread({ client, snapshot, look, actions, target, clearTarget }: {
+  client: GatewayClient; snapshot: GatewaySnapshot; look: DotLook; actions: ChatActions;
+  target: string | null; clearTarget: () => void;
+}) {
+  const [missing, setMissing] = useState(false);
+  const [away, setAway] = useState(false);
+  const byId = useMemo(() => new Map(snapshot.messages.map((m) => [m.id, m])), [snapshot.messages]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const firstKey = useRef<string | undefined>(undefined);
@@ -246,7 +312,7 @@ function Thread({ client, snapshot, look }: { client: GatewayClient; snapshot: G
       const el = scroller.current;
       if (el) el.scrollTop = el.scrollHeight;
     }
-  }, [snapshot.messages.length]);
+  }, [snapshot.messages.at(-1)?.key]);
 
   function maybeLoadOlder() {
     const el = scroller.current;
@@ -256,12 +322,33 @@ function Thread({ client, snapshot, look }: { client: GatewayClient; snapshot: G
   function onScroll() {
     const el = scroller.current!;
     stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
+    setAway(el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight);
     maybeLoadOlder();
   }
 
-  const online = snapshot.status === "online";
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!target || !el) return;
+    setMissing(false);
+    const node = Array.from(el.querySelectorAll<HTMLElement>("[data-message-id]"))
+      .find((row) => row.dataset.messageId === target);
+    if (node) {
+      stick.current = false;
+      node.scrollIntoView({ block: "center" });
+      node.focus({ preventScroll: true });
+      el.querySelector(".is-jump")?.classList.remove("is-jump");
+      node.classList.add("is-jump");
+      clearTarget();
+    } else if (snapshot.hasMore && snapshot.status === "online") {
+      if (!snapshot.loadingOlder) client.loadOlder();
+    } else {
+      setMissing(true);
+      clearTarget();
+    }
+  }, [target, rows, snapshot.loadingOlder, snapshot.hasMore, snapshot.status]);
 
   return (
+    <>
     <div class="thread" ref={scroller} onScroll={onScroll}>
       <div class="thread-inner">
         {!snapshot.loaded ? (
@@ -295,73 +382,113 @@ function Thread({ client, snapshot, look }: { client: GatewayClient; snapshot: G
                 case "typing":
                   return <TypingBubble key={row.key} />;
                 default:
-                  return <MessageRow key={row.key} row={row} client={client} online={online} />;
+                  return <ActionRow key={row.key} {...{ row, client, snapshot, actions }}
+                    original={row.message.replyTo ? byId.get(row.message.replyTo) : undefined} />;
               }
             })}
           </>
         )}
       </div>
     </div>
+    {(target || missing || away) && <div class="thread-navigation">
+      {target || missing ? <div role="status">
+        {missing ? a.missing : t.loadingOlder}
+        <button class="bare" type="button" aria-label={t.close} onClick={() => { setMissing(false); clearTarget(); }}>
+          <Icon name="close" />
+        </button>
+      </div> : <button class="icon-btn" type="button" title={a.newest} aria-label={a.newest}
+        onClick={() => { stick.current = true; scroller.current!.scrollTop = scroller.current!.scrollHeight; }}>
+        <Icon name="chevron" size={20} />
+      </button>}
+    </div>}
+    </>
   );
 }
 
-function Composer({ draftKey, client, name }: { draftKey: string; client: GatewayClient; name: string }) {
-  const [draft, setDraft] = useState(() => drafts.get(draftKey) ?? "");
+function Composer({ client, name, reply, clearReply }: {
+  client: GatewayClient; name: string; reply?: Reply; clearReply: () => void;
+}) {
+  // Keep keystrokes local so typing doesn't redraw every loaded message.
+  const [fields, setFields] = useState(() => client.getDraft());
+  const draft = { ...fields, reply };
+  function update(next: Draft) {
+    client.setDraft(next);
+    setFields(next);
+  }
+  const fileInput = useRef<HTMLInputElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  const [invalid, setInvalid] = useState(false);
+  const tooLong = draft.file && !captionFits(draft);
+  const ready = !invalid && !tooLong && !!(draft.text.trim() || draft.file);
 
-  // Hauteur ajustée au contenu, jusqu'à ~8 lignes, puis défilement interne.
   useLayoutEffect(() => {
     const el = field.current;
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-  }, [draft]);
+  }, [draft.text]);
 
   useEffect(() => {
-    // Sur un écran avec clavier physique, on peut écrire dès l'ouverture de la conversation.
-    if (window.matchMedia("(pointer: fine)").matches) field.current?.focus();
-  }, []);
+    if (draft.reply || window.matchMedia("(pointer: fine)").matches) field.current?.focus();
+  }, [draft.reply]);
 
-  function update(value: string) {
-    setDraft(value);
-    drafts.set(draftKey, value);
+  function attach(file: File) {
+    setInvalid(!validFile(file));
+    update({ ...draft, file: validFile(file) ? file : undefined });
+    field.current?.focus();
   }
 
   function submit() {
-    if (!draft.trim()) return;
-    client.send(draft);
-    update("");
+    if (!ready || !client.send(draft)) return;
+    setInvalid(false);
+    update({ text: "" });
+    clearReply();
   }
 
   return (
     <div class="composer-zone">
-      <form
-        class="composer"
-        onSubmit={(e) => {
-          e.preventDefault();
-          submit();
-        }}
-      >
-        <button type="button" class="composer-plus" disabled title={t.attach} aria-label={t.attach}>
+      {draft.reply && <div class="compose-extra">
+        <Icon name="reply" /><span>{draft.reply.quote}</span>
+        <button class="bare" type="button" aria-label={a.cancelReply} onClick={clearReply}>
+          <Icon name="close" />
+        </button>
+      </div>}
+      {draft.file && <div class="compose-extra">
+        <Icon name="read" /><span>{draft.file.name}</span>{formatSize(draft.file.size)}
+        <button class="bare" type="button" aria-label={a.removeFile} onClick={() => update({ ...draft, file: undefined })}>
+          <Icon name="close" />
+        </button>
+      </div>}
+      {(invalid || tooLong) && <div role="alert" class="compose-extra">
+        <span>{invalid ? a.invalidFile : a.longCaption}</span>
+        {invalid && <button class="bare" type="button" aria-label={t.close} onClick={() => setInvalid(false)}><Icon name="close" /></button>}
+      </div>}
+      <form class="composer" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <input hidden type="file" ref={fileInput} onChange={(e) => {
+          const file = e.currentTarget.files?.[0];
+          e.currentTarget.value = "";
+          if (file) attach(file);
+        }} />
+        <button type="button" class="composer-plus" title={t.attach} aria-label={t.attach}
+          onClick={() => fileInput.current?.click()}>
           <Icon name="plus" size={20} />
         </button>
         <div class="composer-field">
           <textarea
             ref={field}
             rows={1}
-            value={draft}
+            value={draft.text}
             placeholder={t.placeholder(name)}
             aria-label={t.placeholder(name)}
-            onInput={(e) => update((e.target as HTMLTextAreaElement).value)}
+            onInput={(e) => update({ ...draft, text: e.currentTarget.value })}
             onKeyDown={(e) => {
-              // Entrée envoie, Maj+Entrée revient à la ligne ; jamais pendant une composition (IME).
               if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
                 e.preventDefault();
                 submit();
               }
             }}
           />
-          <button type="submit" class={`composer-send${draft.trim() ? " is-ready" : ""}`} disabled={!draft.trim()} aria-label={t.send}>
+          <button type="submit" class={`composer-send${ready ? " is-ready" : ""}`} disabled={!ready} aria-label={t.send}>
             <Icon name="arrowUp" size={18} />
           </button>
         </div>
