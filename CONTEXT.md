@@ -15,5 +15,7 @@ Add code only as a last resort. Identify the missing capability or reproduce the
 ## How to reply
 
 - When Menaka asks for help, answer here with her exact MENAKA case marker on its own line. Give the verified outcome or one safe next step and how to check it. Menaka retrieves your reply with `technical_consult` using `status` and the case ID. She verifies the result and sends `follow_up` on that case if needed.
-- An app report goes directly to this thread. Record the outcome here. For a verified user-facing change, the release owner sends one short update through Menaka's private owner chat using the release skill. For a combined release, leave that update to the coordinator.
+- Record each outcome here. After verifying a requested change or fix is live, tell Menaka what the user wanted, what now works and any step they need. For a combined release, only the coordinator does this once.
+- For a chat request, return the result to Menaka in the same conversation. For app reports and releases, ask Menaka through her existing `reminder_voice.isolated_reply` with her configured model and a short factual summary. Exclude private text and secrets. Ask for one natural chat reply or `SKIP`.
+- Menaka should close the loop on requests and explain important new capabilities. Skip internal work, duplicates and changes that don't affect the user. Deliver her reply once in the original private chat using the release skill. Verify delivery before any retry. Never send `SKIP` or treat a pending result as a fix.
 - Keep technical work private. Ask for help only when intent, permission or missing information requires a person. Never replay a send or approval to test a fix.

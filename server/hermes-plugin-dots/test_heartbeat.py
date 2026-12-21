@@ -130,6 +130,10 @@ class Check(IsolatedAsyncioTestCase):
             (root/"heartbeat-threads"/str(h.uuid.uuid4())).touch()
             read.return_value = {"thread":{"title":"Research","waitingForInput":True}}
             self.assertIn("needs your input",h.delegated(root,datetime.now(h.IST))[0][2])
+            ident = "mcp:" + str(h.uuid.uuid4())
+            (root/"heartbeat-threads"/ident).touch()
+            self.assertEqual(len(h.delegated(root, datetime.now(h.IST))), 2)
+            read.assert_any_call(h.T3_READER, "show", ident, "1")
 
     @patch.object(h, "gmail", side_effect=TimeoutError)
     @patch.object(h, "whatsapp", return_value=[("w", "Nina", ["private"])])

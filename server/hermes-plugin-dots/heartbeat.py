@@ -23,6 +23,7 @@ else:
 
 log = logging.getLogger(__name__)
 BIN = Path.home() / ".local/bin"
+T3_READER = "/usr/local/lib/menaka-phone/reader.py"
 GUARD = Path.home() / ".codex/bin/automation-usage-allowed"
 
 
@@ -310,17 +311,15 @@ def tasks(home, now):
 def delegated(home, now):
     items = []
     for file in sorted((home / "heartbeat-threads").glob("*"), key=lambda f: -f.stat().st_mtime):
-        if not file.is_file() or not re.fullmatch(r"[0-9a-fA-F-]{36}", file.name):
-            continue
-        try:
-            thread_id = str(uuid.UUID(file.name))
-        except ValueError:
+        thread_id = file.name
+        if (file.is_symlink() or not file.is_file() or not re.fullmatch(
+                r"(?:[a-fA-F0-9-]{36}|(?:mcp|thread):[A-Za-z0-9_:%.-]{1,213})", thread_id)):
             continue
         sent = file.stat().st_mtime
         if now.timestamp() - sent > 7 * 86400:
             file.unlink(missing_ok=True)
             continue
-        thread = read("t3", "thread", "show", thread_id, "--messages", "1", "--json")["thread"]
+        thread = read(T3_READER, "show", thread_id, "1")["thread"]
         updated = thread.get("updatedAt")
         if isinstance(updated, str) and datetime.fromisoformat(updated).timestamp() < sent - 5:
             continue
@@ -519,7 +518,7 @@ def inbox_details(home, run_id):
 
 
 def check_inbox_thread(home, now):
-    data = read("t3", "thread", "show", INBOX_THREAD, "--messages", "1", "--json")
+    data = read(T3_READER, "show", INBOX_THREAD, "1")
     thread = data["thread"]
     run = thread.get("latestRunId")
     if thread.get("status") != "completed" or not run or not any(
