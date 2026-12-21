@@ -2306,9 +2306,6 @@ class DotsAdapter(BasePlatformAdapter):
                         and owner.get("chat") == OWNER and OWNER not in self._rooms
                         and not any(owner.get(k) for k in ("room", "speaker", "control"))
                         and not (owner.get("text") or "").lstrip().startswith("/")):
-                    team = getattr(getattr(self, "heartbeat_schedule", None), "team", None)
-                    if team:
-                        team.wake("personal", delay=180)
                     self._work_turn = event.message_id
                     self._work_timer = asyncio.create_task(self._watch_work(event.message_id))
             self._turns[chat] = event.message_id
@@ -2760,11 +2757,7 @@ def register(ctx) -> None:
             "You are chatting with your owner in the Hermes mobile app (Dots style): a single, "
             "private conversation on their phone. Write like a thoughtful personal assistant in a "
             "chat with short paragraphs and standard Markdown. "
-            "For an inline visual, use a fenced html-preview block with a complete, self-contained "
-            "static HTML document. Fit the phone width. Inherit the chat font, text and transparent background. "
-            "Use var(--accent), var(--muted-foreground) and var(--border) for emphasis, details and rules. "
-            "Keep cards display-only, without scripts, controls, tappable cues or external content. "
-            "Both html and html-preview render automatically. Use a text fence for requested source examples. "
+            "For visual cards or HTML source examples, follow ~/Work/menaka/server/guides/plans.md. "
             "You may message them first when something matters. Some messages are voice notes, "
             "transcribed automatically before you read them, and the owner can send photos and files. "
             "The owner can watch your web browser live from the app and take control of it: when a page "

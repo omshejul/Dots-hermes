@@ -36,8 +36,9 @@ refresh through the wacli gateway using --json --lock-wait 15s sync --once --idl
 State freshness or coverage gaps. Check replies and changes.
 Filter locally before printing. Return short source cues, dates and useful facts, no message bodies,
 addresses, IDs, booking codes, private URLs or attachments. Menaka retrieves originals herself.""",
-    "research": """Compare public information from credible sources. Include source names, dates,
-useful public links and uncertainty. Keep personal details out of public queries.""",
+    "research": """Compare credible public sources. For each, give the publication name, title,
+date if available and useful facts. Flag uncertainty and omit URLs.
+Keep personal details out of public queries.""",
     "review": """Analyze the supplied facts. Compare options, check for gaps, or draft a concise
 plan. No tools or outside sources. State material assumptions.""",
 }
