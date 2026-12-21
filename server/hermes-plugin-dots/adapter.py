@@ -2117,8 +2117,8 @@ class DotsAdapter(BasePlatformAdapter):
 
     def _quiet_work(self, chat: str) -> bool:
         # Keep the real busy state for reminders, steering and clearing the session.
-        return (chat == OWNER and self._work_ack is not None and self._work_ack == self._turns.get(OWNER)
-                and OWNER not in self._rooms)
+        return (chat == OWNER and self._work_turn is not None and self._work_turn == self._turns.get(OWNER)
+                and self._work_timer is None and OWNER not in self._rooms)
 
     def _end_work(self, *, cancel=False, reset=False) -> None:
         turn = self._work_turn
@@ -2145,7 +2145,9 @@ class DotsAdapter(BasePlatformAdapter):
         if self._work_turn == turn:
             self._work_timer = None
             try:
-                await self._working(turn)
+                if not await self._working(turn) and self._quiet_work(OWNER):
+                    # A pending confirmation can preclude a bubble. Stop indicating typing anyway.
+                    await self._push(dict(type="activity", chat=OWNER, state="idle"))
             except Exception as exc:
                 logger.warning("Could not show work update (%s)", type(exc).__name__)
 
@@ -2359,7 +2361,7 @@ class DotsAdapter(BasePlatformAdapter):
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
         chat = self._known(chat_id)
-        if chat == OWNER and content.strip() == "[WORKING]" and self._quiet_work(chat):
+        if chat == OWNER and content.strip() == "[WORKING]" and self._work_ack and self._quiet_work(chat):
             return SendResult(success=True)
         if (self._agent_name == "Menaka" and chat == OWNER and
                 content.strip() == "Codex thread could not be resumed; starting a new one."):

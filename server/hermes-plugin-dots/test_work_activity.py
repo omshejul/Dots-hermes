@@ -95,6 +95,16 @@ class WorkActivity(IsolatedAsyncioTestCase):
             self.assertEqual(len(self.updates()), 1)
             self.assertTrue(self.a._quiet_work("owner"))
 
+    async def test_pending_approval_quiets_typing_without_a_second_message(self):
+        with patch.object(adapter, "_WORK_DELAY", 0):
+            await self.begin()
+            self.hist.add(dict(type="approval", id="approval", chat="owner", turn="original"))
+            await self.a._work_timer
+        self.assertFalse(self.updates())
+        self.assertEqual(self.a._push.await_args.args[0], dict(type="activity", chat="owner", state="idle"))
+        self.assertEqual(self.a._public_activities()[0]["owner"], "idle")
+        self.assertIsNone(self.a._work_ack)
+
     async def test_unsafe_update_uses_localized_fallback_and_tool_names_are_private(self):
         await self.begin()
         self.a._lang = "fr"
