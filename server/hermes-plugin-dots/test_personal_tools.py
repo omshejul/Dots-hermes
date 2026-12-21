@@ -40,8 +40,35 @@ class PersonalToolsTest(unittest.TestCase):
     def test_only_runtime_tools(self):
         import asyncio
         registered = {t.name: t for t in asyncio.run(tools.app.list_tools())}
-        self.assertEqual(set(registered), {"phone_reminder", "location_reminder", "assess_urgency", "get_device_info", "read_maps_link", "prepare_message", "technical_consult", "present_ticket"})
+        self.assertEqual(set(registered), {"phone_reminder", "location_reminder", "assess_urgency", "get_device_info", "read_maps_link", "prepare_message", "technical_consult", "present_ticket", "delegate_work"})
         self.assertTrue(registered["read_maps_link"].annotations.readOnlyHint)
+
+    def test_delegation_accepts_one_brief_or_one_job(self):
+        turn, job = "a" * 32, "c" * 32
+        with patch.object(tools, "_request", return_value={"status": "pending", "job": job}) as request:
+            for kind in ("inbox", "research", "review"):
+                result = tools.delegate_work(turn, kind, "x" * 700)
+                self.assertEqual(result["job"], job)
+                request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind=kind,
+                                                brief="x" * 700, job=""))
+            tools.delegate_work(turn, "status", job=job)
+            request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind="status", brief="", job=job))
+            request.reset_mock()
+            for args in (("", "review", "check"), (turn, "review", " "), (turn, "review", "x"*701),
+                         (turn, "send", "test"), (turn, "inbox", "check", job), (turn, "status", "again", job),
+                         (turn, "status"), (turn, "status", "", "z"*32), (turn, "status", "", job[:-1])):
+                self.assertEqual(tools.delegate_work(*args), {"status": "invalid"})
+            request.assert_not_called()
+
+    def test_delegation_timeout_does_not_retry_or_expose_details(self):
+        with patch("socket.socket") as socket:
+            client = socket.return_value.__enter__.return_value
+            client.makefile.return_value.__enter__.return_value.readline.side_effect = TimeoutError("private")
+            result = tools.delegate_work("a"*32, "research", "Compare public options")
+            self.assertEqual(result["status"], "unconfirmed")
+            self.assertNotIn("private", str(result))
+            client.settimeout.assert_called_once_with(85)
+            client.sendall.assert_called_once()
 
     def test_private_consult_only_forwards_the_selected_fields(self):
         uid = "b" * 32

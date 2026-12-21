@@ -41,6 +41,22 @@ def report_fault(code):
         pass  # Diagnostics must never change a message decision.
 
 
+def valid_work_request(args):
+    if args.keys() - {"tool", "owner_turn", "kind", "brief", "job"}:
+        return False
+    turn, kind = args.get("owner_turn"), args.get("kind")
+    brief, job = args.get("brief", ""), args.get("job", "")
+    if not all(isinstance(value, str) for value in (turn, kind, brief, job)) or not turn.strip():
+        return False
+    if kind == "status":
+        return not brief and re.fullmatch(r"[0-9a-f]{32}", job) is not None
+    return kind in ("inbox", "research", "review") and not job and len(brief) <= 700 and bool(brief.strip())
+
+
+def work_unconfirmed():
+    return {"status": "unconfirmed", "instruction": "Do not retry automatically."}
+
+
 class PlaceBridge:
     def __init__(self, adapter):
         self.adapter = adapter
@@ -100,6 +116,16 @@ class PlaceBridge:
                 return False
         return True
 
+    def private_turn(self, turn):
+        a = self.adapter
+        if (not isinstance(turn, str) or not turn or a._turns.get("owner") != turn or "owner" in a._rooms
+                or not self._latest(turn, before_review=True)):
+            return False
+        msg = a._history.get(turn)
+        return (msg.get("type") == "message" and msg.get("role") == "user" and msg.get("chat") == "owner"
+                and not any(msg.get(k) for k in ("room", "speaker", "control"))
+                and not (msg.get("text") or "").lstrip().startswith("/"))
+
     async def question(self, ws, frame):
         review = self.review
         if (not review or ws is not review["ws"] or frame.get("ref") != review["ref"]
@@ -150,6 +176,20 @@ class PlaceBridge:
         return args
 
     async def call(self, args):
+        if args.get("tool") == "delegate_work":
+            try:
+                if not valid_work_request(args):
+                    return {"status": "invalid"}
+                turn = args["owner_turn"]
+                if not self.private_turn(turn):
+                    return {"status": "stale"}
+                from .delegation import work
+                result = await work(self.adapter.reminders, args)
+                if self.private_turn(turn) and isinstance(result, dict):
+                    return result
+            except Exception:
+                pass  # A worker may have started. Never expose diagnostics or repeat a dispatch.
+            return work_unconfirmed()
         if args.get("tool") == "alarm_notice":
             # Only the owner's private Unix socket can request a verified update.
             from .reminders import IST, datetime
@@ -309,16 +349,7 @@ class PlaceBridge:
         hist = a._history
         turn = args.get("owner_turn")
 
-        def current():
-            if (not turn or a._turns.get("owner") != turn or "owner" in a._rooms
-                    or not self._latest(turn, before_review=True)):
-                return False
-            msg = hist.get(turn)
-            return (msg.get("type") == "message" and msg.get("role") == "user"
-                    and msg.get("chat") == "owner" and not any(
-                        msg.get(k) for k in ("room","speaker","control")))
-
-        if not current():
+        if not self.private_turn(turn):
             raise ValueError
         card, until = ticket_card(args, time.time())
         limit = 8 * 1024 * 1024
@@ -350,7 +381,7 @@ class PlaceBridge:
 
         try:
             await asyncio.to_thread(write)
-            if not current():
+            if not self.private_turn(turn):
                 raise ValueError
             previous = hist.seq
             hist._db.execute("BEGIN IMMEDIATE")

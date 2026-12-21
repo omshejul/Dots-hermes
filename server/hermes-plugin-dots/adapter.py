@@ -734,8 +734,9 @@ class _Push:
 
 def ticket_context(adapter, event):
     """Turn-scoped references, separate from Hermes' cached channel prompt."""
-    if (event.get("chat") != OWNER or event.get("room") or event.get("control")
-            or (event.get("text") or "").startswith("/") or not hasattr(adapter, "reminders")):
+    if (event.get("chat") != OWNER or event.get("role") != "user" or event.get("room")
+            or event.get("speaker") or event.get("control")
+            or (event.get("text") or "").lstrip().startswith("/") or not hasattr(adapter, "reminders")):
         return None
     files = [m for m in adapter._history.page(OWNER, None, 80)[0]
              if m.get("role") == "user" and m.get("type") == "message" and m.get("kind") == "file"
@@ -743,7 +744,8 @@ def ticket_context(adapter, event):
              and not any(m.get(k) for k in ("room", "speaker", "control"))]
     refs = [dict(id=m["id"], mime=m["mime"], ts=m["ts"], quoted=m["id"] == event.get("reply_to"))
             for m in files if m in files[-10:] or m["id"] == event.get("reply_to")]
-    return "Private references for present_ticket only. Never display. " + json.dumps(
+    return ("Private references. Use owner_turn only with present_ticket or delegate_work. "
+            "Use chat files only with present_ticket. Never display these references. ") + json.dumps(
         dict(owner_turn=event["id"], chat_files_oldest_first=refs))
 
 

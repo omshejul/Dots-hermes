@@ -50,7 +50,7 @@ class Plans(IsolatedAsyncioTestCase):
         return key
 
     async def tick(self, **values):
-        self.model.return_value = json.dumps(values)
+        self.model.side_effect = lambda *a, **kw: "[0]" if kw.get("tools_off") else json.dumps(values)
         with patch.object(h,"collect",return_value=self.context):
             await h.tick(self.r)
 
