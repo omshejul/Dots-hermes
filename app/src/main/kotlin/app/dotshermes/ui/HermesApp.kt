@@ -165,6 +165,10 @@ fun HermesApp(
     val showChat = connection is ConnectionState.Connected ||
         (!addingAgent && connection !is ConnectionState.Failed && paired.any { it.id == activeAgent })
     val link = paired.firstOrNull { it.id == activeAgent && it.url == BuildConfig.DEFAULT_GATEWAY_URL }
+    LifecycleResumeEffect(link) {
+        if (link != null && !demo) app.dotshermes.device.PhoneHistory.observe(context, link.id)
+        onPauseOrDispose { }
+    }
     val supportLink = link?.takeIf { showChat && !demo && activeChat == MAIN_CHAT && chat.room.isEmpty() }
     var supportOpen by remember(supportLink) { mutableStateOf(false) }
     var selectedMessage by remember(supportLink) { mutableStateOf<ChatMessage?>(null) }
@@ -263,7 +267,8 @@ fun HermesApp(
                     },
                     onSendFile = viewModel::sendAttachment,
                     onSetRoom = viewModel::setRoom,
-                    attachments = AttachmentControls(load = viewModel::attachmentFile, open = viewModel::openAttachment),
+                    attachments = AttachmentControls(load = viewModel::attachmentFile, open = viewModel::openAttachment,
+                        historyAgent = supportLink?.id),
                     voice = VoiceControls(
                         recording = recording,
                         playback = playback,

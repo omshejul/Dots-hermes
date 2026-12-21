@@ -27,6 +27,30 @@ class LocalChatTest {
     private fun replay(seq: Int, vararg rows: JSONObject) = JSONObject().put("type","welcome")
         .put("history",JSONArray(rows.toList())).put("seq",seq).put("revision",14).put("dots",JSONArray())
 
+    @Test fun actionSurvivesOfflineReplayWithoutReadingOrAnsweringMessages() {
+        val one = db()
+        val owner = LocalChat(one, "main", link)
+        val action = JSONObject().put("type","action").put("id","action-2").put("seq",2)
+            .put("label","Reminder set").put("detail","Call mum").put("ts",123456L)
+        owner.record(replay(1, row(1)))
+        owner.record(action)
+        one.close()
+        val two = db()
+        val restored = LocalChat(two, "main", link)
+        restored.record(replay(2, action))
+        val rows = GatewayProtocol.toMessages(restored.page(MAIN_CHAT).rows("events"))
+        assertEquals(2, rows.size)
+        assertEquals(Delivery.Sent, rows.first().delivery)
+        assertEquals(Instant.ofEpochMilli(123456L), rows.last().sentAt)
+        assertEquals(MessageContent.Action("Reminder set", "Call mum"), rows.last().content)
+        assertNull(restored.first())
+        assertNull(GatewayProtocol.toMessage(action.put("chat","someone-else")))
+        assertNull(GatewayProtocol.toMessage(action.put("chat",MAIN_CHAT).put("detail","")))
+        restored.record(JSONObject().put("type","main_cleared").put("result","ok"))
+        assertTrue(restored.page(MAIN_CHAT).rows("events").isEmpty())
+        two.close()
+    }
+
     @Test fun reopenBeforeAckThenReplaySameTextExactlyOnce() {
         val one = db()
         val a = LocalChat(one, "main", link)

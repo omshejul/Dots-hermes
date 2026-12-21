@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.LocalContext
 class AttachmentControls(
     val load: suspend (messageId: String) -> File?,
     val open: (File, mime: String) -> Unit,
+    val historyAgent: String? = null,
 )
 
 /**
@@ -87,7 +88,7 @@ fun FileBubble(
 
     var opened by remember(messageId) { mutableStateOf<File?>(null) }
     opened?.let { file ->
-        AttachmentViewer(file, attachment.name, attachment.mime, { controls.open(file, attachment.mime) }) { opened = null }
+        AttachmentViewer(file, attachment.name, attachment.mime, { controls.open(file, attachment.mime) }, historyAgent = controls.historyAgent) { opened = null }
     }
 
     fun open() {

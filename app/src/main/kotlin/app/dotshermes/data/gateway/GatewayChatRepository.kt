@@ -393,7 +393,7 @@ class GatewayChatRepository(
             }
             if (visibleReview != null && chat == MAIN_CHAT && room.isEmpty() && body is MessageContent.Text &&
                 shown && foreground && context.inUse() && _activeChat.value == MAIN_CHAT) {
-                val latest = chats.value[chat]?.messages?.lastOrNull()
+                val latest = chats.value[chat]?.messages?.lastOrNull { it.content !is MessageContent.Action }
                 if (latest?.remoteId == visibleReview && latest.sender == Sender.Agent)
                     consent?.typed(visibleReview, (latest.content as? MessageContent.Text)?.text, body.text, message.id)
             }
@@ -914,6 +914,10 @@ class GatewayChatRepository(
                 val activity = GatewayProtocol.activity(frame.optString("state"))
                 it.copy(activity = activity, speaker = GatewayProtocol.speakerOf(frame).takeIf { activity != AgentActivity.Idle })
             }
+            "action" -> {
+                GatewayProtocol.toMessage(frame)?.let { upsert(MAIN_CHAT, listOf(it)) }
+                bumpSeq(frame)
+            }
             "message", "approval", "clarify" -> {
                 if (frame.optBoolean("urgent") && frame.has("reminder_group") &&
                     config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
@@ -992,7 +996,7 @@ class GatewayChatRepository(
             "draft_decision" -> {
                 val chat = chats.value[MAIN_CHAT] ?: return
                 if (_activeChat.value == MAIN_CHAT && foreground && shown && chat.room.isEmpty() && context.inUse()) {
-                    val last = chat.messages.lastOrNull()?.takeIf { it.sender == Sender.User && it.remoteId != null }
+                    val last = chat.messages.lastOrNull { it.content !is MessageContent.Action }?.takeIf { it.sender == Sender.User && it.remoteId != null }
                     consent?.accept(frame, last?.id)
                 }
             }

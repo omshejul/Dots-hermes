@@ -23,6 +23,19 @@ class DeviceAccessTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val access get() = DeviceAccess(app, "demo")
 
+    @Test fun historyTracksOnlyChangesAndRespectsRevokedPlaceAccess() {
+        val initial = setOf("location", "notifications")
+        assertEquals("", PhoneHistory.changes(initial, initial))
+        assertEquals("+alarms,-location", PhoneHistory.changes(initial, setOf("alarms", "notifications")))
+        val place = "Private studio"
+        assertEquals(place, PhoneHistory.displayItem("place_save", place, true))
+        for (code in listOf("place_add","place_save","place_remove","monitor_removed","place_edit","place_cancel")) {
+            val filtered = PhoneHistory.displayItem(code, place, false)
+            assertFalse(filtered.contains(place))
+            assertEquals(filtered, PhoneHistory.displayItem(code, filtered, true))
+        }
+    }
+
     @Test fun setupRespectsPreviousChoicesAndStartsOverOnlyForANewPairing() {
         assertTrue(access.needsSetup())
         access.set("status", false)

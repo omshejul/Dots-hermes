@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import app.dotshermes.AppContainer
+import app.dotshermes.device.PhoneHistory
 import app.dotshermes.device.PhoneSend
 import app.dotshermes.device.MessageDraft
 import kotlinx.coroutines.CompletableDeferred
@@ -49,8 +50,18 @@ internal class Places(private val context: Context) {
     private val store = context.getSharedPreferences("local_places", 0)
     fun names() = store.all.keys.filter { it.startsWith("name:") }.map { it.substringAfter(':') }.sorted()
     fun point(name: String) = store.getString("name:$name", null)?.split(",")?.let { Point(it[0].toDouble(), it[1].toDouble()) }
-    fun save(name: String, point: Point) = store.edit().putString("name:$name", "${point.lat},${point.lng}").commit()
-    fun forget(name: String) = store.edit().remove("name:$name").commit()
+    fun save(name: String, point: Point): Boolean {
+        val before = this.point(name)
+        val ok = store.edit().putString("name:$name", "${point.lat},${point.lng}").commit()
+        if (ok && before != point) PhoneHistory.save(context, "place_save", name)
+        return ok
+    }
+    fun forget(name: String): Boolean {
+        val exists = store.contains("name:$name")
+        val ok = store.edit().remove("name:$name").commit()
+        if (ok && exists) PhoneHistory.save(context, "place_remove", name)
+        return ok
+    }
     fun rules() = store.all.mapNotNull { (key, data) ->
         if (key.startsWith("rule:")) Rule.decode(key.substringAfter(':'), data as String) else null
     }
@@ -100,9 +111,13 @@ internal class Places(private val context: Context) {
     }
 
     suspend fun cancelMonitor(rule: Rule): Boolean {
-        val agent = rule.monitor ?: return remove(rule.id)
-        if (!PhoneSend.cancel(context, agent, rule.id)) return false
-        return remove(rule.id)
+        if (rule !in rules()) return false
+        val agent = rule.monitor
+        if (agent != null && !PhoneSend.cancel(context, agent, rule.id)) return false
+        if (!remove(rule.id)) return false
+        if (agent != null) PhoneHistory.save(context, "monitor_removed", rule.command.place, agent)
+        else PhoneHistory.save(context, "place_cancel", rule.command.task.orEmpty())
+        return true
     }
 
     fun clearMonitors(agent: String) {
@@ -130,9 +145,15 @@ internal class Places(private val context: Context) {
             Rule(editId, c, point)
         } else rules().firstOrNull { it.monitor == null && it.command == c && it.point == point }
             ?: Rule(UUID.randomUUID().toString(), c, point)
+        val changed = rule !in rules()
         register(listOf(rule)) { ok ->
             val saved = ok && store.edit().putString("rule:${rule.id}", rule.encode()).commit()
             if (ok && !saved) remove(rule.id)
+            if (saved && changed) {
+                val code = if (editId.isEmpty()) "place_add" else "place_edit"
+                PhoneHistory.save(context, code, listOfNotNull(c.task, c.label(), c.after.takeIf { it.isNotBlank() },
+                    if (c.repeat) "Repeats" else null).joinToString(" · "))
+            }
             done(saved)
         }
     }

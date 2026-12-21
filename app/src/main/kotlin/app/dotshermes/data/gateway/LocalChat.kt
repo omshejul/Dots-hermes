@@ -167,7 +167,7 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
                 storeMeta(info.put("seq", 0))
             }
             "ack" -> db.runInTransaction { ack(frame) }
-            "message", "tool", "approval", "clarify" -> db.runInTransaction { store(frame) }
+            "message", "tool", "approval", "clarify", "action" -> db.runInTransaction { store(frame) }
             "read", "transcript", "edit", "approval_resolved", "tool_update", "takeover_done" -> {
                 val id = frame.optString(if (kind == "approval_resolved") "approval_id" else "id")
                 if (id.isEmpty()) return

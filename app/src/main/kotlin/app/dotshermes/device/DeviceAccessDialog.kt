@@ -34,6 +34,7 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
     var error by remember { mutableStateOf<String?>(null) }
     fun set(key: String, value: Boolean) {
         access.set(key, value)
+        PhoneHistory.observe(context, agent)
         revision++
     }
 
@@ -49,6 +50,7 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
             missing.add("App usage")
         }
         access.finishSetup(granted)
+        PhoneHistory.observe(context, agent)
         if (missing.isNotEmpty()) {
             Toast.makeText(context, missing.joinToString(" and ") +
                 " stayed off. You can change this in Settings > Device access.", Toast.LENGTH_LONG).show()

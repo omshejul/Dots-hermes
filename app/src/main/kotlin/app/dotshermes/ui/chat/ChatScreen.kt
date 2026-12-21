@@ -521,6 +521,7 @@ fun ChatScreen(
                     Box(movement.fillMaxWidth().then(fade)) {
                         when (row) {
                             is ChatRow.Unread -> UnreadDivider(row.count, reveal)
+                            is ChatRow.Action -> ActionPill(row)
                             is ChatRow.Day -> DaySeparator(dayLabel(row.date, today))
                             is ChatRow.Bubble -> MessageRow(
                                 headerHeightPx = headerHeightPx,

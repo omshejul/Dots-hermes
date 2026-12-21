@@ -111,8 +111,14 @@ internal object Alarms {
                 stopped.value += r
                 if (!r.local) ReminderWorker.enqueue(c,r.agent,r.id,"done")
                 remove(c,r)
+                if (prefs(c).contains("done:" + r.id))
+                    app.dotshermes.device.PhoneHistory.save(c, "alarm_stop", if (r.local) "Location alarm" else r.title, r.agent)
             }
-            "snooze" -> save(c,r.copy(at=System.currentTimeMillis()+SNOOZE,snoozed=true))
+            "snooze" -> {
+                val later = r.copy(at = System.currentTimeMillis() + SNOOZE, snoozed = true)
+                save(c, later)
+                if (later in all(c)) app.dotshermes.device.PhoneHistory.save(c, "alarm_snooze", if (r.local) "Location alarm" else r.title, r.agent)
+            }
             "ring" -> if (r.at > System.currentTimeMillis()) schedule(c,r)
         }
         refresh(c)

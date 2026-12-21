@@ -237,6 +237,14 @@ internal object GatewayProtocol {
                 }
                 if (event.optString("role") == "user") sender = Sender.User
             }
+            "action" -> {
+                if (chatOf(event) != MAIN_CHAT || event.optLong("ts") <= 0L || event.has("role") ||
+                    event.has("turn") || event.has("speaker")) return null
+                val label = (event.opt("label") as? String)?.trim()?.takeIf { it.length in 1..100 } ?: return null
+                val detail = (event.opt("detail") as? String)?.trim()?.takeIf { it.length in 1..600 } ?: return null
+                return ChatMessage(id, Sender.Agent, MessageContent.Action(label, detail), sentAt,
+                    remoteId = id, seq = event.optLong("seq").takeIf { it > 0 } ?: return null)
+            }
             "approval" -> content = MessageContent.Approval(
                 // Vide : la carte et la notification affichent un titre par défaut, traduit.
                 title = event.optString("description"),

@@ -50,10 +50,10 @@ object QuickReply {
      * Connexion éclair : `hello` sans rattrapage (last_seq immense, rien à rejouer), une trame,
      * puis attente de la trame de confirmation [done] avant de fermer.
      */
-    suspend fun request(agent: String, frame: JSONObject, timeout: Long = 90000): JSONObject? {
+    suspend fun request(agent: String, frame: JSONObject, timeout: Long = 90000, expected: app.dotshermes.data.model.GatewayConfig? = null): JSONObject? {
         val ref = UUID.randomUUID().toString()
         var answer: JSONObject? = null
-        oneShot(agent, frame.put("ref", ref).toString(), timeout, hello = false) {
+        oneShot(agent, frame.put("ref", ref).toString(), timeout, hello = false, expected = expected) {
             val match = it.optString("type") == "mobile_result" && it.optString("ref") == ref
             if (match) answer = it
             match
@@ -61,8 +61,10 @@ object QuickReply {
         return answer
     }
 
-    private suspend fun oneShot(agent: String, frame: String, timeout: Long = 15000, hello: Boolean = true, done: (JSONObject) -> Boolean): Boolean {
+    private suspend fun oneShot(agent: String, frame: String, timeout: Long = 15000, hello: Boolean = true,
+                                expected: app.dotshermes.data.model.GatewayConfig? = null, done: (JSONObject) -> Boolean): Boolean {
         val config = AppContainer.agents.store.get(agent)?.config ?: return false
+        if (expected != null && expected != config) return false
         val confirmed = CompletableDeferred<Boolean>()
         val request = Request.Builder().url(config.url).header("Authorization", "Bearer ${config.token}").build()
         val socket = client.newWebSocket(request, object : WebSocketListener() {

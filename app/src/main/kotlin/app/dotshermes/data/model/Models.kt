@@ -16,6 +16,9 @@ enum class ApprovalStatus { Pending, Approved, Declined }
 data class TaskStep(val label: String, val state: StepState)
 
 sealed interface MessageContent {
+    /** Read-only record. Never a reply, a command or a pending approval. */
+    data class Action(val label: String, val detail: String) : MessageContent
+
     data class Text(val text: String) : MessageContent
 
     /** Travail de fond de l'agent, affiché comme une carte de progression. */

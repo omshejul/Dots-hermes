@@ -171,15 +171,17 @@ class HermesViewModel(
     val chat: StateFlow<ChatUiState> =
         combine(activeLook, thread, repository.activity, roomInfo) { look, (messages, tools, hasOlder), activity, room ->
             val appearance = look.appearance
-            // Un outil en cours prime sur « Réfléchit… » : l'en-tête dit ce que fait vraiment l'agent.
+            // Keep technical activity in the separate activity view, including outside Zen.
+            val privateChat = look.subDot == null && activeAgent.value?.let(agents.store::get)?.url == DEFAULT_GATEWAY_URL
+            val hideTools = appearance.zenMode || privateChat
             val visibleMessages = messages.filterNot {
                 (it.sender == app.dotshermes.data.model.Sender.Agent && (it.content as? app.dotshermes.data.model.MessageContent.Text)?.text?.trim() ==
                     "Codex thread could not be resumed; starting a new one.") ||
-                    (appearance.zenMode && it.isCommandProgress())
+                    (hideTools && it.isCommandProgress())
             }
-            val visibleTools = if (appearance.zenMode) emptyList() else tools
+            val visibleTools = if (hideTools) emptyList() else tools
             val running = visibleTools.lastOrNull { it.state == ToolState.Running }
-            val shown = if (appearance.zenMode && activity is AgentActivity.Working) AgentActivity.Thinking
+            val shown = if (hideTools && activity is AgentActivity.Working) AgentActivity.Thinking
                 else if (running != null && activity != AgentActivity.Typing) AgentActivity.Working("${running.label}…") else activity
             ChatUiState(
                 agentName = appearance.displayName,

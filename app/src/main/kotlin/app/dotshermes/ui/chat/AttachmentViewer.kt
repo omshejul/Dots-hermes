@@ -43,6 +43,7 @@ internal fun AttachmentViewer(
     mime: String,
     external: (() -> Unit)? = null,
     captionBar: (@Composable () -> Unit)? = null,
+    historyAgent: String? = null,
     close: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -52,6 +53,7 @@ internal fun AttachmentViewer(
             val ok = withContext(Dispatchers.IO) {
                 runCatching { requireNotNull(context.contentResolver.openOutputStream(uri)).use { out -> file.inputStream().use { it.copyTo(out) } } }.isSuccess
             }
+            if (ok && historyAgent != null) app.dotshermes.device.PhoneHistory.save(context, "file_saved", name, historyAgent)
             Toast.makeText(context, if (ok) "Saved" else "Couldn’t save file", Toast.LENGTH_SHORT).show()
         }
     }

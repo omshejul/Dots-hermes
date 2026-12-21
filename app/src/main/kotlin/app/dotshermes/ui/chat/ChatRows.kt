@@ -19,6 +19,8 @@ sealed interface ChatRow {
     /** Séparateur de jour : [date] et l'heure du premier message [firstAt], mis en forme à l'affichage (langue du téléphone). */
     data class Day(override val key: String, val date: LocalDate, val firstAt: Instant) : ChatRow
 
+    data class Action(override val key: String, val at: Instant, val record: MessageContent.Action) : ChatRow
+
     data class Unread(val first: Long, val count: Int) : ChatRow {
         override val key = "unread-$first"
     }
@@ -98,12 +100,16 @@ fun buildChatRows(
             val key = if (days.add(day)) "day-$day" else "day-$day-${message.id}"
             rows += ChatRow.Day(key = key, date = day, firstAt = message.sentAt)
         }
+        if (message.content is MessageContent.Action) {
+            rows += ChatRow.Action(message.id, message.sentAt, message.content)
+            return@forEachIndexed
+        }
         val tools = if (message.sender == Sender.Agent) message.turn?.let { trail.before(it, message.sentAt) } else null
         tools?.let(rows::add)
         val inRoom = message.sender == Sender.Agent && (message.speaker != null || message.turn in roomTurns)
         val sameVoice = previous != null && previous.sender == Sender.Agent && previous.speaker == message.speaker
         // Collapse repeated clock labels even when a conversation alternates speakers.
-        val endsMinute = next == null || message.sentAt.truncatedTo(ChronoUnit.MINUTES) != next.sentAt.truncatedTo(ChronoUnit.MINUTES)
+        val endsMinute = next == null || next.content is MessageContent.Action || message.sentAt.truncatedTo(ChronoUnit.MINUTES) != next.sentAt.truncatedTo(ChronoUnit.MINUTES)
         rows += ChatRow.Bubble(
             message = message,
             groupedWithPrev = tools == null && previous != null && sameGroup(previous, message, zone),

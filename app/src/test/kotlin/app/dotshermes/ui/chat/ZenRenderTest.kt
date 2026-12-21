@@ -51,6 +51,51 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ZenRenderTest {
     @get:Rule val rule = createComposeRule()
+    @Test fun actionInLightChat() = actionInChat(false)
+
+    @Test
+    @Config(qualifiers="w320dp-h650dp-mdpi")
+    fun actionInCompactDarkChat() = actionInChat(true)
+
+    private fun actionInChat(compact: Boolean) {
+        AppContainer.init(RuntimeEnvironment.getApplication())
+        val now = Instant.parse("2026-11-03T03:40:45Z")
+        val record = MessageContent.Action("Reminder set", "Bring the drawings to the studio")
+        val messages = listOf(
+            ChatMessage("a", Sender.User, MessageContent.Text("Remind me about the drawings"), now, seq = 1),
+            ChatMessage("b", Sender.Agent, record, now, seq = 2),
+            ChatMessage("c", Sender.Agent, MessageContent.Text("I’ll remind you at 5"), now, seq = 3),
+        )
+        val rows = buildChatRows(messages, AgentActivity.Idle, zenMode = compact)
+        Assert.assertEquals(1, rows.filterIsInstance<ChatRow.Action>().size)
+        Assert.assertNull(rows.withUnread(setOf(2L)).divider)
+        Assert.assertEquals(1, rows.withUnread(setOf(2L, 3L)).divider?.count)
+        val user = rows.filterIsInstance<ChatRow.Bubble>().last()
+        Assert.assertTrue(user.showReceipt && user.showTime && !user.groupedWithNext)
+        lateinit var view: android.view.View
+        rule.setContent {
+            view = LocalView.current
+            CompositionLocalProvider(LocalDensity provides Density(1f, if (compact) 1.35f else 1f)) {
+                DotsTheme(DotAppearance().palette, compact) {
+                    ChatScreen(ChatUiState(rows = rows, messageCount = messages.size), ConnectionState.Connected("test",31),
+                        DotAppearance(zenMode = compact), { error("A history record cannot send a message") },
+                        {_,_->}, {_,_->}, {_,_->}, {}, VoiceControls(mutableStateOf(null),Playback(),{true},{},{},{},{_,_->}))
+                }
+            }
+        }
+        rule.onNodeWithText(record.detail).assertDoesNotExist()
+        rule.onNodeWithText(record.label).assertIsDisplayed()
+        captureView(view, "history-$compact")
+        rule.onNodeWithText(record.label).performClick()
+        rule.onNodeWithText(record.detail).assertIsDisplayed()
+        val clock = java.time.format.DateTimeFormatter.ofLocalizedDateTime(
+            java.time.format.FormatStyle.MEDIUM, java.time.format.FormatStyle.MEDIUM)
+        rule.onNodeWithText(clock.format(now.atZone(java.time.ZoneId.systemDefault()))).assertIsDisplayed()
+        rule.onNodeWithContentDescription("Close").performClick()
+        rule.onNodeWithText(record.detail).assertDoesNotExist()
+        rule.onNodeWithText(record.label).assertIsDisplayed()
+    }
+
     @Test fun widgetPrefillsAtEndWithoutSendingOrOverwriting() {
         AppContainer.init(RuntimeEnvironment.getApplication())
         val agents = AppContainer.agents

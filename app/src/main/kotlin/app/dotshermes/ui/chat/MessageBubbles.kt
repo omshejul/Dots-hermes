@@ -236,6 +236,7 @@ internal fun MessageRow(
                     row.groupedWithPrev, row.groupedWithNext, onReact, onMenu, footer)
                 is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f), footer)
+                is MessageContent.Action -> Unit // Has its own row, without message gestures.
                 is MessageContent.Clarify -> ClarifyCard(content, onClarify, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Voice, is MessageContent.File -> {
                     var bounds by remember { mutableStateOf(Rect.Zero) }
