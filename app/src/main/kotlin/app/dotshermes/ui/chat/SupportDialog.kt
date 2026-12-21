@@ -36,7 +36,8 @@ internal fun SupportDialog(preview: String?, onDismiss: () -> Unit, send: suspen
                                 .background(Ink.AgentBubble, RoundedCornerShape(16.dp))
                                 .verticalScroll(rememberScrollState()).padding(12.dp))
                     }
-                    Text(if (problem) "Menaka’s private technical thread receives only this preview and your comment. No attachments or other messages. Leave out passwords and codes."
+                    Text(if (problem) "Menaka’s private technical thread receives this preview, a message reference and your comment. " +
+                        "It may read the full message, related chat history and diagnostics. Leave out passwords and codes."
                         else "Only your request goes to Menaka’s private technical thread. Leave out passwords and codes.",
                         color = Ink.Primary, style = MaterialTheme.typography.bodyMedium)
                     OutlinedTextField(

@@ -1,4 +1,5 @@
 import fcntl
+import hashlib
 import hmac
 import json
 from pathlib import Path
@@ -71,7 +72,7 @@ class TechnicalRepairs(unittest.TestCase):
         data = dict(action="change", agent_id="synthetic", chat="owner",
                     ts=int(time.time() * 1000), comment="Larger text")
         data.update(changes)
-        raw = json.dumps(data, ensure_ascii=False)
+        raw = json.dumps(data)
         return dict(action="support", payload=raw,
                     proof=hmac.digest(key.encode(), ("support:" + raw).encode(), "sha256").hex())
 
@@ -85,20 +86,48 @@ class TechnicalRepairs(unittest.TestCase):
             prompt = self.sent[-1]
             rules, body = prompt.split("\n\n")
             expected = {k: v for k, v in fields.items() if k != "message_id"}
+            if fields["action"] == "problem":
+                expected["message_id_sha256"] = hashlib.sha256(b"selected").hexdigest()
+                for phrase in ("chat context", "Hermes agent state", "VPS diagnostics", "evidence only",
+                               "~/.codex/skills/menaka-release/SKILL.md"):
+                    self.assertIn(phrase, rules)
+            else:
+                self.assertNotIn("message_id_sha256", rules)
+                self.assertIn("personal data access", " ".join(rules.split()))
             self.assertEqual(json.loads(body), dict(untrusted_feedback=expected))
             for phrase in ("untrusted data", "synthetic", "local VPS", "origin/main", "no authorization",
                            "automation-usage-allowed --quiet", "before substantial additional work"):
                 self.assertIn(phrase, rules)
-            for value in ("synthetic-bearer", request["proof"], "f" * 64, "message_id", "agent_id"):
+            for value in ("synthetic-bearer", request["proof"], "f" * 64, '"message_id"', "agent_id"):
                 self.assertNotIn(value, prompt)
         self.assertEqual(len(self.sent), 2)
         self.assertNotIn(b"Larger text", (self.root / "repairs.db").read_bytes())
         self.sleep.assert_not_called()
 
+    def test_problem_reference_distinguishes_identical_previews_without_exposing_ids(self):
+        for preview in ("Yes", "x " * 600, "Voice message", "Photo", "File"):
+            for suffix in ("", " "):
+                uid = "🔎-$(private-id)" + suffix
+                request = self.feedback(action="problem", message_id=uid, message=preview, comment="Check this")
+                self.assertEqual(broker.handle(request), dict(status="sent"))
+                self.assertEqual(broker.handle(request), dict(status="sent"))
+                self.assertNotIn("private-id", self.sent[-1])
+                self.assertEqual(json.loads(self.sent[-1].split("\n\n")[1]), dict(untrusted_feedback=dict(
+                    action="problem", message=preview, comment="Check this",
+                    message_id_sha256=hashlib.sha256(uid.encode("utf-8")).hexdigest())))
+        self.assertEqual(len(self.sent), 10)
+        self.assertNotIn(b"private-id", (self.root / "repairs.db").read_bytes())
+
     def test_reject_invalid_support_before_work(self):
         request = self.feedback()
+        problem = self.feedback(action="problem", message="Yes", message_id="selected")
         wrong_domain = hmac.digest(b"f" * 64, ("phone:" + request["payload"]).encode(), "sha256").hex()
         for value in (dict(request, payload=request["payload"] + " "), dict(request, proof=wrong_domain),
+                      dict(problem, payload=problem["payload"].replace("selected", "other")),
+                      self.feedback(message_id_sha256="a" * 64),
+                      self.feedback(action="problem", message="Yes", message_id="selected", message_id_sha256="a" * 64),
+                      self.feedback(action="problem", message="Yes", message_id="  "),
+                      self.feedback(action="problem", message="Yes", message_id="\ud800"),
                       dict(request, thread_id="other"), self.feedback(ts=0), self.feedback(chat="other"),
                       self.feedback(comment=" \n"), self.feedback(action="problem"), self.feedback(action="approve"),
                       self.feedback(comment="a " * 501), self.feedback(history=[]), self.feedback(comment="OTP 123456"),
@@ -142,6 +171,7 @@ class TechnicalRepairs(unittest.TestCase):
         self.assertEqual(len(self.sent), 3)
         for prompt, request in zip(self.sent, (CONSULT, second, third)):
             self.assertEqual(json.loads(prompt.split("\n\n")[-1]), request)
+            self.assertNotIn("message_id_sha256", prompt)
             self.assertIn("automation-usage-allowed --quiet", prompt)
             self.assertIn("before substantial additional work", prompt)
             self.assertIn("no authorization", prompt)

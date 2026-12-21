@@ -110,6 +110,8 @@ class SupportTest {
             rule.onNodeWithText("Copy").assertIsDisplayed()
             rule.onNodeWithText("Select text").assertIsDisplayed()
             rule.onNodeWithText("Report a problem").performClick()
+            rule.onNodeWithText("Yes").assertIsDisplayed()
+            rule.onNodeWithText("may read the full message, related chat history", substring = true).assertIsDisplayed()
             rule.onNodeWithText("Comment (optional)").assertIsDisplayed()
             assertEquals(message, selected)
         }
@@ -144,6 +146,8 @@ class SupportTest {
             }
         }
         rule.onNodeWithText("Request a change").performScrollTo().performClick()
+        rule.onNodeWithText("Only your request goes", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("related chat history", substring = true).assertDoesNotExist()
         rule.onNodeWithText("Send").assertIsNotEnabled()
         val field = rule.onNodeWithText("What would you change?")
         field.performTextInput("   ")
