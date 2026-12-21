@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 
 from . import heartbeat, reminder_voice
-from .delegation import UsageSkipped
+from .delegation import PRIVATE, UsageSkipped
 from .reminders import IST
 
 log = logging.getLogger(__name__)
@@ -42,6 +42,51 @@ def digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
+# Only pass Planning a complete travel message. A newer reply, including a
+# correction that isn't eligible for background work, supersedes the old one.
+LANDMARK = re.compile(r"\b(?:airport|station|junction|terminal|stadium|museum|mall|university|"
+                      r"college|market|theatre|temple|palace|fort|gate|zoo|park|auditorium)\b", re.I)
+MODES = {"DRIVE": re.compile(r"\b(?:drive|driving|car|taxi|cab)\b", re.I),
+         "WALK": re.compile(r"\b(?:walk|walking|on foot)\b", re.I)}
+
+
+def trip_evidence(recent, eligible, originals):
+    owner = next((m for m in reversed(recent) if m.get("role") == "user" and
+                  m.get("type") == "message" and m.get("chat") == "owner"), None)
+    if not owner or not owner.get("id") or owner.get("reply_to") or owner.get("kind") in ("file", "voice"):
+        return {}
+    ref = "chat:" + heartbeat.key(owner["id"])
+    source = next((s for s in eligible if originals.get(s) == ref), None)
+    text = owner.get("text") or ""
+    if (not source or len(text) >= 500 or not text.isprintable() or PRIVATE.search(text)
+            or re.search(r'[>"“”]|://|\b(?:forwarded|cancel(?:led|ed)?|home|ghar|house|flat|'
+                         r'apartment|address|society|residency|building)\b', text, re.I)
+            or len(LANDMARK.findall(text)) < 2 or sum(bool(p.search(text)) for p in MODES.values()) != 1):
+        return {}
+    if any(m.get("type") == "tool" and m.get("turn") == owner["id"] and m.get("state") == "done"
+           and m.get("name") in ("compute_routes", "mcp__google_maps__compute_routes") for m in recent):
+        return {}
+    return {source: text}
+
+
+def public_route(route, text):
+    """Rebuild only literal public venue names and the stated mode. No free-form query."""
+    if not isinstance(route, dict) or not isinstance(text, str):
+        return None
+    mode = route.get("mode")
+    if not isinstance(mode, str) or mode not in MODES or not MODES[mode].search(text):
+        return None
+    origin, destination = route.get("origin"), route.get("destination")
+    for name in (origin, destination):
+        if (not isinstance(name, str) or len(name) > 70
+                or not re.fullmatch(r"[^\W\d_]+(?:[ '-][^\W\d_]+){1,5}(?:, [^\W\d_]+(?: [^\W\d_]+)?)?", name)
+                or not LANDMARK.fullmatch(name.partition(",")[0].split()[-1])
+                or not re.search(r"\b"+re.escape(name)+r"\b", text)):
+            return None
+    if origin.partition(",")[0].casefold() != destination.partition(",")[0].casefold():
+        return dict(origin=origin, destination=destination, mode=mode)
+
+
 def packets(data, failures):
     """Project existing planner evidence onto the five questions. Never distribute draft bodies."""
     items = {**data["sources"], **data["context_only"]}
@@ -67,7 +112,7 @@ def packets(data, failures):
     }
 
 
-def parse(raw, evidence):
+def parse(raw, evidence, role=None):
     if raw.strip() == "SKIP":
         return None
     row = json.loads(raw)
@@ -79,8 +124,12 @@ def parse(raw, evidence):
             or not finding.isprintable() or "://" in finding):
         raise ValueError("Unusable finding")
     revisit = row.get("revisit_minutes")
-    return dict(source=source, finding=finding.strip(), priority=priority,
-                revisit_minutes=revisit if type(revisit) is int and 10 <= revisit <= 1440 else None)
+    result = dict(source=source, finding=finding.strip(), priority=priority,
+                  revisit_minutes=revisit if type(revisit) is int and 10 <= revisit <= 1440 else None)
+    if role == "planning" and priority != "note" and source.startswith("chat:"):
+        if route := public_route(row.get("route"), evidence[source]):
+            result["route"] = route
+    return result
 
 
 class Team:
@@ -91,6 +140,7 @@ class Team:
         self.epoch = 0
         self.wakes = {}
         self.after = {}
+        self.last_route = None
         db.execute("""CREATE TABLE IF NOT EXISTS specialist_sessions(
             role TEXT PRIMARY KEY, checked INTEGER, signature TEXT, revisit INTEGER, reviews TEXT)""")
 
@@ -143,13 +193,15 @@ class Team:
             r.home / "codex/auth.json", max_chars=720, timeout=30, tools_off=True,
             strict=True, effort=effort, stage="specialist_"+role)
         if valid():
-            return parse(raw, packet["evidence"])
+            return parse(raw, packet["evidence"], role)
 
-    async def review(self, r, data, originals, failures, now, valid):
+    async def review(self, r, data, originals, failures, now, valid, *, trip=None):
         """Stage receipts until Menaka has actually received the findings."""
         findings, receipts = [], []
         local = datetime.fromtimestamp(now, IST)
         for role, evidence in packets(data, failures).items():
+            if role == "planning" and trip:
+                evidence.update(trip)
             if not evidence or not valid():
                 continue
             previous, old, revisit, reviews = self.session(role, now)
@@ -200,7 +252,13 @@ class Team:
             if due:
                 revisit = 0
             if result:
-                reviews.append(dict(at=now, ref=refs[result["source"]], priority=result["priority"]))
+                ref = refs[result["source"]]
+                review = dict(at=now, ref=ref, priority=result["priority"])
+                if "route" in result:
+                    if any(x["ref"] == ref and x.get("routed") for x in reviews):
+                        result.pop("route")
+                    review["routed"] = True
+                reviews.append(review)
                 if result["revisit_minutes"]:
                     at = now + 60*result["revisit_minutes"]
                     revisit = min(revisit or at, at)

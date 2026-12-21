@@ -5,6 +5,7 @@ from functools import lru_cache
 import hashlib
 import json
 import logging
+import math
 import re
 from email.utils import parseaddr
 import sqlite3
@@ -59,6 +60,46 @@ def google_account(home):
 
 def google(home, *args):
     return read("gog", "--account", google_account(home), "--json", "--no-input", "--readonly", *args)
+
+
+async def route_minutes(home, route):
+    """One optional Google Maps MCP estimate. Keep only the rounded journey time."""
+    import httpx
+    import tomllib
+    url = "https://mapstools.googleapis.com/mcp"
+    try:
+        config = tomllib.loads((home / "codex/config.toml").read_text())
+        maps = config["mcp_servers"]["google_maps"]
+        if (maps.get("url") != url or maps.get("enabled", True) is not True
+                or "compute_routes" in maps.get("disabled_tools", [])
+                or ("enabled_tools" in maps and "compute_routes" not in maps["enabled_tools"])
+                or not maps["http_headers"]["X-Goog-Api-Key"].strip()):
+            return None
+        headers = {"X-Goog-Api-Key": maps["http_headers"]["X-Goog-Api-Key"],
+                   "Accept": "application/json, text/event-stream"}
+        args = dict(origin={"address": route["origin"]}, destination={"address": route["destination"]},
+                    travelMode=route["mode"])
+        call = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name="compute_routes", arguments=args))
+        async with asyncio.timeout(6), httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
+            async with client.stream("POST", url, headers=headers, json=call) as response:
+                response.raise_for_status()
+                body = bytearray()
+                async for block in response.aiter_bytes(chunk_size=16384):
+                    body.extend(block)
+                    if len(body) > 65536:
+                        return None
+        reply = json.loads(body)
+        if reply.get("id") != 1 or "error" in reply or reply["result"].get("isError"):
+            return None
+        duration = reply["result"]["structuredContent"]["routes"][0]["duration"]
+        if re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,9})?s", duration):
+            seconds = float(duration[:-1])
+            if 0 < seconds <= 86400:
+                return math.ceil(seconds / 60)
+    except (OSError, TimeoutError, ValueError, KeyError, IndexError, TypeError, AttributeError,
+            RecursionError, httpx.HTTPError):
+        # The planner can still help without an estimate. Never log route data or credentials.
+        return None
 
 
 @lru_cache(maxsize=1)
@@ -325,16 +366,33 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
 
     receipts = []
     if team:
+        from .specialists import trip_evidence
         if not valid():
             raise delegation.UsageSkipped
         data = json.loads(payload)
         failures = {"failure:"+key(m.get("id")): [m.get("name"),m.get("ts")] for m in recent
                     if m.get("type") == "tool" and m.get("state") == "error" and m.get("chat") == "owner"
                     and not (m.get("room") or m.get("speaker")) and m.get("ts",0) > (now-86400)*1000}
-        advice, receipts = await team.review(r, data, originals, dict(list(failures.items())[-6:]), now, valid)
+        trip = trip_evidence(recent, data["can_delegate"], originals)
+        advice, receipts = await team.review(r, data, originals, dict(list(failures.items())[-6:]), now, valid,
+                                             trip=trip)
         if not valid() or not await asyncio.to_thread(allowed) or not valid():
             raise delegation.UsageSkipped
         if advice:
+            for item in advice:
+                route = item.pop("route", None)
+                if not route or item["role"] != "planning" or item["source"] not in trip:
+                    continue
+                ref = originals[item["source"]]
+                if ref == team.last_route:
+                    continue
+                # Claim before I/O so preemption before team.accept cannot repeat the lookup.
+                team.last_route = ref
+                minutes = await route_minutes(r.home, route)
+                if not valid():
+                    raise delegation.UsageSkipped
+                if minutes:
+                    item["route_minutes"] = minutes
             data["private_findings"] = advice
             payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
