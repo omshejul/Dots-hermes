@@ -60,7 +60,7 @@ class WorkActivity(IsolatedAsyncioTestCase):
         update, = self.updates()
         self.assertEqual((update["text"], update["turn"]), (note, "original"))
         self.assertTrue(update["control"] and update["final"])
-        self.assertNotIn("reminder", update)
+        self.assertTrue(update["reminder"])  # Android skips socket and replay notification previews.
         self.assertEqual(self.a._activity_of("owner"), "thinking")
         self.assertEqual(self.a._public_activities()[0]["owner"], "idle")
         with patch.object(asyncio, "to_thread", new=AsyncMock(return_value=[])):
@@ -160,6 +160,15 @@ class WorkActivity(IsolatedAsyncioTestCase):
                 self.cancel.assert_called_once_with(self.hist._db, "turn" + command)
             else:
                 self.cancel.assert_called_once_with(self.hist._db)
+
+    async def test_stop_after_the_turn_targets_only_the_latest_private_request(self):
+        db = self.hist._db
+        delegation.init(db)
+        for turn, session in (("first","owner"), ("latest","owner"), ("chat:automatic",None)):
+            db.execute("""INSERT INTO work_jobs (id,turn,state,created,return_session)
+                          VALUES (?,?,'pending',1,?)""", (turn,turn,session))
+        self.a._end_work(cancel=True)
+        self.cancel.assert_called_once_with(db, "latest")
 
     async def test_disconnect_cancels_watchdog_and_loop_without_cancelling_returns(self):
         await self.begin()

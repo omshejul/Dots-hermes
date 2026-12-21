@@ -127,7 +127,7 @@ class PlaceBridge:
             return False
         for row in after:
             if (before_review and row.get("role") == "agent" and row.get("turn") == question
-                    and row["type"] == "message" and not row.get("reminder")):
+                    and row["type"] == "message" and (not row.get("reminder") or row.get("work_update"))):
                 continue  # Same-turn preamble, before the actual confirmation.
             if row["type"] in ("message", "approval", "clarify"):
                 return False

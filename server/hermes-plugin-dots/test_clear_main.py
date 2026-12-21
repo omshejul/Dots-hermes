@@ -61,7 +61,7 @@ def main():
         (folder/name).write_text("saved")
     ws = object()
     adapter = NS(_history=hist, _agent_name="Menaka", _clients={ws:{"web":None}},
-                 _activity_of=lambda _: "idle", _source=lambda _: src, _push=AsyncMock())
+                 _activity_of=lambda _: "idle", _source=lambda _: src, _push=AsyncMock(), _end_work=Mock())
     from . import initiative
     initiative.init(hist._db)
     initiative.command(hist._db, "/habits on", hist.seq)
@@ -97,7 +97,9 @@ def main():
     notes.symlink_to(shared)
     assert send("fresh") == "protected"
     assert hist.get("delete") and memory.exists()
+    adapter._end_work.assert_not_called()
     assert send("history") == "ok"
+    adapter._end_work.assert_called_once_with()
     assert not hist._db.execute("SELECT * FROM habit_consent").fetchall()
     assert not audio.exists()
     assert not (folder/"CONTINUITY.md").exists() and not (folder/"REFLECTION.md").exists()

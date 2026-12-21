@@ -2167,7 +2167,8 @@ class DotsAdapter(BasePlatformAdapter):
                 return False
             if row["type"] == "message":
                 if (row.get("role") != "agent" or row.get("turn") != turn or row.get("kind")
-                        or row.get("reminder") or row.get("speaker") or not row.get("text")):
+                        or (row.get("reminder") and not row.get("work_update"))
+                        or row.get("speaker") or not row.get("text")):
                     return False
                 preamble = True
         if self._work_ack == turn:
@@ -2181,7 +2182,7 @@ class DotsAdapter(BasePlatformAdapter):
             text = update.strip() if safe_update(update) else self._t("work_" + key)
             event = self._history.add(dict(type="message", id=uuid.uuid4().hex, role="agent", turn=turn,
                                           chat=OWNER, text=text, ts=_now_ms(), final=True,
-                                          control=True, work_update=True))
+                                          control=True, work_update=True, reminder=True))
         self._work_ack = turn
         await self._push(dict(type="activity", chat=OWNER, state="idle"))
         if not preamble:
