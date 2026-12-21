@@ -2,12 +2,13 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 import uuid
 
 import messaging_diagnostics as diagnostics
@@ -136,24 +137,25 @@ class MessagingDiagnostics(unittest.TestCase):
 
 
 class TechnicalRequest(unittest.TestCase):
-    def test_reader_frame_and_reply_limits(self):
+    @patch("subprocess.run")
+    def test_direct_case_handler_and_reply_limits(self, run):
         args = {"action": "status", "id": "a" * 32}
         reply = dict(status="answered", id=args["id"], advice="Try a synthetic example.")
-        raw = json.dumps(dict(reply, unrelated="private")).encode()
-        with patch("socket.socket") as factory:
-            conn = factory.return_value.__enter__.return_value
-            stream = MagicMock()
-            conn.makefile.return_value.__enter__.return_value = stream
-            stream.readline.return_value = json.dumps([0, len(raw)]).encode()
-            stream.read.return_value = raw
-            self.assertEqual(diagnostics.technical_request(args), reply)
-            conn.connect.assert_called_once_with(str(Path.home() / ".hermes/menaka-reader.sock"))
-            conn.settimeout.assert_called_once_with(30)
-            self.assertEqual(json.loads(conn.sendall.call_args.args[0]), ["technical_repair", args])
-            for header in (b"[0, 8193]", b"[1, 1]", b"[0, -1]", b"bad", b"[0, 3]"):
-                stream.readline.return_value = header
-                self.assertEqual(diagnostics.technical_request(args), {"status": "unavailable"})
-            conn.sendall.side_effect = TimeoutError("private")
+        run.return_value.stdout = json.dumps(dict(reply, unrelated="private")).encode()
+        self.assertEqual(diagnostics.technical_request(args), reply)
+        run.assert_called_once_with(
+            ["/usr/bin/python3", "-I", "/usr/local/lib/menaka-phone/technical_repairs.py"],
+            input=json.dumps(args).encode() + b"\n", cwd=Path.home(), capture_output=True,
+            check=True, timeout=28)
+        for raw in (b'{"status":"failed"}', b'{"status":"pending"}'):
+            run.return_value.stdout = raw
+            self.assertEqual(diagnostics.technical_request(args), json.loads(raw))
+        for raw in (b"", b"{}", b"bad", b'{"status":false}', b'{"status":"ok"}' + b" " * 8192):
+            run.return_value.stdout = raw
+            self.assertEqual(diagnostics.technical_request(args), {"status": "unavailable"})
+        for error in (TimeoutError(), subprocess.TimeoutExpired("private", 28),
+                      subprocess.CalledProcessError(1, "private")):
+            run.side_effect = error
             self.assertEqual(diagnostics.technical_request(args), {"status": "unavailable"})
 
 

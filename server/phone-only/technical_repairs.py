@@ -1,4 +1,4 @@
-"""One private T3 adviser. Run only from the reader, outside the gateway's PID namespace."""
+"""Handle private repair consultations and signed reports via the local T3 CLI."""
 from contextlib import closing
 import fcntl
 import hashlib
@@ -17,6 +17,7 @@ import uuid
 HOME = Path.home()
 CONFIG = Path(__file__).with_name("technical-repairs.json")
 DB = HOME / ".local/state/wacli/.menaka/technical-repairs.db"
+FAILED = ("failed", "interrupted", "cancelled")
 FIELDS = {
     "report": {"code": ("switch_protocol_mismatch", "review_protocol_mismatch")},
     "consult": {
@@ -80,8 +81,7 @@ SENSITIVE = re.compile(
 
 
 def support_data(request):
-    # The restricted socket is also reachable by local tools. Bind free text to an explicit
-    # submission from the paired installation, with a domain separate from phone approvals.
+    # Bind feedback to its paired installation, with a domain separate from phone approvals.
     if set(request) != {"action", "payload", "proof"}:
         return None
     raw, proof = request["payload"], request["proof"]
@@ -142,31 +142,44 @@ def t3(*args, body=b""):
     return json.loads(result.stdout)
 
 
-def ready(thread):
-    data = t3("show", thread, "--messages", "8")
+def ready(thread, limit=8, *, reading=False):
+    data = t3("show", thread, "--messages", str(limit))
     info = data["thread"]
     if (info["threadId"] != thread or info["runtimeMode"] != "full-access" or info["archived"] is not False
             or info["settled"] is not False or info.get("readOnly")):
         raise ValueError
-    if (info["status"] not in ("idle", "completed") or type(info["pendingRequestCount"]) is not int
+    if info["status"] not in ("idle", "completed") and not (reading and info["status"] in FAILED):
+        return None
+    if (type(info["pendingRequestCount"]) is not int
             or info["pendingRequestCount"] != 0 or info.get("activeRunId") or info.get("waitingForInput")
             or info.get("pendingQuestionRequestIds") or info.get("pendingBackgroundTasks")):
         return None
     if not isinstance(data["messages"], list):
         raise ValueError
-    return data["messages"]
+    return data
 
 
-def answer(db, thread, row):
+def answer(db, thread, row, *, quick=False):
     uid, run, advice = row
+    # NULL is pending. Valid advice is nonempty, so an empty string records a terminal failure.
+    if advice == "":
+        return dict(status="failed", id=uid)
     if advice:
         return dict(status="answered", id=uid, advice=advice)
-    messages = ready(thread)
-    if messages is not None:
+    marker = "MENAKA-" + uid + "\n"
+    for limit in ((8,) if quick else (8, 64)):
+        data = ready(thread, limit, reading=True)
+        if data is None:
+            break
+        info, messages = data["thread"], data["messages"]
         # An ambiguous send can lose its receipt. Recover only from this exact request in the same run.
-        marker = "MENAKA-" + uid + "\n"
-        runs = {run} if run else {m["runId"] for m in messages if m.get("role") == "user"
+        runs = {run} if run else {m["runId"] for m in messages if m.get("role") == "user" and m.get("runId")
                                   and m.get("sourceThreadId", thread) == thread and marker in (m.get("text") or "")}
+        if info["status"] in FAILED and not info.get("latestRunId"):
+            break  # Cannot tell whether a partial reply belongs to the failed run.
+        if info["status"] in FAILED and info["latestRunId"] in runs:
+            db.execute("UPDATE requests SET advice='' WHERE id=?", (uid,))
+            return dict(status="failed", id=uid)
         for m in reversed(messages):
             text = m.get("text") or ""
             if (m.get("role") == "assistant" and m.get("runId") and m["runId"] in runs
@@ -176,6 +189,8 @@ def answer(db, thread, row):
                 if 0 < len(advice) <= 1000:
                     db.execute("UPDATE requests SET advice=? WHERE id=?", (advice, uid))
                     return dict(status="answered", id=uid, advice=advice)
+        if len(messages) < limit:
+            break
     return dict(status="pending", id=uid)
 
 
@@ -239,7 +254,7 @@ def process(db, thread, request):
         row = db.execute("SELECT id,run,advice FROM requests WHERE id=? AND thread=?", (parent, thread)).fetchone()
         if not row:
             return dict(status="invalid")
-        if action == "status":
+        if action == "status" or row[2] == "":
             return answer(db, thread, row)
         if not row[2]:
             return dict(status="pending", id=parent)
@@ -284,8 +299,8 @@ def process(db, thread, request):
         if action != "report":
             for delay in (2, 3):
                 time.sleep(delay)
-                reply = answer(db, thread, (uid, run, None))
-                if reply["status"] == "answered":
+                reply = answer(db, thread, (uid, run, None), quick=True)
+                if reply["status"] != "pending":
                     return reply
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         pass
@@ -309,7 +324,7 @@ def handle(request):
         thread = settings["thread_id"]
         if set(settings) != {"thread_id"} or not re.fullmatch(r"[a-zA-Z0-9_](?:[a-zA-Z0-9_.:-]|%[0-9a-fA-F]{2})*", thread):
             raise ValueError
-        # Serialize all socket workers without queueing sends behind another consultation.
+        # Serialize callers without queueing sends behind another consultation.
         try:
             fcntl.flock(pin, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

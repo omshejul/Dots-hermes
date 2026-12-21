@@ -22,8 +22,8 @@ else:
     from .reminders import IST, midnight
 
 log = logging.getLogger(__name__)
-BIN = Path.home() / ".local/bin"
-T3_READER = "/usr/local/lib/menaka-phone/reader.py"
+BIN = Path("/usr/local/lib/menaka-phone/bin")
+T3 = str(Path.home() / ".local/bin/t3")
 GUARD = Path.home() / ".codex/bin/automation-usage-allowed"
 
 
@@ -319,7 +319,7 @@ def delegated(home, now):
         if now.timestamp() - sent > 7 * 86400:
             file.unlink(missing_ok=True)
             continue
-        thread = read(T3_READER, "show", thread_id, "1")["thread"]
+        thread = read(T3, "thread", "show", thread_id, "--messages", "1", "--json")["thread"]
         updated = thread.get("updatedAt")
         if isinstance(updated, str) and datetime.fromisoformat(updated).timestamp() < sent - 5:
             continue
@@ -518,7 +518,7 @@ def inbox_details(home, run_id):
 
 
 def check_inbox_thread(home, now):
-    data = read(T3_READER, "show", INBOX_THREAD, "1")
+    data = read(T3, "thread", "show", INBOX_THREAD, "--messages", "1", "--json")
     thread = data["thread"]
     run = thread.get("latestRunId")
     if thread.get("status") != "completed" or not run or not any(

@@ -133,7 +133,7 @@ class Check(IsolatedAsyncioTestCase):
             ident = "mcp:" + str(h.uuid.uuid4())
             (root/"heartbeat-threads"/ident).touch()
             self.assertEqual(len(h.delegated(root, datetime.now(h.IST))), 2)
-            read.assert_any_call(h.T3_READER, "show", ident, "1")
+            read.assert_any_call(h.T3, "thread", "show", ident, "--messages", "1", "--json")
 
     @patch.object(h, "gmail", side_effect=TimeoutError)
     @patch.object(h, "whatsapp", return_value=[("w", "Nina", ["private"])])

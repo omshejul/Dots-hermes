@@ -1,8 +1,8 @@
 # One-time messaging
 
-Use the existing Menaka reader socket with the matching reader.py and dispatch.py installed together under /usr/local/lib/menaka-phone. The gateway keeps its restricted view of the linked accounts. Do not grant the model a general send command.
+Use the existing Menaka reader socket with the matching reader.py and dispatch.py installed together under /usr/local/lib/menaka-phone. The gateway runs directly as the VPS user. Phone approvals govern the normal messaging tools. They cannot isolate secrets from a process with root access.
 
-The reader runs the dispatch helper under the Hermes 3.14 environment. Its private directory is ~/.local/state/wacli/.menaka, mode 0700, outside the gateway mount. Provision mode 0600 files before enabling messaging.
+The reader runs the dispatch helper under the Hermes 3.14 environment. Its private directory is ~/.local/state/wacli/.menaka, mode 0700, owned by the service account. Provision mode 0600 files before enabling messaging.
 
 - phone holds the verified owner's Firebase registration token. Pin it during provisioning. Never accept an enrollment destination from a chat or socket frame.
 - account is the configured personal Gmail account.
@@ -16,3 +16,10 @@ The phone monitors both directions at the selected place. Coordinates stay local
 After replacing the phone, verify its new registration out of band. Revoke outstanding approvals, rotate the device key and pin the replacement installation before pairing. Never repoint a live key automatically.
 
 Run python3 -B -m unittest test_reader test_dispatch from this directory for isolated checks. Tests use fake recipients and mock the providers. Use Firebase validation mode for deployment checks. Never exercise a live send to test connectivity.
+
+## Local gateway and T3
+
+- Install the root-owned gateway launcher alongside reader.py. Link `bin/gog` and `bin/wacli` there to `../reader.py` for normal chat queries and action history. Install phone.conf as the user service drop-in and reload systemd. Keep the phone socket for account operations.
+- Install server/menaka_t3.py as `~/.local/bin/menaka-t3` (0700) and the t3-projects skill in `~/.hermes/skills`. Remove the old shruti_t3 MCP entry from the Hermes profile. Keep menaka_personal for phone tools and technical_consult.
+- The gateway and T3 share the host session. Project reads use the local CLI. Handoffs check for pending questions and track the returned thread for heartbeat. Signed reports and consultations call technical_repairs.py directly.
+- Verify `sudo -n id -u`, a read-only T3 lookup, the gateway health endpoint and the paired account commands in the gateway environment. Never send a real message as a probe.

@@ -10,61 +10,14 @@ import reader
 from reader import command
 
 class ReaderTest(unittest.TestCase):
-    @patch("subprocess.run")
-    def test_project_routes(self, run):
-        with tempfile.TemporaryDirectory() as temp, patch.object(reader, "HOME", Path(temp).resolve()):
-            root = reader.HOME / "Work"
-            root.mkdir()
-            run.return_value.stdout = b"[]"
-            self.assertEqual(reader.project_request(["create", "Sample"]), {"project": "Sample"})
-            self.assertTrue((root / "Sample").is_dir())
-            self.assertEqual(run.call_args.args[0][1:], ["project", "add", str(root / "Sample")])
-            self.assertEqual(reader.project_request(["list", "Sample"]), [])
-            reader.project_request(["start", "Sample", "research"])
-            self.assertEqual(run.call_args.args[0][1:], ["thread", "start", str(root / "Sample"), "-", "--json"])
-            self.assertEqual(run.call_args.kwargs["input"], b"research")
-            (root / "linked").symlink_to(temp)
-            run.reset_mock()
-            for args in (["list", "linked"], ["create", "../out"], ["create", "/tmp"],
-                         ["start", "Sample", ""], ["show", "--help", "1"], ["show", "x", "9"],
-                         ["send", "../other", "yes"], ["auth", "login"], ["create", "Work"]):
-                with self.assertRaises(ValueError):
-                    reader.project_request(args)
+    def test_phone_socket_does_not_execute_t3_requests(self):
+        for tool, args in (("technical_repair", {"action": "consult"}), ("t3_project", ["list", "Work"])):
+            data = json.dumps([tool, args]).encode() + b"\n"
+            stdin, stdout = SimpleNamespace(buffer=io.BytesIO(data)), SimpleNamespace(buffer=io.BytesIO())
+            with patch("sys.stdin", stdin), patch("sys.stdout", stdout), patch("subprocess.run") as run:
+                reader.serve()
             run.assert_not_called()
-
-    @patch("pathlib.Path.read_text", return_value='{"thread_id":"mcp:private"}')
-    @patch("subprocess.run")
-    def test_project_send_preserves_id_and_never_answers_questions(self, run, _pin):
-        ident = "mcp:2034c8ad-0000-4000-8000-000000000000"
-        state = dict(threadId=ident, status="completed", pendingRequestCount=0, runtimeMode="full-access")
-        for override in (dict(status="running"), dict(waitingForInput=True), dict(pendingRequestCount=1),
-                         dict(threadId="mcp:private"), dict(runtimeMode="auto"), dict(readOnly=True),
-                         dict(activeRunId="new"), dict(pendingQuestionRequestIds=["pending"])):
-            run.return_value.stdout = json.dumps({"thread": state | override}).encode()
-            with self.assertRaises(ValueError):
-                reader.project_request(["send", override.get("threadId", ident), "brief"])
-            self.assertEqual(run.call_args.args[0][2], "show")
-        run.return_value.stdout = json.dumps({"thread": state}).encode()
-        reader.project_request(["send", ident, "brief"])
-        self.assertEqual(run.call_args.args[0][1:], ["thread", "send", ident, "-", "--json"])
-        self.assertEqual(run.call_args.kwargs["input"], b"brief")
-
-    def test_technical_requests_only_launch_the_isolated_broker(self):
-        args = dict(action="consult", thread_id="ignored", executable="ignored")
-        data = json.dumps(["technical_repair", args]).encode() + b"\n"
-        stdin, stdout = SimpleNamespace(buffer=io.BytesIO(data)), SimpleNamespace(buffer=io.BytesIO())
-        with patch("sys.stdin", stdin), patch("sys.stdout", stdout), patch("subprocess.run") as run:
-            run.return_value = SimpleNamespace(returncode=0, stdout=b'{"status":"invalid"}\n')
-            reader.serve()
-        job = Path(reader.__file__).with_name("technical_repairs.py")
-        run.assert_called_once_with(["/usr/bin/python3", "-I", job], input=json.dumps(args).encode(),
-                                    capture_output=True, timeout=28, cwd=reader.HOME)
-        header, reply = stdout.buffer.getvalue().split(b"\n", 1)
-        self.assertEqual(json.loads(header), [0, len(reply)])
-        self.assertEqual(json.loads(reply), {"status": "invalid"})
-        for tool in ("technical_repair", "t3"):
-            with self.assertRaises(ValueError):
-                command(tool, ["thread", "send", "other", "-"])
+            self.assertEqual(json.loads(stdout.buffer.getvalue().splitlines()[0]), [1, 0])
 
     def test_cannot_pass_through_credentials_or_change_policy(self):
         for args in (["send", "text"], ["--json", "send", "file"], ["--read-only=false", "send"],
@@ -111,7 +64,6 @@ class ReaderTest(unittest.TestCase):
 
     def test_google_capture_writes_no_tokens_or_notes_and_leaves_existing_cli_intact(self):
         import sqlite3
-        import tempfile
         with tempfile.TemporaryDirectory() as folder, patch.object(reader, "HOME", Path(folder)):
             path = Path(folder) / ".hermes/platforms/dots/history.db"
             path.parent.mkdir(parents=True)

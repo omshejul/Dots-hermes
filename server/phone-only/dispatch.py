@@ -1,4 +1,4 @@
-"""Outside the agent sandbox. Own one-shot approvals and authenticate events from the paired phone."""
+"""Own one-shot approvals and authenticate events from the paired phone."""
 import hmac
 import json
 import re

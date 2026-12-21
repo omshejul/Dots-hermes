@@ -1,80 +1,62 @@
-"""Menaka's T3 tools. The existing local reader runs the CLI in the T3 service's namespace."""
+#!/usr/bin/python3 -I
+"""Hand off a project brief on stdin. Reads use t3 directly."""
 import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 
-from mcp.server.fastmcp import FastMCP
-from mcp.types import ToolAnnotations
-
-app = FastMCP("shruti_t3")
-readonly = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
-reader = "/usr/local/lib/menaka-phone/reader.py"
-home = Path.home()
+HOME = Path.home()
+PIN = Path("/usr/local/lib/menaka-phone/technical-repairs.json")
+THREAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:%.-]{0,219}")
 
 
-def cli(*args, message=""):
-    r = subprocess.run([reader, *args], cwd=home, input=message, text=True, capture_output=True, timeout=35)
-    if r.returncode:
-        raise RuntimeError("Check project, thread status and pending input before retrying.")
-    return json.loads(r.stdout)
+def thread(*args, body=""):
+    result = subprocess.run([HOME / ".local/bin/t3", "thread", *args, "--json"],
+                            cwd=HOME, input=body.encode(), capture_output=True, check=True, timeout=15)
+    return json.loads(result.stdout)
 
 
-@app.tool(annotations=readonly)
-def list_projects() -> list[str]:
-    """List available project folders."""
-    return sorted({"Work", "scratch"} | {p.name for p in (home / "Work").iterdir()
-                   if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")})
+def handoff(action, target, message):
+    if not message.strip() or len(message.encode()) > 65536:
+        raise ValueError
+    if action == "send" and THREAD.fullmatch(target):
+        if target == json.loads(PIN.read_text())["thread_id"]:
+            raise ValueError  # Use technical_consult for the private repair thread.
+        # t3 send would answer a pending question on the user's behalf.
+        state = thread("show", target, "--messages", "1")["thread"]
+        if (state["threadId"] != target or state["status"] not in ("idle", "completed")
+                or state["runtimeMode"] != "full-access" or state["pendingRequestCount"] != 0
+                or any(state.get(k) for k in ("activeRunId", "archived", "readOnly", "settled",
+                    "pendingBackgroundTasks", "pendingQuestionRequestIds", "waitingForInput"))):
+            raise ValueError
+        result = thread("send", target, "-", body=message)
+    elif action == "start" and target and not target.startswith(".") and Path(target).name == target:
+        roots = {"Work": HOME / "Work", "scratch": HOME / ".t3/scratch"}
+        path = roots.get(target, HOME / "Work" / target)
+        if not path.is_dir() or path.resolve() != path:
+            raise ValueError
+        result = thread("start", str(path), "-", body=message)
+    else:
+        raise ValueError
 
-
-@app.tool()
-def create_project(project: str) -> dict:
-    """Register a requested project directly under Work, creating its directory if needed."""
-    return cli("create", project)
-
-
-@app.tool(annotations=readonly)
-def list_threads(project: str) -> list:
-    """List T3 threads for one project, without message content."""
-    keys = ("threadId", "title", "link", "runtimeMode", "status", "waitingForInput", "updatedAt")
-    return [{k: t.get(k) for k in keys} for t in cli("list", project)]
-
-
-@app.tool(annotations=readonly)
-def read_thread(thread_id: str, messages: int = 3) -> dict:
-    """Read status and recent replies using the exact T3 thread ID, including any prefix."""
-    d = cli("show", thread_id, str(max(1, min(messages, 8))))
-    keys = ("status", "title", "link", "runtimeMode", "waitingForInput", "pendingRequestCount", "threadId", "latestRunId")
-    return {"thread": {k: d["thread"].get(k) for k in keys},
-            "messages": [{"role": m.get("role"), "runId": m.get("runId"), "text": str(m.get("text", ""))[:4000]}
-                         for m in d["messages"]]}
-
-
-def tracked(result, fallback=None):
-    # Bookkeeping must never turn a successful dispatch into a retry.
-    try:
-        ident = (result.get("thread") or result).get("threadId") or fallback
-        if isinstance(ident, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_:%.-]{0,219}", ident):
-            path = home / ".hermes/heartbeat-threads"
-            path.mkdir(mode=0o700, exist_ok=True)
-            if not (path / ident).is_symlink():
-                (path / ident).touch(mode=0o600)
-    except OSError:
-        pass
+    # Tracking failure must never turn a successful send into a retry.
+    ident = (result.get("thread") or result).get("threadId") or (target if action == "send" else "")
+    if isinstance(ident, str) and THREAD.fullmatch(ident):
+        try:
+            folder = HOME / ".hermes/heartbeat-threads"
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if not (folder / ident).is_symlink():
+                (folder / ident).touch(mode=0o600)
+        except OSError:
+            pass
     return result
 
 
-@app.tool()
-def continue_thread(thread_id: str, message: str) -> dict:
-    """Continue authorized work on an idle full-access thread without answering pending requests."""
-    return tracked(cli("send", thread_id, message=message), thread_id)
-
-
-@app.tool()
-def start_thread(project: str, message: str) -> dict:
-    """Start a new T3 thread only when requested by Shruti."""
-    return tracked(cli("start", project, message=message))
-
-
 if __name__ == "__main__":
-    app.run(transport="stdio")
+    if len(sys.argv) != 3 or sys.argv[1] not in ("start", "send") or sys.stdin.isatty():
+        sys.exit("Pipe a brief to menaka-t3 start PROJECT or menaka-t3 send THREAD_ID")
+    try:
+        print(json.dumps(handoff(*sys.argv[1:], sys.stdin.read(65537))))
+    except (ValueError, KeyError, AttributeError, TypeError, OSError, subprocess.SubprocessError):
+        sys.exit("Handoff unconfirmed. Check thread history and pending input before retrying.")

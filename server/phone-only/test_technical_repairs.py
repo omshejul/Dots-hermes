@@ -32,7 +32,7 @@ class TechnicalRepairs(unittest.TestCase):
         self.run = self.mock(patch.object(subprocess, "run", side_effect=self.command))
         self.info = dict(threadId=THREAD, pendingRequestCount=0, status="completed", archived=False,
                          settled=False, runtimeMode="full-access", model="synthetic")
-        self.sent, self.messages = [], []
+        self.sent, self.messages, self.limits = [], [], []
         self.guard_error = self.send_error = None
         self.respond = True
 
@@ -50,8 +50,10 @@ class TechnicalRepairs(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0)
         prefix = [self.root / ".local/bin/t3", "thread"]
         if cmd[2] == "show":
-            self.assertEqual(cmd, prefix + ["show", self.info["threadId"], "--messages", "8", "--json"])
-            value = dict(thread=self.info, messages=self.messages)
+            self.assertIn(cmd[5], ("8", "64"))
+            self.assertEqual(cmd, prefix + ["show", self.info["threadId"], "--messages", cmd[5], "--json"])
+            self.limits.append(int(cmd[5]))
+            value = dict(thread=self.info, messages=self.messages[-self.limits[-1]:])
         else:
             self.assertEqual(cmd, prefix + ["send", self.info["threadId"], "-", "--json"])
             prompt = kwargs["input"].decode()
@@ -233,6 +235,61 @@ class TechnicalRepairs(unittest.TestCase):
         self.assertEqual(broker.handle(CONSULT), pending)
         self.messages.insert(0, original)
         self.assertEqual(broker.handle(dict(action="status", id=pending["id"]))["advice"], ADVICE)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_older_reply_expands_once_and_checks_source_run_and_marker(self):
+        self.respond = False
+        pending = broker.handle(CONSULT)
+        status = dict(action="status", id=pending["id"])
+        valid = dict(role="assistant", runId="run-1", text="MENAKA-" + pending["id"] + "\n" + ADVICE)
+        self.messages.extend([dict(valid, sourceThreadId="other"), dict(valid, runId="other"),
+                              dict(valid, text="unrelated"), dict(valid, textTruncated=True)])
+        self.messages.extend([dict(role="assistant", runId="other", text="unrelated")] * 8)
+        self.limits.clear()
+        self.assertEqual(broker.handle(status), pending)
+        self.assertEqual(self.limits, [8, 64])
+        self.messages.insert(1, valid)
+        self.assertEqual(broker.handle(status), dict(status="answered", id=pending["id"], advice=ADVICE))
+        self.assertEqual(self.limits, [8, 64, 8, 64])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_expanded_lookup_revalidates_thread_and_recovers_lost_receipt(self):
+        self.send_error = subprocess.TimeoutExpired("t3", 4)
+        pending = broker.handle(CONSULT)
+        status = dict(action="status", id=pending["id"])
+        self.messages.extend([dict(role="assistant", runId="other", text="unrelated")] * 7)
+        with patch.object(broker, "t3", side_effect=[
+                dict(thread=self.info, messages=self.messages[-8:]),
+                dict(thread=dict(self.info, threadId="other"), messages=self.messages)]):
+            with self.assertRaises(ValueError):
+                broker.handle(status)
+        self.assertEqual(broker.handle(status)["advice"], ADVICE)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_failure_only_applies_to_exact_run_and_remains_terminal(self):
+        self.respond = False
+        for index, state in enumerate(("failed", "interrupted", "cancelled"), 1):
+            request = dict(CONSULT, context=state)
+            pending = broker.handle(request)
+            status = dict(action="status", id=pending["id"])
+            failure = dict(status="failed", id=pending["id"])
+            with patch.dict(self.info, status=state, latestRunId="other"):
+                self.assertEqual(broker.handle(status), pending)
+                self.assertEqual(broker.handle(REPORT), dict(status="busy"))
+            with patch.dict(self.info, status=state, latestRunId=f"run-{index}"):
+                self.assertEqual(broker.handle(status), failure)
+            self.assertEqual(broker.handle(status), failure)
+            self.assertEqual(broker.handle(request), failure)
+            self.assertEqual(broker.handle(dict(status, action="follow_up", outcome="still_failing")), failure)
+            self.assertEqual(len(self.sent), index)
+
+    def test_failed_run_after_lost_receipt_never_returns_partial_advice(self):
+        self.send_error = subprocess.TimeoutExpired("t3", 4)
+        pending = broker.handle(CONSULT)
+        self.info.update(status="failed")
+        self.assertEqual(broker.handle(CONSULT), pending)
+        self.info.update(latestRunId="run-1")
+        self.assertEqual(broker.handle(CONSULT), dict(status="failed", id=pending["id"]))
         self.assertEqual(len(self.sent), 1)
 
     def test_denied_or_unavailable_guard_is_silent(self):
