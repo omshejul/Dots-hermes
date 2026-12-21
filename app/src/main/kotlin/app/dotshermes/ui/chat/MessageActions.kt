@@ -16,6 +16,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.automirrored.rounded.ShortText
 import androidx.compose.material.icons.rounded.Flag
@@ -37,6 +38,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
@@ -52,7 +54,10 @@ import app.dotshermes.ui.theme.LocalDotPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-data class MessageTarget(val message: ChatMessage, val text: String, val bounds: Rect, val copyCard: CardCopy? = null) {
+data class MessageTarget(
+    val message: ChatMessage, val text: String, val bounds: Rect,
+    val copyCard: CardCopy? = null, val expandCard: (() -> Unit)? = null,
+) {
     val lift = Animatable(0f)
 }
 
@@ -196,6 +201,9 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
                         Column(Modifier.reveal(0.35f, 0f).width(if (!outgoing || onReport != null) 254.dp else 202.dp)
                             .clip(RoundedCornerShape(22.dp)).background(Ink.Raised).padding(vertical = 4.dp)) {
                             Action("Reply", Icons.AutoMirrored.Rounded.Reply) { close(onReply) }
+                            target.expandCard?.let { expand ->
+                                Action(stringResource(R.string.html_fullscreen), Icons.Rounded.Fullscreen) { close(expand) }
+                            }
                             if (original != null) {
                                 Action("Copy", Icons.Rounded.ContentCopy) { copy(original) }
                                 if (!outgoing) Action("Copy for WhatsApp", Icons.Rounded.Forum) {

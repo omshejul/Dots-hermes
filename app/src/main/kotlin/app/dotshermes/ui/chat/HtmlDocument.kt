@@ -9,14 +9,10 @@ import app.dotshermes.ui.theme.hex
 import app.dotshermes.ui.theme.onAccent
 import app.dotshermes.ui.theme.readableAccent
 
-internal enum class HtmlPreviewMode { Source, Render }
-
-internal fun MdBlock.Code.htmlPreviewMode(): HtmlPreviewMode? {
-    if (!isHtml || code.length > MAX_HTML_BYTES || code.isBlank() || '\u0000' in code) return null
-    return if (language.equals("html-preview", ignoreCase = true)) HtmlPreviewMode.Render else HtmlPreviewMode.Source
-}
-
 internal const val MAX_HTML_BYTES = 128 * 1024
+internal fun String.isCardContent() = length <= MAX_HTML_BYTES && isNotBlank() && '\u0000' !in this &&
+    toByteArray().size <= MAX_HTML_BYTES
+
 internal const val MIN_HTML_HEIGHT = 80
 internal const val MAX_HTML_HEIGHT = 20_000
 
@@ -115,7 +111,7 @@ internal fun htmlDocument(source: String, theme: String): String {
             style.transform = 'scale(' + percent / 100 + ')';
           }
         </script>
-        <iframe title="HTML" sandbox="allow-scripts" referrerpolicy="no-referrer"
+        <iframe title="Preview" sandbox="allow-scripts" referrerpolicy="no-referrer"
           allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'; fullscreen 'none'; payment 'none'"
           srcdoc="$child"></iframe>
     """.trimIndent()

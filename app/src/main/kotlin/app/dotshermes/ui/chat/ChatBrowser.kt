@@ -190,7 +190,8 @@ internal fun ChatBrowser(
             val attachment = message.content as? MessageContent.File
             val mime = attachment?.mime ?: "audio/mp4"
             AttachmentViewer(file, attachment?.name ?: "Voice message", mime,
-                external = { attachments?.open(file, mime) }, historyAgent = attachments?.historyAgent) { opened = null }
+                external = { attachments?.open(file, mime) }, historyAgent = attachments?.historyAgent,
+                receivedFile = attachment.takeIf { message.sender == Sender.Agent }) { opened = null }
         }
     }
 }

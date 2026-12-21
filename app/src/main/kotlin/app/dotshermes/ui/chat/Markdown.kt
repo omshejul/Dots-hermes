@@ -37,7 +37,8 @@ sealed interface MdBlock {
     data class Code(
         val language: String, val code: String, val closed: Boolean = true, val previewAllowed: Boolean = true,
     ) : MdBlock {
-        val isHtml get() = closed && previewAllowed && (language.equals("html", true) || language.equals("html-preview", true))
+        val cardFence get() = previewAllowed && (language.equals("html", true) || language.equals("html-preview", true))
+        val isHtml get() = closed && cardFence
     }
     data class Table(val cells: List<List<AnnotatedString>>) : MdBlock {
         constructor(header: List<String>, rows: List<List<String>>) :
@@ -144,7 +145,7 @@ private val detailStart = Regex("""<details(?:\s+(open))?\s*>""", RegexOption.IG
 private class DocumentReader(val source: String, val colors: MdColors?, val isFinal: Boolean) {
     private var previewClaimed = false
 
-    private fun fence(node: FencedCodeBlock, inSection: Boolean): MdBlock.Code {
+    private fun fence(node: FencedCodeBlock, inSection: Boolean): MdBlock {
         // CommonMark decodes entities in info strings. Only the exact literal tag is an opt-in.
         val opening = node.sourceSpans.first()
         val info = source.substring(opening.inputIndex, opening.inputIndex + opening.length)
@@ -156,6 +157,8 @@ private class DocumentReader(val source: String, val colors: MdColors?, val isFi
             previewAllowed = node.parent is Document && !inSection && !previewClaimed &&
                 info == node.info && info.none { it.isWhitespace() },
         )
+        // Don't flash the markup or start a renderer while a card is streaming.
+        if (!isFinal && block.cardFence) return MdBlock.Paragraph("…")
         if (block.isHtml) previewClaimed = true
         return block
     }

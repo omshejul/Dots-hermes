@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -38,7 +39,7 @@ import kotlinx.coroutines.delay
 
 // Only the rendered inline frame in a chat bubble participates in message actions.
 internal typealias CardCopy = suspend () -> Unit
-internal class CardMenu(val open: () -> Unit, val bind: (CardCopy?) -> Unit)
+internal class CardMenu(val open: () -> Unit, val expanded: MutableState<Boolean>, val bind: (CardCopy?) -> Unit)
 internal val LocalCardMenu = compositionLocalOf<CardMenu?> { null }
 
 // WebView does not handle navigation, downloads, file selection or permission prompts for previews.
@@ -105,7 +106,7 @@ internal fun HtmlFrame(document: String, onFailure: () -> Unit, zoom: Int? = nul
     val fail by rememberUpdatedState(onFailure)
     val menu by rememberUpdatedState(LocalCardMenu.current.takeIf { zoom == null })
 
-    // A hung page, old renderer or unavailable system WebView must leave source and copy usable.
+    // Stop waiting if the system renderer never reports a usable size.
     LaunchedEffect(Unit) {
         delay(8_000)
         if (measured == null) fail()

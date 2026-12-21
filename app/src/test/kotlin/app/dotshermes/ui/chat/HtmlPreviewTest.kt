@@ -40,11 +40,16 @@ import java.time.Instant
 class HtmlPreviewTest {
     @get:Rule val ui = createComposeRule()
     @get:Rule val files = TemporaryFolder()
-    private val sample = "<button onclick='this.remove()'>Try</button>"
+    private val sample = "<strong>Estimate ₹2800</strong>"
     private val colors = MdColors(Color.Black, Color.Blue, Color.LightGray)
     private lateinit var root: View
 
     private fun webViews() = (root.rootView as ViewGroup).descendants.filterIsInstance<WebView>().toList()
+
+    private fun assertNoCardControls() {
+        for (label in listOf("HTML", "Source", "Render", sample)) ui.onNodeWithText(label).assertDoesNotExist()
+        ui.onNodeWithContentDescription("Open full screen").assertDoesNotExist()
+    }
 
     @Test fun mixedReplyOpensActionsFromTheCardAndNeverFallsBackToHtmlOnCaptureFailure() {
         val text = "Before\n\n~~~html-preview\n$sample\n~~~\n\nAfter"
@@ -79,17 +84,25 @@ class HtmlPreviewTest {
         }
     }
 
-    @Test fun plainHtmlNeedsATapAndCanReturnToCopyableSource() {
+    @Test fun plainHtmlOpensDirectlyAndKeepsFullScreenAndZoomInMessageActions() {
+        val text = "~~~html\n$sample\n~~~"
+        val message = ChatMessage("plain", Sender.Agent, MessageContent.Text(text), Instant.EPOCH)
+        val nav = ChatNavigation(null, "owner")
+        var target by mutableStateOf<MessageTarget?>(null)
+        var visible by mutableStateOf(true)
         ui.setContent {
             root = LocalView.current
             DotsTheme(DotPalettes.Sky) {
-                CodeBlock(parseMarkdown("~~~html\n$sample\n~~~").single() as MdBlock.Code, colors)
+                if (visible) {
+                    val scope = rememberCoroutineScope()
+                    MessageRow(0, ChatRow.Bubble(message, false, false, true, false), {}, {}, {},
+                        onMenu = { target = it }, onReply = {}, replySource = null, agentName = "Menaka",
+                        nav = nav, timeReveal = remember { TimestampReveal(scope, 80f) })
+                    target?.let { MessageActions(it, nav, { target = null }, {}, onReply = {}) }
+                }
             }
         }
-        ui.onNodeWithText(sample).assertIsDisplayed()
-        ui.runOnIdle { assertTrue(webViews().isEmpty()) }
-        ui.onNodeWithText("Render").performClick()
-        ui.onNodeWithText("Source").assertIsDisplayed()
+        assertNoCardControls()
         val view = ui.runOnIdle {
             val view = webViews().single()
             val data = shadowOf(view).lastLoadDataWithBaseURL
@@ -97,49 +110,54 @@ class HtmlPreviewTest {
             assertNull(data.historyUrl)
             assertEquals("text/html", data.mimeType)
             assertTrue(data.data.contains("sandbox=\"allow-scripts\""))
-            assertTrue(data.data.contains("&lt;button"))
+            assertTrue(data.data.contains("&lt;strong"))
             shadowOf(view).webChromeClient.onReceivedTitle(view, "height:275")
             view
         }
-        // Robolectric stubs WebView.onMeasure. The containing AndroidView is sized by Compose.
         ui.runOnIdle { assertEquals(275, (view.parent as View).height) }
         ui.runOnIdle { shadowOf(view).webChromeClient.onReceivedTitle(view, "height:18000") }
-        ui.runOnIdle { assertTrue((view.parent as View).height in 276..500) }
-        ui.onNodeWithContentDescription("Open full screen").performClick()
+        ui.runOnIdle {
+            assertTrue((view.parent as View).height in 276..500)
+            assertTrue(shadowOf(view).onLongClickListener.onLongClick(view))
+            assertNotNull(target?.copyCard)
+        }
+        ui.onNodeWithText("Open full screen").performClick()
         ui.onNodeWithContentDescription("Zoom in").performClick()
         ui.onNodeWithText("125%").performClick()
         ui.onNodeWithText("100%").assertIsDisplayed()
         ui.onNodeWithContentDescription("Close").performClick()
-        ui.onNodeWithText("Source").performClick()
-        ui.onNodeWithText(sample).assertIsDisplayed()
-        ui.onNodeWithText("Copy").performClick()
-        ui.onNodeWithText("Copied").assertExists()
+        assertNoCardControls()
+        ui.runOnIdle {
+            assertSame(view, webViews().single())
+            visible = false
+        }
         ui.runOnIdle {
             assertTrue(shadowOf(view).wasDestroyCalled())
             assertTrue(webViews().isEmpty())
         }
     }
 
-    @Test fun onlyAClosedPreviewStartsAndAHungPageFallsBackToSource() {
-        var text by mutableStateOf("~~~html-preview\n$sample")
+    @Test fun noMarkupWhileStreamingOrIfTheRendererTimesOut() {
+        val text = "~~~html-preview\n$sample\n~~~"
+        var final by mutableStateOf(false)
         ui.setContent {
             root = LocalView.current
-            DotsTheme(DotPalettes.Sky) { CodeBlock(parseMarkdown(text).single() as MdBlock.Code, colors) }
+            DotsTheme(DotPalettes.Sky) { MarkdownText(parseMarkdown(text, isFinal = final), colors, "card") }
         }
-        ui.onNodeWithText("Render").assertDoesNotExist()
+        assertNoCardControls()
         ui.runOnIdle {
             assertTrue(webViews().isEmpty())
-            text = "~~~html-preview\n$sample\n~~~"
+            final = true
         }
-        ui.onNodeWithText("Source").assertIsDisplayed()
+        assertNoCardControls()
         ui.runOnIdle { assertEquals(1, webViews().size) }
         ui.mainClock.advanceTimeBy(8_100)
         ui.onNodeWithText("Preview unavailable").assertIsDisplayed()
-        ui.onNodeWithText(sample).assertIsDisplayed()
+        assertNoCardControls()
         ui.runOnIdle { assertTrue(webViews().isEmpty()) }
     }
 
-    @Test fun attachmentsAreOptInAndOnlyOfferedForReceivedHtml() {
+    @Test fun onlyBoundedUnexpiredReceivedHtmlFilesLoadAutomatically() {
         val file = files.newFile("visual.html").apply { writeText(sample) }
         val attachment = MessageContent.File(file.name, "text/html", file.length())
         val loads = mutableListOf<String>()
@@ -150,22 +168,36 @@ class HtmlPreviewTest {
                 Column {
                     FileBubble("mine", attachment, true, controls)
                     FileBubble("other", MessageContent.File("plain.txt", "text/plain", 10), false, controls)
+                    FileBubble("expired", attachment.copy(ticketUntil = 1), false, controls)
+                    FileBubble("unknown", attachment.copy(size = 0), false, controls)
+                    FileBubble("oversize", attachment.copy(size = MAX_HTML_BYTES.toLong() + 1), false, controls)
                     FileBubble("received", attachment, false, controls)
                 }
             }
         }
-        ui.runOnIdle {
-            assertTrue(loads.isEmpty())
-            assertTrue(webViews().isEmpty())
-        }
-        ui.onNodeWithText("Render").performClick()
-        ui.waitUntil(5_000) { ui.onAllNodesWithText("Source").fetchSemanticsNodes().size == 1 }
+        ui.waitUntil(5_000) { ui.runOnIdle { webViews().isNotEmpty() } }
         ui.runOnIdle {
             assertEquals(listOf("received"), loads)
             assertEquals(1, webViews().size)
         }
-        ui.onNodeWithText("Source").performClick()
-        ui.onNodeWithText(sample).assertIsDisplayed()
+        ui.onNodeWithText("Render").assertDoesNotExist()
+        ui.onNodeWithText("Source").assertDoesNotExist()
+        ui.onNodeWithText(sample).assertDoesNotExist()
+    }
+
+    @Test fun incompleteAndOversizeCardsNeverExposeSourceOrCreateARenderer() {
+        ui.setContent {
+            root = LocalView.current
+            DotsTheme(DotPalettes.Sky) {
+                Column {
+                    CodeBlock(MdBlock.Code("html", sample, closed = false), colors)
+                    CodeBlock(MdBlock.Code("html-preview", "a".repeat(MAX_HTML_BYTES + 1)), colors)
+                }
+            }
+        }
+        ui.onAllNodesWithText("Preview unavailable").assertCountEquals(2)
+        assertNoCardControls()
+        ui.runOnIdle { assertTrue(webViews().isEmpty()) }
     }
 
     @Suppress("DEPRECATION")

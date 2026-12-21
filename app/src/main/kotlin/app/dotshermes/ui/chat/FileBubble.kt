@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,7 +84,9 @@ fun FileBubble(
     var unavailable by remember(messageId, attachment.localPath) { mutableStateOf(false) }
 
     // Once a private ticket expires, opening the original again requires a tap.
-    val showImage = attachment.isImage && (attachment.ticketUntil ?: Long.MAX_VALUE) > System.currentTimeMillis()
+    val current = (attachment.ticketUntil ?: Long.MAX_VALUE) > System.currentTimeMillis()
+    val showImage = attachment.isImage && current
+    val html = !fromUser && attachment.isHtmlAttachment()
     if (showImage) {
         LaunchedEffect(messageId, attachment.localPath) {
             val file = controls.load(messageId)
@@ -94,7 +97,8 @@ fun FileBubble(
 
     var opened by remember(messageId) { mutableStateOf<File?>(null) }
     opened?.let { file ->
-        AttachmentViewer(file, attachment.name, attachment.mime, { controls.open(file, attachment.mime) }, historyAgent = controls.historyAgent) { opened = null }
+        AttachmentViewer(file, attachment.name, attachment.mime, { controls.open(file, attachment.mime) },
+            historyAgent = controls.historyAgent, receivedFile = attachment.takeUnless { fromUser }) { opened = null }
     }
 
     fun open() {
@@ -142,14 +146,18 @@ fun FileBubble(
                 Spacer(Modifier.width(12.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(attachment.name, style = MaterialTheme.typography.labelLarge, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        listOfNotNull(typeLabel(attachment.mime, attachment.name), attachment.size.takeIf { it > 0 }?.let { formatSize(context, it) }).joinToString(" · "),
+                    if (!html || attachment.size > 0) Text(
+                        listOfNotNull(typeLabel(attachment.mime, attachment.name).takeUnless { html },
+                            attachment.size.takeIf { it > 0 }?.let { formatSize(context, it) }).joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
                         color = ink.copy(alpha = 0.7f),
                     )
                 }
             }
-            if (!fromUser) HtmlAttachment(messageId, attachment, controls)
+            // Unknown-size files and expired tickets still require opening the file first.
+            if (html && current && attachment.size > 0) key(messageId) {
+                HtmlAttachment(attachment) { controls.load(messageId) }
+            }
         }
         if (excerpt != null) Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) { excerpt() }
         if (!attachment.isImage || attachment.caption.isNotBlank() || footer != null) {

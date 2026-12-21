@@ -3,16 +3,10 @@ package app.dotshermes.ui.chat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import app.dotshermes.R
 import app.dotshermes.data.model.MessageContent
-import app.dotshermes.ui.theme.Ink
-import app.dotshermes.ui.theme.LocalDotPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -40,34 +34,20 @@ internal fun readHtmlAttachment(file: File, expectedSize: Long): String? {
 }
 
 @Composable
-internal fun HtmlAttachment(messageId: String, attachment: MessageContent.File, controls: AttachmentControls) {
-    if (!attachment.isHtmlAttachment()) return
-    key(messageId, attachment) {
-        var loading by remember { mutableStateOf(false) }
-        var failed by remember { mutableStateOf(false) }
-        var source by remember { mutableStateOf<String?>(null) }
-        if (loading) LaunchedEffect(Unit) {
-            source = try {
-                val file = controls.load(messageId)
-                withContext(Dispatchers.IO) { file?.let { readHtmlAttachment(it, attachment.size) } }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-            failed = source == null
-            loading = false
+internal fun HtmlAttachment(attachment: MessageContent.File, inViewer: Boolean = false, load: suspend () -> File?) {
+    // Null while loading. Empty or malformed files use the same unavailable state as inline cards.
+    val source by produceState<String?>(null, attachment) {
+        value = try {
+            val file = load()
+            withContext(Dispatchers.IO) { file?.let { readHtmlAttachment(it, attachment.size) }.orEmpty() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            ""
         }
-        Box(Modifier.padding(horizontal = 6.dp)) {
-            val code = source
-            when {
-                loading -> CircularProgressIndicator(Modifier.padding(8.dp), strokeWidth = 2.dp)
-                code != null -> HtmlPreview(MdBlock.Code("html", code),
-                    MdColors(Ink.Primary, LocalDotPalette.current.deep, Ink.Fill), HtmlPreviewMode.Render)
-                failed -> Text(stringResource(R.string.html_unavailable), modifier = Modifier.padding(8.dp),
-                    color = Ink.Secondary, style = MaterialTheme.typography.labelMedium)
-                else -> RenderHtmlButton { loading = true }
-            }
-        }
+    }
+    Box(Modifier.padding(horizontal = 6.dp)) {
+        source?.let { HtmlPreview(it, inViewer) }
+            ?: CircularProgressIndicator(Modifier.padding(8.dp), strokeWidth = 2.dp)
     }
 }

@@ -368,13 +368,12 @@ private fun TextBubble(
 
     var bounds by remember { mutableStateOf(Rect.Zero) }
     var copyCard by remember(message.id) { mutableStateOf<CardCopy?>(null) }
+    val fullScreen = remember(message.id, html) { mutableStateOf(false) }
     fun openMenu() {
         // A failed automatic preview must never silently copy its source for WhatsApp.
-        val isCard = copyCard != null || html && blocks?.any {
-            it is MdBlock.Code && it.htmlPreviewMode() == HtmlPreviewMode.Render
-        } == true
-        val image = if (isCard) suspend { checkNotNull(copyCard).invoke() } else null
-        onMenu(MessageTarget(message, text, bounds, image))
+        val image = if (html) suspend { checkNotNull(copyCard).invoke() } else null
+        val expand = if (html && copyCard != null) ({ fullScreen.value = true }) else null
+        onMenu(MessageTarget(message, text, bounds, image, expand))
     }
 
     // Overlap only the bubble's bottom padding. Reserve the rest of the badge's measured height.
@@ -421,7 +420,7 @@ private fun TextBubble(
                 when {
                     literal -> Text(body, style = MaterialTheme.typography.bodyLarge, color = ink)
                     blocks != null && html -> CompositionLocalProvider(
-                        LocalCardMenu provides CardMenu(::openMenu) { copyCard = it },
+                        LocalCardMenu provides CardMenu(::openMenu, fullScreen) { copyCard = it },
                     ) { MarkdownText(blocks, colors, message.id) }
                     blocks != null && !collapsed -> MarkdownText(blocks, colors, message.id)
                     else -> {

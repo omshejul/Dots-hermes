@@ -1,6 +1,4 @@
 <resources>
-    <string name="html_render">Afficher</string>
-    <string name="html_source">Source</string>
     <string name="html_fullscreen">Ouvrir en plein écran</string>
     <string name="html_zoom_in">Agrandir</string>
     <string name="html_zoom_out">Réduire</string>

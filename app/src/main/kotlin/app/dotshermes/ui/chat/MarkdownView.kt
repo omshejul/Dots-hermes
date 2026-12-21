@@ -208,20 +208,21 @@ internal fun AnnotatedString.shortPreview(): AnnotatedString {
 /** Bloc de code : défile horizontalement (pas de retour à la ligne qui casserait l'indentation), bouton copier. */
 @Composable
 internal fun CodeBlock(block: MdBlock.Code, colors: MdColors) {
-    val mode = remember(block) { block.htmlPreviewMode() }
-    if (mode == null) CodeSource(block, colors)
-    else HtmlPreview(block, colors, mode)
+    when {
+        block.isHtml -> HtmlPreview(block.code)
+        block.cardFence -> Text(stringResource(R.string.html_unavailable), color = Ink.Secondary)
+        else -> CodeSource(block, colors)
+    }
 }
 
 @Composable
-internal fun CodeSource(block: MdBlock.Code, colors: MdColors, onRender: (() -> Unit)? = null) {
+private fun CodeSource(block: MdBlock.Code, colors: MdColors) {
     val clipboard = LocalClipboardManager.current
     var copied by remember(block.code) { mutableStateOf(false) }
     if (copied) LaunchedEffect(Unit) { delay(1_500); copied = false }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.ink.copy(alpha = 0.07f))) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(block.language.ifBlank { "code" }, style = MaterialTheme.typography.labelSmall, color = colors.ink.copy(alpha = 0.55f), modifier = Modifier.weight(1f))
-            if (onRender != null) RenderHtmlButton(onRender)
             Row(
                 Modifier.clip(RoundedCornerShape(8.dp)).clickable { clipboard.setText(AnnotatedString(block.code)); copied = true }.padding(6.dp),
                 verticalAlignment = Alignment.CenterVertically,

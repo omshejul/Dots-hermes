@@ -10,20 +10,20 @@ class HtmlDocumentTest {
     @get:Rule val files = TemporaryFolder()
     private val sample = "<button onclick=\"this.remove()\">Try</button>"
 
-    @Test fun onlyExplicitClosedPreviewFencesRunAutomatically() {
-        fun mode(language: String, code: String = sample, closed: Boolean = true) =
-            MdBlock.Code(language, code, closed).htmlPreviewMode()
-        assertEquals(HtmlPreviewMode.Render, mode("HTML-preview"))
-        assertNull(MdBlock.Code("html-preview", sample, previewAllowed = false).htmlPreviewMode())
-        assertEquals(HtmlPreviewMode.Source, mode("HTML"))
-        assertEquals(HtmlPreviewMode.Source, mode("html", "<!doctype html><html>$sample</html>"))
-        for (name in listOf("htm", "preview", "html-preview!", "html code", "", "xml")) assertNull(mode(name))
-        for (name in listOf("html", "html-preview")) {
-            assertNull(mode(name, closed = false))
-            assertNull(mode(name, " \n"))
-            assertNull(mode(name, "\u0000$sample"))
-            assertNull(mode(name, "a".repeat(MAX_HTML_BYTES + 1)))
+    @Test fun bothCardFencesRequireCompleteBoundedContent() {
+        for (name in listOf("html", "HTML-preview")) {
+            assertTrue(MdBlock.Code(name, sample).isHtml)
+            assertFalse(MdBlock.Code(name, sample, closed = false).isHtml)
+            assertFalse(MdBlock.Code(name, sample, previewAllowed = false).isHtml)
         }
+        for (name in listOf("htm", "preview", "html-preview!", "html code", "", "xml"))
+            assertFalse(MdBlock.Code(name, sample).isHtml)
+        assertTrue("<!doctype html><html>$sample</html>".isCardContent())
+        assertFalse("  \n".isCardContent())
+        assertFalse("\u0000$sample".isCardContent())
+        assertTrue("a".repeat(MAX_HTML_BYTES).isCardContent())
+        assertFalse("a".repeat(MAX_HTML_BYTES + 1).isCardContent())
+        assertFalse("₹".repeat(MAX_HTML_BYTES / 2).isCardContent())
     }
 
     @Test fun markupCannotBreakOutOfTheChildDocument() {

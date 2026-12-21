@@ -29,6 +29,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.dotshermes.attach.decodePreview
 import app.dotshermes.attach.formatSize
+import app.dotshermes.data.model.MessageContent
 import app.dotshermes.ui.theme.Ink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -44,6 +45,7 @@ internal fun AttachmentViewer(
     external: (() -> Unit)? = null,
     captionBar: (@Composable () -> Unit)? = null,
     historyAgent: String? = null,
+    receivedFile: MessageContent.File? = null,
     close: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -69,6 +71,7 @@ internal fun AttachmentViewer(
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 when {
                     failed -> Text("Preview unavailable", color = Ink.Secondary)
+                    receivedFile?.isHtmlAttachment() == true -> HtmlAttachment(receivedFile, inViewer = true) { file }
                     mime.startsWith("video/") || mime.startsWith("audio/") || ext in listOf("mp4","m4v","mov","webm","mp3","m4a","wav","ogg") -> {
                         var player by remember { mutableStateOf<VideoView?>(null) }
                         LifecycleResumeEffect(Unit) { onPauseOrDispose { player?.pause() } }
