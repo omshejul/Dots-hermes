@@ -1,0 +1,55 @@
+// Executed only in QuickJS. The host accepts bounded JSON commands, never JS.
+globalThis.window = globalThis;
+(() => {
+  const call = (...args) => JSON.parse(__dom(JSON.stringify(args)));
+  const elements = new Map();
+  function get(id) {
+    if (id == null) return null;
+    if (elements.has(id)) return elements.get(id);
+    const node = {
+      addEventListener(type, listener) {
+        if (type === "DOMContentLoaded" || type === "load") listener.call(this);
+        else this["on" + type] = listener;
+      },
+      querySelector(selector) { return get(call(id, "first", selector)); },
+      querySelectorAll(selector) { return call(id, "all", selector).map(get); },
+      getAttribute(name) { return call(id, "attribute", name); },
+      setAttribute(name, value) { call(id, "attribute", name, String(value)); },
+      appendChild(child) { call(id, "append", child.__id); return child; },
+      remove() { call(id, "remove"); },
+      __id: id,
+      classList: Object.fromEntries(["add", "remove", "toggle", "contains"].map(method =>
+        [method, (...args) => call(id, "class", method, ...args)])),
+      style: new Proxy({ setProperty: (name, value) => call(id, "style", name, String(value)) }, {
+        get: (obj, key) => obj[key] || call(id, "style", key),
+        set: (_, name, value) => { call(id, "style", name, String(value)); return true; }
+      }),
+      dataset: new Proxy({}, { get: (_, key) => call(id, "attribute", "data-" + key.replace(/[A-Z]/g, c => "-" + c.toLowerCase())) }),
+      getContext(type) {
+        return type !== "2d" ? null : new Proxy({}, {
+          get: (_, key) => (...args) => call(id, "draw", key, ...args),
+          set: (_, key, value) => { call(id, "paint", key, value); return true; }
+        });
+      },
+    };
+    for (const prop of ["textContent", "innerText", "value", "checked", "disabled", "hidden", "className", "id", "width", "height", "clientWidth", "clientHeight"]) {
+      Object.defineProperty(node, prop, { get: () => call(id, "prop", prop), set: v => call(id, "prop", prop, v) });
+    }
+    elements.set(id, node);
+    return node;
+  }
+  globalThis.document = Object.assign(get(0), {
+    body: get(1),
+    getElementById: key => get(call(0, "id", String(key))),
+    createElement: name => get(call(0, "create", name)),
+  });
+  globalThis.addEventListener = document.addEventListener.bind(document);
+  globalThis.__element = get;
+  globalThis.__dispatch = (type, path) => {
+    const event = { type, target: get(path[0]), preventDefault() {} };
+    for (const id of path) {
+      event.currentTarget = get(id);
+      event.currentTarget["on" + type]?.(event);
+    }
+  };
+})();

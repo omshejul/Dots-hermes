@@ -6,6 +6,7 @@ import { ApprovalCard, ClarifyCard, TakeoverCard } from "./Cards";
 import { formatClock, formatFull, formatSize, formatTime } from "./format";
 import { Icon } from "./icons";
 import { Markdown } from "./Markdown";
+import { AttachmentPreview } from "./rich/CodeBlock";
 import type { ChatRow } from "./rows";
 import { t } from "./strings";
 
@@ -82,13 +83,14 @@ function TextBubble({ row, onReact }: { row: Extract<ChatRow, { type: "bubble" }
         style={{ borderRadius: bubbleRadius(fromUser, row.groupedWithPrev, row.groupedWithNext) }}
         title={`${formatFull(message.ts)}${message.id ? ` — ${t.reactHint}` : ""}`}
         onDblClick={(e) => {
+          if ((e.target as Element).closest("a,button,input,pre,dialog")) return;
           // Pas de réaction quand on double-clique pour sélectionner un mot dans une bulle.
           window.getSelection()?.removeAllRanges();
           e.preventDefault();
           onReact();
         }}
       >
-        {fromUser ? <div class="plain">{message.text}</div> : <Markdown text={message.text} />}
+        <Markdown message={message} />
         {!fromUser && !message.final && <span class="stream-caret" />}
       </div>
       <Reactions message={message} />
@@ -101,6 +103,7 @@ function TextBubble({ row, onReact }: { row: Extract<ChatRow, { type: "bubble" }
 function useAttachment(client: GatewayClient, message: ChatMessage, kind: "file" | "audio") {
   const [state, setState] = useState<"idle" | "loading" | "error">("idle");
   const url = useRef<string | null>(null);
+  const content = useRef<Blob | null>(null);
   useEffect(() => () => void (url.current && URL.revokeObjectURL(url.current)), []);
   async function load(): Promise<string | null> {
     if (url.current) return url.current;
@@ -108,6 +111,7 @@ function useAttachment(client: GatewayClient, message: ChatMessage, kind: "file"
     setState("loading");
     try {
       const blob = await client.fetchAttachment(message.id, kind);
+      content.current = blob;
       url.current = URL.createObjectURL(blob);
       setState("idle");
       return url.current;
@@ -116,12 +120,12 @@ function useAttachment(client: GatewayClient, message: ChatMessage, kind: "file"
       return null;
     }
   }
-  return { state, load };
+  return { state, load, content };
 }
 
 function FileBubble({ message, client }: { message: ChatMessage; client: GatewayClient }) {
   const fromUser = message.role === "user";
-  const { state, load } = useAttachment(client, message, "file");
+  const { state, load, content } = useAttachment(client, message, "file");
   const name = message.name || t.file;
   const ext = (name.match(/\.([a-z0-9]{1,5})$/i)?.[1] ?? "").toUpperCase();
   const isImage = (message.mime || "").startsWith("image/");
@@ -150,9 +154,12 @@ function FileBubble({ message, client }: { message: ChatMessage; client: Gateway
         </span>
         <span class="file-action">{state === "loading" ? <span class="spinner" /> : <Icon name="download" size={16} />}</span>
       </button>
+      {message.id && message.final && /^text\/html(?:;|$)/i.test(message.mime || "") && (message.size ?? 0) <= 256 * 1024 && (
+        <AttachmentPreview load={async () => (await load()) ? content.current : null} />
+      )}
       {message.text && (
         <div class={`bubble ${fromUser ? "bubble-user" : "bubble-agent"} attachment-caption`}>
-          {fromUser ? <div class="plain">{message.text}</div> : <Markdown text={message.text} />}
+          <Markdown message={message} />
         </div>
       )}
     </div>

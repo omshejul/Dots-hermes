@@ -58,6 +58,8 @@ export interface ChatMessage {
   /** Id du message de l'utilisateur dont ce tour est la réponse. */
   turn: string | null;
   final: boolean;
+  /** Only set locally on newly sent or live messages, never read from a frame. */
+  livePreview?: boolean;
   delivery: Delivery;
   /** Réaction de l'utilisateur (posée ici) et de l'agent (trame `reaction`). */
   reactions: { user?: string; agent?: string };

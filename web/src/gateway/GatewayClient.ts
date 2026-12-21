@@ -16,6 +16,7 @@ import {
   type SubDot,
   type ToolCall,
 } from "./model";
+import { LinkPreviews, previewsEnabled } from "./LinkPreviews";
 import { toolLabel } from "./toolLabels";
 
 /**
@@ -83,6 +84,8 @@ export class GatewayClient {
   /** Demandes `history_page` en vol, par conversation : le gateway répond dans l'ordre. */
   private readonly pageQueues = new Map<string, PageMode[]>();
   private readonly fetches = new Map<string, PendingFetch>();
+
+  readonly previews = new LinkPreviews((frame) => this.ready && this.sendFrame(frame));
 
   private foreground = false;
   private active = false;
@@ -155,6 +158,7 @@ export class GatewayClient {
 
   dispose(): void {
     this.disposed = true;
+    this.previews.cancel();
     this.clearTimers();
     this.fetches.forEach((f) => {
       clearTimeout(f.timer);
@@ -273,6 +277,7 @@ export class GatewayClient {
   }
 
   private onDropped(code: number): void {
+    this.previews.cancel();
     this.ws = null;
     this.ready = false;
     this.pageQueues.clear();
@@ -391,6 +396,8 @@ export class GatewayClient {
           (m) => m.id === frame.id && m.kind === "takeover",
           (m) => ({ ...m, status: frame.expired ? "expired" : "done" }),
         );
+      case "link_preview":
+        return this.previews.receive(frame);
       case "audio":
       case "file_data":
         return this.onFileData(frame);
@@ -528,6 +535,8 @@ export class GatewayClient {
       }
       const incoming = toMessage(event);
       if (!incoming) continue;
+      // A welcome can contain catch-up history marked live for unread counts.
+      incoming.livePreview = live && this.status === "online" && chatId === this.activeChat && previewsEnabled();
       let messages = c.messages;
       let unread = c.unread;
       let index = messages.findIndex((m) => m.id === incoming.id);
@@ -628,6 +637,7 @@ export class GatewayClient {
     const chat = this.activeChat;
     const message: ChatMessage = {
       key: newClientId(),
+      livePreview: previewsEnabled(),
       id: null,
       type: "message",
       role: "user",
@@ -640,6 +650,7 @@ export class GatewayClient {
       delivery: "sending",
       reactions: {},
     };
+    this.previews.sent(this.agent.session_id + ":" + chat, message.key);
     this.patchChat(chat, { messages: [...this.chat(chat).messages, message] });
     this.publish();
     if (this.ready) this.sendFrame({ type: "message", client_id: message.key, text: trimmed, chat });
@@ -724,6 +735,7 @@ export class GatewayClient {
     const ws = this.ws;
     const sent = this.sendFrame({ type: "web_revoke" });
     this.disposed = true;
+    this.previews.cancel();
     this.clearTimers();
     this.ws = null;
     removeAgent(this.agent);

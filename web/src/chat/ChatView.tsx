@@ -9,6 +9,7 @@ import type { AccessoryId, PaletteId, SpeciesId, WebAgent } from "../types";
 import { MessageRow, TypingBubble } from "./Bubbles";
 import { dayLabel } from "./format";
 import { Icon } from "./icons";
+import { DraftPreview, LinkPreviewToggle, PreviewSettings } from "./rich/LinkCards";
 import { buildChatRows } from "./rows";
 import { t } from "./strings";
 import { ToolTrail } from "./ToolTrail";
@@ -79,9 +80,11 @@ export function ChatView({ agent, client }: { agent: WebAgent; client: GatewayCl
 
   return (
     <section class="chat" style={{ ...paletteStyle(look.palette), "--header-h": `${headerHeight}px` }}>
-      <ChatHeader headerRef={header} look={look} looks={looks} client={client} snapshot={snapshot} />
-      <Thread key={chatKey} client={client} snapshot={snapshot} look={look} />
-      <Composer key={chatKey} draftKey={chatKey} client={client} name={look.name} />
+      <PreviewSettings client={client} online={snapshot.status === "online"}>
+        <ChatHeader headerRef={header} look={look} looks={looks} client={client} snapshot={snapshot} />
+        <Thread key={chatKey} client={client} snapshot={snapshot} look={look} />
+        <Composer key={chatKey} draftKey={chatKey} client={client} name={look.name} />
+      </PreviewSettings>
     </section>
   );
 }
@@ -141,6 +144,7 @@ function ChatHeader({
           </button>
           {menuOpen && (
             <div class="menu" role="menu">
+              <LinkPreviewToggle />
               <button
                 type="button"
                 role="menuitem"
@@ -235,6 +239,7 @@ function Thread({ client, snapshot, look }: { client: GatewayClient; snapshot: G
       if (stick.current) el.scrollTop = el.scrollHeight;
     });
     observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
     return () => observer.disconnect();
   }, []);
 
@@ -335,6 +340,7 @@ function Composer({ draftKey, client, name }: { draftKey: string; client: Gatewa
 
   return (
     <div class="composer-zone">
+      <DraftPreview text={draft} />
       <form
         class="composer"
         onSubmit={(e) => {
