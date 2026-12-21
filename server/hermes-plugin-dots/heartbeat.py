@@ -211,6 +211,7 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
             or any(now-m.get("ts",0)/1000 < 180 for m in recent if m.get("type") == "message")
             or not 8 <= datetime.fromtimestamp(now, IST).hour < 22
             or any(start <= now < end for start,end in getattr(results.get("calendar"), "busy", [])))
+    prep_sources = set(eligible)
     if not can_nudge:
         eligible.clear()
     last_check = max((m.get("ts", 0) for m in recent if m.get("personal_check")), default=0)
@@ -240,7 +241,7 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
     state = initiative.planning(db, {**work, **candidates},
                                 active if isinstance(snapshot, TaskSnapshot) else None, now,
                                 context=[*finished, *inbox, *unlisted])
-    options = [] if catchup_only else delegation.opportunities(db, now, candidates, state, eligible)
+    options = [] if catchup_only else delegation.opportunities(db, now, candidates, state, prep_sources)
     existing = list(db.execute("SELECT title,due FROM tasks WHERE next IS NOT NULL ORDER BY due"))
     schedule = getattr(r.a, "heartbeat_schedule", None)
     remaining = 0 if catchup_only else max(0, min(remaining, 2))
@@ -291,8 +292,8 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
         for ref in finished:
             if db.execute("SELECT 1 FROM preparations WHERE source=?", (ref,)).fetchone():
                 db.execute("UPDATE work_jobs SET state='answered' WHERE id=?", (ref.partition(":")[2],))
-        if not saved and not items.get("decision") and await delegation.prepare(r, items, options, seq):
-            if schedule:
+        if not saved and not items.get("decision") and options:
+            if await delegation.prepare(r, items, options, seq) and schedule:
                 schedule.decide(10)
             if r.busy() or seq != r.hist.seq:
                 return
@@ -870,7 +871,7 @@ async def tick(r):
     # Time-sensitive alerts should not wait on inference or a quiet chat.
     urgent_item = choose(results, datetime.fromtimestamp(now, IST), seen, False)
     if not urgent_item and hasattr(r, "wake"):
-        from .delegation import ready_jobs
+        from .delegation import ready_jobs, UsageSkipped
         finished = await ready_jobs(db, now)
         if finished:
             results = dict(results, worker_results=finished)
@@ -899,6 +900,8 @@ async def tick(r):
                                [(k, collected) for k in results.get("inbox_checked", ())])
             if saved or reason:
                 return  # A quiet unlock review must not fall through to a generic nudge.
+        except UsageSkipped:
+            return
         except Exception as exc:
             log.warning("Reminder planning unavailable (%s)", type(exc).__name__)
             if hasattr(r.a, "heartbeat_schedule"):

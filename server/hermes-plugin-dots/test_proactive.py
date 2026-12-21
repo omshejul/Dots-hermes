@@ -8,7 +8,7 @@ from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
-from . import heartbeat as h, initiative as i, reminder_voice, reminders
+from . import delegation, heartbeat as h, initiative as i, reminder_voice, reminders
 from .adapter import _History, DotsAdapter, ticket_context
 from .place_bridge import PlaceBridge
 
@@ -222,3 +222,62 @@ class Plans(IsolatedAsyncioTestCase):
                     {"section":"```"},{"starts_at":"2030-01-04T01:00"},{"starts_at":"2030-01-06"}):
             with self.assertRaises(ValueError):
                 i.ticket_card(dict(self.ticket,**bad),self.now)
+
+    async def test_proactive_request_to_verified_private_brief_only_once(self):
+        self.context = {"calendar": []}
+        source = "chat:" + h.key(self.user("I have a project management interview this weekend"))
+        self.now += 600
+        request = dict(source=source, kind="research", brief="Compare public project management interview guides.")
+        with patch.object(delegation, "start", return_value=("thread","run")) as launch:
+            await self.tick(delegate=request)
+            self.assertIn(source, json.loads(self.model.call_args.args[1])["can_delegate"])
+            launch.assert_called_once()
+            job = launch.call_args.args[0]
+            self.assertEqual(launch.call_args.args[1:], ("research",request["brief"]))
+            self.assertFalse(i.drafts(self.db,self.now))
+            self.assertIn(job, i.chat_context(self.db))
+            self.now += 600
+            with patch.object(delegation,"inspect",return_value=("ready","Consider scope and deadlines.")) as read:
+                await self.tick(prepare=dict(source="worker:"+job,kind="brief",title="Interview",
+                                             body="Practice a scope change example."))
+                read.assert_called_once_with(job,"thread","run","research")
+                inputs = json.loads(self.model.call_args.args[1])
+                self.assertIn("scope and deadlines",str(inputs["worker_results"]))
+                self.assertNotIn(job, i.chat_context(self.db))
+                self.assertIn("scope change",str(i.drafts(self.db,self.now)))
+                self.now += 300
+                await self.tick(delegate=request)
+                self.assertEqual(json.loads(self.model.call_args.args[1])["can_delegate"],[])
+                launch.assert_called_once()
+                read.assert_called_once()
+        self.a._push.assert_not_called()
+        self.a._notify.assert_not_called()
+        self.a.send.assert_not_called()
+
+    async def test_no_proactive_launch_from_untrusted_or_ineligible_sources(self):
+        quoted = "chat:" + h.key(self.user("> From someone else"))
+        source = "chat:" + h.key(self.user("Help compare the two courses"))
+        req = dict(source=source,kind="review",brief="Compare the two course outlines")
+        with patch.object(delegation, "start") as launch:
+            await self.tick(delegate=req)
+            self.now += 600
+            for updated in [dict(source=quoted),dict(source=self.key),dict(kind="inbox"),
+                            dict(brief="Find a booking ID 111222"),dict(brief="Read https://example.org")]:
+                await self.tick(delegate={**req, **updated})
+            await self.tick(delegate=req,prepare=dict(source=source,kind="brief",title="Options",body="One course"))
+            launch.assert_not_called()
+
+    async def test_usage_stops_automatic_work_and_clear_retires_jobs(self):
+        self.context = {"calendar": [], "delegated":[("needs your input","other","Existing alert")]}
+        source = "chat:" + h.key(self.user("I need a project interview plan"))
+        self.now += 600
+        req = dict(source=source,kind="review",brief="Review a project interview plan")
+        with patch.object(h,"allowed",side_effect=[True,True,False]), patch.object(delegation,"start") as start:
+            await self.tick(delegate=req)
+            start.assert_not_called()
+            self.a.send.assert_not_called()
+        with patch.object(delegation,"start",return_value=("thread","run")):
+            await self.tick(delegate=req)
+        self.assertTrue(self.db.execute("SELECT 1 FROM work_jobs").fetchone())
+        self.hist.clear_owner()
+        self.assertFalse(self.db.execute("SELECT 1 FROM work_jobs").fetchone())
