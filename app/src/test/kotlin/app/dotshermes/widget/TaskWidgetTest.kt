@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import android.widget.*
+import androidx.core.graphics.ColorUtils
 import app.dotshermes.AppContainer
 import app.dotshermes.BuildConfig
 import app.dotshermes.R
@@ -15,6 +16,7 @@ import app.dotshermes.data.AgentLink
 import app.dotshermes.data.gateway.GatewayProtocol
 import app.dotshermes.data.model.MAIN_CHAT
 import app.dotshermes.push.Notifications
+import app.dotshermes.ui.theme.DotPalettes
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -36,6 +38,13 @@ class TaskWidgetTest {
     private val owner = AgentLink("main", BuildConfig.DEFAULT_GATEWAY_URL, "test")
     private fun row(index: Int, title: String, day: LocalDate?) = JSONObject()
         .put("key", "%015x".format(index) + "a".repeat(49)).put("title", title).put("due", day?.toString() ?: "")
+
+    @Test fun customWidgetInkPreservesReadableShadesAndLightensDarkOnes() {
+        assertEquals(0xFF37DDCC.toInt(), TaskWidget.accent(DotPalettes.fromId("#37DDCC")))
+        assertEquals(android.graphics.Color.WHITE, TaskWidget.accent(DotPalettes.fromId("#FFFFFF")))
+        val dark = TaskWidget.accent(DotPalettes.fromId("#000000"))
+        assertTrue(ColorUtils.calculateContrast(dark, 0xFF19191F.toInt()) >= 4.5)
+    }
 
     @Test fun checkedTaskStaysInPlaceAfterRefresh() {
         val prefs = TaskWidget.prefs(context)

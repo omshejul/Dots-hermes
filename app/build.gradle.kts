@@ -1,3 +1,4 @@
+import java.awt.Color
 import javax.imageio.ImageIO
 import kotlin.math.roundToInt
 
@@ -169,4 +170,87 @@ val renderLauncher = tasks.register<RenderLauncher>("renderLauncher") {
 }
 androidComponents.onVariants { variant ->
     variant.sources.res?.addGeneratedSourceDirectory(renderLauncher, RenderLauncher::output)
+}
+
+// Android launchers can only display icons declared in the installed manifest.
+// Sample the RGB cube plus neutral and saturated midpoints. All shades share one portrait.
+abstract class LauncherShades : DefaultTask() {
+    @get:OutputDirectory abstract val res: DirectoryProperty
+    @get:OutputDirectory abstract val code: DirectoryProperty
+    @get:OutputFile abstract val manifest: RegularFileProperty
+
+    @TaskAction fun generate() {
+        val shades = sortedSetOf<Int>()
+        val levels = 0..255 step 51
+        for (r in levels) for (g in levels) for (b in levels) shades += (r shl 16) or (g shl 8) or b
+        for (grey in 26..255 step 51) shades += grey * 0x010101
+        for (angle in 0 until 360 step 15) shades.add(Color.HSBtoRGB(angle / 360f, 1f, 1f) and 0xffffff)
+        val root = res.get().asFile
+        root.deleteRecursively()
+        fun write(file: File, content: String) {
+            file.parentFile.mkdirs()
+            file.writeText(content.trimIndent())
+        }
+        val ns = """xmlns:android="http://schemas.android.com/apk/res/android""""
+        val aliases = StringBuilder()
+        val themes = StringBuilder()
+        val index = StringBuilder()
+        for (rgb in shades) {
+            val hex = "%06X".format(rgb)
+            val name = "rgb_" + hex.lowercase()
+            fun blend(end: Int, fraction: Float) = listOf(16, 8, 0).joinToString("", "#") {
+                val input = (rgb shr it) and 255
+                "%02X".format((input * (1f - fraction) + end * fraction).toInt())
+            }
+            val gradient = """<gradient android:angle="270" android:startColor="${blend(255, .84f)}"
+                android:centerColor="#$hex" android:endColor="${blend(0, .2f)}"/>"""
+            write(root.resolve("mipmap-anydpi-v26/$name.xml"), """
+                <adaptive-icon $ns>
+                    <background><shape>$gradient</shape></background>
+                    <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+                    <monochrome android:drawable="@drawable/ic_stat_hermes"/>
+                </adaptive-icon>
+            """)
+            write(root.resolve("drawable-v31/launch_$name.xml"), """
+                <layer-list $ns>
+                    <item><inset android:inset="16.67%"><shape android:shape="oval">$gradient</shape></inset></item>
+                    <item android:drawable="@drawable/ic_launcher_foreground"/>
+                </layer-list>
+            """)
+            aliases.appendLine("""
+                <activity-alias android:name=".Launcher_$name" android:targetActivity=".MainActivity"
+                    android:enabled="false" android:exported="true" android:icon="@mipmap/$name">
+                    <intent-filter>
+                        <action android:name="android.intent.action.MAIN"/>
+                        <category android:name="android.intent.category.LAUNCHER"/>
+                    </intent-filter>
+                </activity-alias>""")
+            themes.appendLine("""
+                <style name="Launch$hex" parent="LaunchSky">
+                    <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_$name</item>
+                </style>""")
+            index.appendLine("    \"#$hex\" to R.style.Launch$hex,")
+        }
+        write(root.resolve("values-v31/shades.xml"), "<resources>$themes</resources>")
+        write(code.file("LauncherShades.kt").get().asFile,
+            "package app.dotshermes\n\ninternal val launcherShades = mapOf(\n$index)\n")
+        // The target activity must precede every alias in the merged manifest.
+        write(manifest.get().asFile, """
+            <manifest $ns><application>
+                <activity android:name=".MainActivity"/>
+                $aliases
+            </application></manifest>
+        """)
+    }
+}
+
+val launcherShades = tasks.register<LauncherShades>("launcherShades") {
+    res.set(layout.buildDirectory.dir("generated/shades/res"))
+    code.set(layout.buildDirectory.dir("generated/shades/kotlin"))
+    manifest.set(layout.buildDirectory.file("generated/shades/AndroidManifest.xml"))
+}
+androidComponents.onVariants { variant ->
+    variant.sources.res?.addGeneratedSourceDirectory(launcherShades, LauncherShades::res)
+    variant.sources.kotlin?.addGeneratedSourceDirectory(launcherShades, LauncherShades::code)
+    variant.sources.manifests.addGeneratedManifestFile(launcherShades, LauncherShades::manifest)
 }

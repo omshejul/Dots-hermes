@@ -14,6 +14,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.util.LruCache
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
@@ -52,8 +53,18 @@ object Notifications {
     const val EXTRA_CHAT = "chat"
     const val EXTRA_AGENT = "agent"
 
-    private val Accent = 0xFFFF8A3D.toInt()
     private val MarkdownMarks = Regex("""\*\*|`|^#{1,6}\s+""", RegexOption.MULTILINE)
+
+    // Resolve the sender, even when another agent is open or a push wakes a cold process.
+    internal fun appearance(agent: String = "", chat: String = MAIN_CHAT): DotAppearance {
+        val agents = AppContainer.agents
+        val id = agent.ifEmpty { agents.activeId.value ?: AgentStore.PRIMARY_ID }
+        val main = agents.appearance(id).state.value
+        if (chat == MAIN_CHAT) return main
+        return agents.repo(id).dots.value.firstOrNull { it.id == chat }?.appearance(main) ?: main
+    }
+
+    internal fun accent(agent: String = "") = appearance(agent).palette.base.toArgb()
 
     fun createChannel(context: Context) { ChatSound.channel(context) }
 
@@ -68,14 +79,16 @@ object Notifications {
             "clarify" -> "❓ $body"
             else -> card?.caption ?: body.take(1500)
         }.replace(MarkdownMarks, "")
-        post(context, agent, alert = true, chat = chat, count = count, seq = seq) { style -> style.addMessage(text, System.currentTimeMillis(), sender(context, agent, chat, title)) }
+        post(context, agent, alert = true, chat = chat, count = count, seq = seq) { style, look ->
+            style.addMessage(text, System.currentTimeMillis(), sender(context, agent, chat, title, look))
+        }
         return card?.html
     }
 
     /** La réponse rapide s'ajoute au fil de la notification, sans re-sonner. */
     fun showOwnReply(context: Context, agent: String, text: String, delivered: Boolean, chat: String = MAIN_CHAT) {
         val shown = if (delivered) text else context.getString(R.string.notif_reply_not_sent, text)
-        post(context, agent, alert = false, chat = chat) { style -> style.addMessage(shown, System.currentTimeMillis(), null as Person?) }
+        post(context, agent, alert = false, chat = chat) { style, _ -> style.addMessage(shown, System.currentTimeMillis(), null as Person?) }
     }
 
     private fun conversationId(agent: String, chat: String) =
@@ -189,7 +202,7 @@ object Notifications {
 
     private fun approvalBuilder(context: Context, agent: String, title: String, text: String) = NotificationCompat.Builder(context, ChatSound.channel(context))
         .setSmallIcon(R.drawable.ic_stat_hermes)
-        .setColor(Accent)
+        .setColor(accent(agent))
         .setContentTitle(title)
         .setContentText(text)
         .setCategory(NotificationCompat.CATEGORY_REMINDER)
@@ -207,13 +220,14 @@ object Notifications {
     )
 
     /** [chat] : conversation du dernier message ; « Répondre » et l'ouverture de l'app y mènent. */
-    @Synchronized private fun post(context: Context, agent: String, alert: Boolean, chat: String, count: Int? = null, seq: Long = 0, add: (NotificationCompat.MessagingStyle) -> Unit) {
+    @Synchronized private fun post(context: Context, agent: String, alert: Boolean, chat: String, count: Int? = null, seq: Long = 0, add: (NotificationCompat.MessagingStyle, DotAppearance) -> Unit) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
         val id = conversationId(agent, chat)
         val style = currentStyle(context, id) ?: NotificationCompat.MessagingStyle(me(context))
-        add(style)
+        val look = appearance(agent, chat)
+        add(style, look)
         if (seq > 0) style.messages.last().extras.putLong("seq", seq)
 
         // Un code de requête par agent : avec FLAG_UPDATE_CURRENT, un code commun ferait répondre
@@ -238,7 +252,7 @@ object Notifications {
 
         val notification = NotificationCompat.Builder(context, ChatSound.channel(context))
             .setSmallIcon(R.drawable.ic_stat_hermes)
-            .setColor(Accent)
+            .setColor(look.palette.base.toArgb())
             .setStyle(style)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .apply {
@@ -310,19 +324,17 @@ object Notifications {
 
     private fun me(context: Context) = Person.Builder().setName(context.getString(R.string.notif_me)).setKey("me").build()
 
-    /** Avatar mis en cache pour une mascotte + couleur ; recalculé seulement si l'apparence change. */
-    private val avatarCache = java.util.concurrent.ConcurrentHashMap<String, IconCompat>()
+    // Each custom shade has a distinct 192px portrait. Keep only the most recent ones.
+    private val avatarCache = LruCache<String, IconCompat>(8)
 
     /**
      * L'expéditeur : le dot principal sous le nom, la mascotte et la couleur choisis dans l'app, ou un
      * sous-dot avec les siens (connus si l'app tourne ; sinon son nom envoyé par le gateway suffit).
      */
-    private fun sender(context: Context, agent: String, chat: String, title: String): Person {
-        val main = AppContainer.agents.appearance(agent).state.value
-        val look = AppContainer.agents.repo(agent).dots.value.firstOrNull { it.id == chat }?.appearance(main) ?: main
-        val name = if (chat == MAIN_CHAT) main.displayName else title.ifBlank { look.displayName }
+    private fun sender(context: Context, agent: String, chat: String, title: String, look: DotAppearance): Person {
+        val name = if (chat == MAIN_CHAT) look.displayName else title.ifBlank { look.displayName }
         val key = "${look.species.name}/${look.palette.id}"
-        val icon = avatarCache[key] ?: IconCompat.createWithBitmap(avatar(context, look)).also { avatarCache[key] = it }
+        val icon = avatarCache[key] ?: IconCompat.createWithBitmap(avatar(context, look)).also { avatarCache.put(key, it) }
         return Person.Builder().setName(name).setKey("$agent/$chat").setBot(true).setIcon(icon).build()
     }
 

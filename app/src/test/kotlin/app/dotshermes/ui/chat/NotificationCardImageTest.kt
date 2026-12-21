@@ -26,7 +26,7 @@ class NotificationCardImageTest {
 
     @Test fun invalidOrOversizeInputDoesNotOpenAWebView() = runBlocking {
         for (html in listOf(" ", "<b>\u0000", "₹".repeat(MAX_HTML_BYTES / 2))) {
-            assertNull(renderNotificationCard(app, html))
+            assertNull(renderNotificationCard(app, html, DotPalettes.Sky))
         }
     }
 

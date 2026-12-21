@@ -32,9 +32,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.dotshermes.R
 import app.dotshermes.update.UpdateState
-import app.dotshermes.ui.theme.DotPalettes
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
+import app.dotshermes.ui.theme.onAccent
 import kotlin.math.roundToInt
 
 internal fun UpdateState.shouldPrompt(deferredVersion: String?, recording: Boolean) =
@@ -52,9 +52,9 @@ internal fun UpdateCorner(state: UpdateState, onClick: () -> Unit, modifier: Mod
         else -> return
     }
     val palette = LocalDotPalette.current
-    val tint = if (ready) Color.White else palette.deep
+    val tint = if (ready) palette.base.onAccent() else palette.deep
     val background = when {
-        ready -> DotPalettes.Sky.deep
+        ready -> palette.base
         Ink.dark -> Color(0xF2323237)
         else -> Color(0xF2F7F7FA)
     }
@@ -116,7 +116,7 @@ internal fun UpdateDialog(
                 Spacer(Modifier.height(24.dp))
                 Button(onClick = if (permission) onOpenSettings else onInstall,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = DotPalettes.Sky.deep, contentColor = Color.White)) {
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.base, contentColor = palette.base.onAccent())) {
                     Text(stringResource(if (permission) R.string.update_action_open_settings else R.string.update_action_install_now),
                         style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
                 }

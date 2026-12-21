@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import app.dotshermes.data.AgentLink
 import app.dotshermes.data.AgentStore
@@ -17,7 +18,6 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
-import app.dotshermes.ui.theme.DotPalettes
 import android.content.Intent
 import android.os.Bundle
 import app.dotshermes.push.*
@@ -76,27 +76,6 @@ class MainActivity : ComponentActivity() {
         returning = false
         checkAccess()
     }
-
-    override fun onStop() {
-        super.onStop()
-        if (Build.VERSION.SDK_INT >= 31) {
-            val palette = AppContainer.agents.activeAppearance.value.palette.id
-            val theme = when (DotPalettes.iconFor(palette).id) {
-                "bubblegum" -> R.style.LaunchBubblegum
-                "grape" -> R.style.LaunchGrape
-                "lime" -> R.style.LaunchLime
-                "sun" -> R.style.LaunchSun
-                "tangerine" -> R.style.LaunchTangerine
-                else -> R.style.LaunchSky
-            }
-            if (lastLaunchTheme != theme) runCatching {
-                splashScreen.setSplashScreenTheme(theme)
-                lastLaunchTheme = theme
-            }
-        }
-    }
-
-    private var lastLaunchTheme = 0
 
     override fun onStart() {
         super.onStart()
@@ -172,6 +151,19 @@ class MainActivity : ComponentActivity() {
         }
         returning = savedInstanceState?.getBoolean("returning") == true
         setContent {
+            val appearance by AppContainer.agents.activeAppearance.collectAsState()
+            val palette = appearance.palette
+            LaunchedEffect(palette.id) {
+                // Recents can accept a runtime bitmap. The system splash requires a packaged theme.
+                @Suppress("DEPRECATION")
+                val description = android.app.ActivityManager.TaskDescription(
+                    getString(R.string.app_name), LauncherIcon.portrait(this@MainActivity, palette.id, 128), palette.base.toArgb()
+                )
+                setTaskDescription(description)
+                if (Build.VERSION.SDK_INT >= 31) runCatching {
+                    splashScreen.setSplashScreenTheme(LauncherIcon.splashTheme(palette.id))
+                }
+            }
             var ready by remember { mutableStateOf(BuildConfig.PHONE_INVITE.isEmpty() ||
                 AppContainer.agents.store.agents.value.isNotEmpty()) }
             if (ready) HermesApp(allowDeviceSetup = prompt == null && !returning) else Activate { ready = true }

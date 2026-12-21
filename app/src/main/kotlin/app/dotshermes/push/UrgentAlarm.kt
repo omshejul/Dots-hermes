@@ -168,6 +168,7 @@ internal object Alarms {
             .setData(Uri.parse("menaka://stop/${Uri.encode(r.id)}/${r.at}"))
             .putExtra("id",r.id).putExtra("at",r.at), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(c,channel).setSmallIcon(R.drawable.ic_stat_hermes)
+            .setColor(Notifications.accent(r.agent))
             .setContentTitle(r.title).setContentText(r.description.ifBlank { "Menaka alarm" })
             .setCategory(NotificationCompat.CATEGORY_ALARM).setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setContentIntent(open).setFullScreenIntent(open,true)

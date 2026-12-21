@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.dotshermes.MainActivity
 import app.dotshermes.R
+import app.dotshermes.push.Notifications
 
 /** Notifications de mise à jour, sur un canal à part : on peut les couper sans perdre les messages. */
 object UpdateNotifications {
@@ -20,8 +21,6 @@ object UpdateNotifications {
     private const val ID = 2
     /** Extra de [MainActivity] : ouvrir le dialogue de mise à jour. */
     const val EXTRA_OPEN_UPDATE = "open_update"
-
-    private val Accent = 0xFFFF8A3D.toInt()
 
     fun createChannel(context: Context) {
         val channel = NotificationChannel(CHANNEL, context.getString(R.string.update_channel_name), NotificationManager.IMPORTANCE_DEFAULT).apply {
@@ -63,7 +62,7 @@ object UpdateNotifications {
         )
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_hermes)
-            .setColor(Accent)
+            .setColor(Notifications.accent())
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(open)

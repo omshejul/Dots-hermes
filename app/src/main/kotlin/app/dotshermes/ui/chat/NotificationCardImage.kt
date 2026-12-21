@@ -9,9 +9,9 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.compose.ui.graphics.toArgb
 import app.dotshermes.AppContainer
+import app.dotshermes.ui.theme.DotPalette
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.ThemeMode
-import app.dotshermes.data.AgentStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +21,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 // Keep the first phone-width slice legible even for long cards. The caller owns the result.
-internal suspend fun renderNotificationCard(context: Context, html: String, agent: String = AgentStore.PRIMARY_ID): Bitmap? {
+internal suspend fun renderNotificationCard(context: Context, html: String, palette: DotPalette): Bitmap? {
     if (!html.isCardContent()) return null
     var pending: Bitmap? = null
     try {
@@ -36,7 +36,7 @@ internal suspend fun renderNotificationCard(context: Context, html: String, agen
                     ThemeMode.Dark -> true
                 }
                 val background = Ink.agentBubble(dark).toArgb()
-                val theme = htmlTheme(AppContainer.agents.appearance(agent).state.value.palette, dark, config.fontScale)
+                val theme = htmlTheme(palette, dark, config.fontScale)
                 val ready = CompletableDeferred<Boolean>()
                 view.loadNotificationCard(html, theme) { ready.complete(it) }
                 withTimeoutOrNull(2_500) {

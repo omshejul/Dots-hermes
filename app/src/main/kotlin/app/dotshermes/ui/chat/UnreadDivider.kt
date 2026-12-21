@@ -104,8 +104,11 @@ internal suspend fun LazyListState.showUnread(rows: UnreadRows, header: Int, ani
 @Composable
 internal fun UnreadDivider(count: Int, progress: () -> Float) {
     val palette = LocalDotPalette.current
-    val ink = if (Ink.dark) lerp(palette.base, Color.White, .35f)
-        else lerp(palette.deep, Color.Black, if (palette.onBase == Color.White) .13f else .42f)
+    val ink = when {
+        palette.custom -> palette.deep
+        Ink.dark -> lerp(palette.base, Color.White, .35f)
+        else -> lerp(palette.deep, Color.Black, if (palette.onBase == Color.White) .13f else .42f)
+    }
     val clear = ink.copy(alpha = 0f)
     val edge = ink.copy(alpha = .68f)
     val label = pluralStringResource(R.plurals.chat_unread_messages, count, count)

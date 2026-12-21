@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import androidx.annotation.StringRes
 import app.dotshermes.R
+import app.dotshermes.launcherShades
 
 /**
  * Chaque dot a une seule couleur saturée qui teinte toute l'interface :
@@ -73,18 +74,23 @@ object DotPalettes {
         return DotPalette(base.hex(), R.string.color_custom, base, base.readableAccent(false), pastel, base.onAccent())
     }
 
-    // Android launcher aliases are packaged resources. Keep every portrait and splash in sync.
+    // Only Android's packaged launcher and startup resources need quantization.
+    private val iconSamples by lazy {
+        (all.map { it.id to it.base } + launcherShades.keys.map { it to Color(android.graphics.Color.parseColor(it)) })
+            .map { (id, color) -> id to color.convert(ColorSpaces.Oklab) }
+    }
+
     fun iconFor(id: String): DotPalette {
         val palette = fromId(id)
         if (!palette.custom) return palette
         val target = palette.base.convert(ColorSpaces.Oklab)
-        return all.minBy { preset ->
-            val swatch = preset.base.convert(ColorSpaces.Oklab)
+        val closest = iconSamples.minBy { (_, swatch) ->
             val l = swatch.red - target.red
             val a = swatch.green - target.green
             val b = swatch.blue - target.blue
             l * l + a * a + b * b
         }
+        return fromId(closest.first)
     }
 }
 

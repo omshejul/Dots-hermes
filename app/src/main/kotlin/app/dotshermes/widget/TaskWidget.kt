@@ -17,6 +17,8 @@ import app.dotshermes.R
 import app.dotshermes.data.AgentLink
 import app.dotshermes.data.model.MAIN_CHAT
 import app.dotshermes.push.Notifications
+import app.dotshermes.ui.theme.DotPalette
+import app.dotshermes.ui.theme.readableAccent
 
 class TaskWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
@@ -113,6 +115,11 @@ class TaskWidget : AppWidgetProvider() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
             PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
+        // Keep the selected shade unless it needs lightening against widget_shape_root.
+        internal fun accent(palette: DotPalette): Int = if (palette.custom)
+            palette.base.readableAccent(dark = true, surface = 0xFF19191F.toInt()).toArgb()
+        else ColorUtils.blendARGB(palette.base.toArgb(), palette.light.toArgb(), .68f)
+
         @Synchronized fun render(context: Context, onlyIfThemeChanged: Boolean = false) {
             val ids = ids(context)
             if (ids.isEmpty()) return
@@ -120,7 +127,7 @@ class TaskWidget : AppWidgetProvider() {
             val agent = owner()
             val prefs = prefs(context)
             val palette = AppContainer.agents.appearance(agent?.id ?: "main").state.value.palette
-            val accent = ColorUtils.blendARGB(palette.base.toArgb(), palette.light.toArgb(), .68f)
+            val accent = accent(palette)
             if (onlyIfThemeChanged && prefs.getInt("accent", 0) == accent) return
             prefs.edit().putInt("accent", accent).apply()
             val failed = prefs.getBoolean("failed", false)

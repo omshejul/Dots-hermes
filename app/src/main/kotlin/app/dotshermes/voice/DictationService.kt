@@ -10,6 +10,7 @@ import androidx.work.*
 import app.dotshermes.AppContainer
 import app.dotshermes.MainActivity
 import app.dotshermes.R
+import app.dotshermes.push.Notifications
 import app.dotshermes.push.QuickReply
 import java.io.File
 import java.util.Base64
@@ -106,6 +107,7 @@ class DictationService : Service() {
             fun action(name: String) = PendingIntent.getService(this, 0, Intent(this, DictationService::class.java)
                 .setAction(name), PendingIntent.FLAG_IMMUTABLE)
             val notification = NotificationCompat.Builder(this, "dictation")
+                .setColor(Notifications.accent(agent))
                 .setSmallIcon(R.drawable.ic_stat_hermes).setContentTitle("Menaka is recording")
                 .setContentText("Live dictation · Stop to keep your draft").setUsesChronometer(true).setOngoing(true)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
@@ -136,6 +138,7 @@ class DictationService : Service() {
                 try {
                     val text = recorder.record(link, file) {
                         val finishing = NotificationCompat.Builder(this@DictationService, "dictation")
+                            .setColor(Notifications.accent(agent))
                             .setSmallIcon(R.drawable.ic_stat_hermes).setContentTitle(getString(R.string.dictation_finishing))
                             .setContentIntent(notification.contentIntent).setOngoing(true).setOnlyAlertOnce(true).build()
                         runCatching { nm.notify(38, finishing) }

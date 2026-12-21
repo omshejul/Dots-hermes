@@ -96,7 +96,7 @@ internal class ChatReceipts(
 
     suspend fun renderCard(chat: String, seq: Long, html: String) {
         if (sequences.value[chat]?.maxOrNull() != seq) return
-        val bitmap = renderNotificationCard(context, html, agent) ?: return
+        val bitmap = renderNotificationCard(context, html, Notifications.appearance(agent, chat).palette) ?: return
         synchronized(this) {
             if (sequences.value[chat]?.maxOrNull() != seq ||
                 !Notifications.showCardPicture(context, agent, chat, seq, bitmap)) bitmap.recycle()

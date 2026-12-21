@@ -64,6 +64,7 @@ class PresenceService : Service() {
         val open = PendingIntent.getActivity(this, 709, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val pause = PendingIntent.getService(this, 710, Intent(this, PresenceService::class.java).setAction("pause"), PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(this, CHANNEL)
+            .setColor(Notifications.accent())
             .setSmallIcon(R.drawable.ic_stat_hermes).setContentTitle("Menaka reminders")
             .setContentText("Checking for due tasks when you use your phone.")
             .setOngoing(true).setSilent(true).setContentIntent(open)

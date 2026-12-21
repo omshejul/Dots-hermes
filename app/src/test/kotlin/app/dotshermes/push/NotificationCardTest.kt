@@ -4,10 +4,13 @@ import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
 import android.graphics.Bitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import app.dotshermes.AppContainer
 import app.dotshermes.data.AgentStore
 import app.dotshermes.data.model.MAIN_CHAT
+import app.dotshermes.ui.theme.DotPalettes
+import app.dotshermes.update.UpdateNotifications
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -38,6 +41,30 @@ class NotificationCardTest {
         AppContainer.inForeground = false
         shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         shadowOf(manager).setNotificationsEnabled(true)
+    }
+
+    @Test fun alertsUseTheSendingAgentsCustomShadeAndUpdatesUseTheAppShade() {
+        val local = DotPalettes.fromId("#1356EB")
+        val other = DotPalettes.fromId("#58C1A6")
+        AppContainer.agents.appearance(agent).setPalette(local)
+        AppContainer.agents.appearance("other").setPalette(other)
+        Notifications.showAgentMessage(app, "other", "message", card, seq = 11)
+        assertEquals(other.base.toArgb(), current.color)
+        assertTrue(Notifications.showCardPicture(app, "other", MAIN_CHAT, 11, image))
+        assertEquals(other.base.toArgb(), current.color)
+        Notifications.showOwnReply(app, "other", "Okay", true)
+        assertEquals(other.base.toArgb(), current.color)
+        manager.cancelAll()
+        Notifications.showApproval(app, "other", "req", "Test")
+        assertEquals(other.base.toArgb(), current.color)
+        assertEquals(other.base.toArgb(), Alarms.notification(app, Ring("alarm", "other", "Wake", "", 123L)).color)
+        manager.cancelAll()
+        UpdateNotifications.createChannel(app)
+        UpdateNotifications.showUpdated(app, "test")
+        assertEquals(local.base.toArgb(), current.color)
+        AppContainer.agents.appearance(agent).setPalette(DotPalettes.fromId("#FFFFFF"))
+        UpdateNotifications.showUpdated(app, "test")
+        assertEquals(android.graphics.Color.WHITE, current.color)
     }
 
     @Test fun oneAlertWithReadableCaptionThenPictureKeepsReplyAndOpenTargets() {

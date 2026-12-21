@@ -35,7 +35,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.dotshermes.data.model.ActivitySnapshot
@@ -232,7 +231,7 @@ private fun CronRow(job: CronJob, onCron: (String, CronAction) -> Unit) {
             Switch(
                 checked = !job.paused,
                 onCheckedChange = { on -> onCron(job.id, if (on) CronAction.Resume else CronAction.Pause) },
-                colors = SwitchDefaults.colors(checkedTrackColor = palette.base, checkedThumbColor = Color.White),
+                colors = SwitchDefaults.colors(checkedTrackColor = palette.base, checkedThumbColor = palette.onBase),
             )
         }
     }

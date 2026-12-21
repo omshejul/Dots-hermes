@@ -48,4 +48,31 @@ class LauncherIconTest {
             assertArrayEquals(intArrayOf(palette.light.toArgb(), palette.base.toArgb(), palette.deep.toArgb()), gradient.colors)
         }
     }
+
+    @Test fun customColorsSwitchTheExistingIconAndSplashTogether() {
+        val app = RuntimeEnvironment.getApplication()
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
+        val prefs = AppearanceStore(app)
+        for (id in listOf("#000000", "#FFFFFF", "#FF0000", "#00FF00", "#0066CC", "#0CBDAB", "#0CBDAC", "#C42B70", "sky")) {
+            val expected = DotPalettes.iconFor(id)
+            if (id in launcherShades) assertEquals(id, expected.id)
+            if (id.startsWith("#0CBD")) org.junit.Assert.assertTrue(expected.custom)
+            prefs.setPalette(DotPalettes.fromId(id))
+            val stored = AppearanceStore(app).state.value.palette.id
+            assertEquals(id, stored)
+            repeat(2) { LauncherIcon.sync(app, stored) }
+            val entry = app.packageManager.queryIntentActivities(intent, 0).single().activityInfo
+            val icon = app.getDrawable(entry.icon) as AdaptiveIconDrawable
+            val colors = (icon.background as GradientDrawable).colors!!
+            assertEquals(expected.base.toArgb(), colors[1])
+            val launch = android.view.ContextThemeWrapper(app, LauncherIcon.splashTheme(stored))
+            val attr = android.util.TypedValue()
+            org.junit.Assert.assertTrue(launch.theme.resolveAttribute(android.R.attr.windowSplashScreenAnimatedIcon, attr, true))
+            val layers = launch.getDrawable(attr.resourceId) as android.graphics.drawable.LayerDrawable
+            val background = layers.getDrawable(0) as android.graphics.drawable.InsetDrawable
+            val splash = background.drawable as GradientDrawable
+            assertEquals(GradientDrawable.OVAL, splash.shape)
+            assertArrayEquals(colors, splash.colors)
+        }
+    }
 }

@@ -2,9 +2,15 @@ package app.dotshermes
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory
 import androidx.core.graphics.drawable.toBitmap
 import app.dotshermes.ui.theme.DotPalettes
@@ -12,7 +18,18 @@ import app.dotshermes.ui.theme.DotPalettes
 internal object LauncherIcon {
     // Keep the launcher's gradient and foreground insets even when the device uses a square mask.
     internal fun drawable(context: Context, palette: String): android.graphics.drawable.Drawable {
-        val icon = when (DotPalettes.iconFor(palette).id) {
+        val selected = DotPalettes.fromId(palette)
+        // A typed preset hex should look identical to its swatch. Keep other hexes exact.
+        val preset = DotPalettes.all.firstOrNull { it.base == selected.base }
+        if (preset == null) {
+            val base = selected.base.toArgb()
+            val stops = intArrayOf(selected.light.toArgb(), base, ColorUtils.blendARGB(base, Color.BLACK, .20f))
+            return AdaptiveIconDrawable(
+                GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, stops),
+                requireNotNull(context.getDrawable(R.drawable.ic_launcher_foreground)),
+            )
+        }
+        val icon = when (preset.id) {
             DotPalettes.Bubblegum.id -> R.mipmap.ic_launcher_bubblegum
             DotPalettes.Tangerine.id -> R.mipmap.ic_launcher_tangerine
             DotPalettes.Grape.id -> R.mipmap.ic_launcher_grape
@@ -30,19 +47,32 @@ internal object LauncherIcon {
         }.toBitmap(size, size)
     }
 
-    fun sync(context: Context, palette: String) {
+    fun splashTheme(palette: String): Int = when (val shade = DotPalettes.iconFor(palette).id) {
+        "sky" -> R.style.LaunchSky
+        "bubblegum" -> R.style.LaunchBubblegum
+        "grape" -> R.style.LaunchGrape
+        "lime" -> R.style.LaunchLime
+        "sun" -> R.style.LaunchSun
+        "tangerine" -> R.style.LaunchTangerine
+        else -> launcherShades.getValue(shade)
+    }
+
+    private const val PREFIX = "app.dotshermes.Launcher_"
+
+    @Synchronized fun sync(context: Context, palette: String) {
         val pm = context.packageManager
-        val target = DotPalettes.iconFor(palette)
-        val changes = DotPalettes.all.mapNotNull { color ->
-            val component = ComponentName(context, "app.dotshermes.Launcher_${color.id}")
-            val enabled = when (pm.getComponentEnabledSetting(component)) {
-                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> color == DotPalettes.Sky
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
-                else -> false
-            }
-            if (enabled == (color == target)) null else component to
-                if (color == target) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        val shade = DotPalettes.iconFor(palette)
+        val suffix = if (shade.custom) "rgb_" + shade.id.drop(1).lowercase() else shade.id
+        val target = ComponentName(context, PREFIX + suffix)
+        // Query only enabled launchers. This also heals an interrupted pre-33 switch.
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName)
+        val active = pm.queryIntentActivities(intent, 0).mapNotNull {
+            val name = it.activityInfo.name
+            if (name.startsWith(PREFIX)) ComponentName(context, name) else null
+        }.toSet()
+        val changes = buildList {
+            if (target !in active) add(target to PackageManager.COMPONENT_ENABLED_STATE_ENABLED)
+            for (old in active - target) add(old to PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
         }
         if (changes.isEmpty()) return
         val flags = PackageManager.DONT_KILL_APP
@@ -51,9 +81,8 @@ internal object LauncherIcon {
                 PackageManager.ComponentEnabledSetting(component, state, flags)
             })
         } else {
-            // Always enable the replacement before disabling the previous launcher.
-            changes.sortedBy { it.second != PackageManager.COMPONENT_ENABLED_STATE_ENABLED }
-                .forEach { (component, state) -> pm.setComponentEnabledSetting(component, state, flags) }
+            // The replacement always comes first, so a launch target remains available.
+            changes.forEach { (component, state) -> pm.setComponentEnabledSetting(component, state, flags) }
         }
     }
 }

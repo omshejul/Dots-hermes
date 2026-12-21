@@ -1,10 +1,13 @@
 package app.dotshermes.places
 
 import android.app.Application
+import app.dotshermes.AppContainer
 import app.dotshermes.push.ChatSound
+import app.dotshermes.ui.theme.DotPalettes
 import android.app.NotificationManager
 import com.google.android.gms.location.Geofence
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -42,6 +45,10 @@ class PlacesTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val manager get() = app.getSystemService(NotificationManager::class.java)
     private val p = Point(18.1, 73.2)
+
+    @Before fun setup() {
+        AppContainer.init(app)
+    }
 
     @Test fun approximatePermissionAllowsViewingButNotPrecisePinning() {
         val coarse = android.Manifest.permission.ACCESS_COARSE_LOCATION
@@ -125,11 +132,13 @@ class PlacesTest {
     }
 
     @Test fun arrivalOnlyOnce() {
+        AppContainer.agents.theme.setPalette(DotPalettes.fromId("#275FD3"))
         val places = seed(false)
         places.deliver("test", Geofence.GEOFENCE_TRANSITION_EXIT, 123)
         assertEquals(0, manager.activeNotifications.size)
         places.deliver("test", Geofence.GEOFENCE_TRANSITION_DWELL, 124)
         assertEquals(1, manager.activeNotifications.size)
+        assertEquals(0xFF275FD3.toInt(), manager.activeNotifications.single().notification.color)
         assertTrue(places.rules().isEmpty())
         manager.cancelAll()
         places.deliver("test", Geofence.GEOFENCE_TRANSITION_DWELL, 125)
