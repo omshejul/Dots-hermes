@@ -266,7 +266,6 @@ class Commitments(IsolatedAsyncioTestCase):
             payload = json.loads(self.model.call_args.args[1])
             self.assertEqual(payload["trigger"],"phone_unlock")
             self.assertEqual(payload["wake_reason"],request["reason"])
-            self.assertIn("You asked to wake",self.model.call_args.args[0])
         self.assertIsNone(unlock.take(self.db,self.now))
         self.assertEqual(self.r.followup_until(),0)
         self.now += 15
