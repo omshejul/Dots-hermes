@@ -8,16 +8,24 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "sync-dots": "node scripts/sync-dots.mjs"
+    "sync-dots": "node scripts/sync-dots.mjs",
+    "test:rich": "node --test --test-concurrency=1 tests/rich.test.mjs"
   },
   "dependencies": {
+    "@jitl/quickjs-asmjs-mjs-release-sync": "0.32.0",
     "dompurify": "3.4.17",
+    "entities": "9.0.0",
+    "highlight.js": "11.13.0",
+    "katex": "0.19.1",
     "marked": "15.0.12",
     "preact": "10.29.8",
-    "qrcode-generator": "1.5.2"
+    "qrcode-generator": "1.5.2",
+    "quickjs-emscripten-core": "0.32.0"
   },
   "devDependencies": {
     "@preact/preset-vite": "2.10.5",
+    "esbuild": "0.25.12",
+    "playwright": "1.62.1",
     "typescript": "5.9.3",
     "vite": "6.4.5"
   }
