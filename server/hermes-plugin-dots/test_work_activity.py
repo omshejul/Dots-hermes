@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
-from . import adapter, delegation
+from . import adapter, delegation, heartbeat
 from .adapter import DotsAdapter, _History, ticket_context
 from .place_bridge import PlaceBridge
 
@@ -81,6 +81,24 @@ class WorkActivity(IsolatedAsyncioTestCase):
         self.assertEqual(self.a._activity_of("owner"), "idle")
         self.assertFalse(await self.a._working("original"))
         self.cancel.assert_not_called()
+
+    async def test_successful_launch_avoids_double_ack_but_allows_a_steered_reply(self):
+        await self.begin()
+        delegation.init(self.hist._db)
+        self.a.reminders.a = self.a
+        self.a.reminders.runner = NS(session_store=NS(peek_session_id=lambda _: "sid"))
+        with patch.object(heartbeat, "allowed", return_value=True), \
+             patch.object(delegation, "start", return_value=("thread", "run")):
+            reply = await self.a.places.call(dict(tool="delegate_work", owner_turn="original",
+                                                   kind="review", brief="Compare the class schedules"))
+        self.assertEqual(reply["status"], "acknowledged")
+        self.assertEqual(len(self.updates()), 1)
+        self.a._push.reset_mock()
+        await self.a.send("owner", "I’ll get back to you shortly.", metadata={"notify": True})
+        self.a._push.assert_not_awaited()
+        self.hist.add(dict(type="message", id="steer", chat="owner", role="user", text="How long is 3 hours?"))
+        await self.a.send("owner", "180 minutes.", metadata={"notify": True})
+        self.assertEqual(self.a._push.await_args.args[0]["text"], "180 minutes.")
 
     async def test_watchdog_covers_direct_work_and_respects_existing_preamble(self):
         with patch.object(adapter, "_WORK_DELAY", 0):

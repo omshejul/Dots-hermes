@@ -220,6 +220,7 @@ async def dispatch(r, turn, kind, brief, *, sequence=None, update=""):
         return {"status": "stale"}
     if automatic:
         return {"status": "pending", "job": job}
+    r.a._work_handoff = turn
     return {"status": "acknowledged", "job": job,
             "instruction": "I already showed the update. Results return automatically. End this turn with exactly [WORKING]."}
 

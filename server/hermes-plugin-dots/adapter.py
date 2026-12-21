@@ -807,6 +807,7 @@ class DotsAdapter(BasePlatformAdapter):
         self._work_return = None
         self._work_turn: Optional[str] = None
         self._work_ack: Optional[str] = None
+        self._work_handoff: Optional[str] = None
         self._work_timer: Optional[asyncio.Task] = None
         self._tool_started: dict[str, float] = {}  # tool event id -> monotonic start
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -2129,7 +2130,7 @@ class DotsAdapter(BasePlatformAdapter):
 
     def _end_work(self, *, cancel=False, reset=False) -> None:
         turn = self._work_turn
-        self._work_turn = self._work_ack = None
+        self._work_turn = self._work_ack = self._work_handoff = None
         if self._work_timer:
             self._work_timer.cancel()
             self._work_timer = None
@@ -2396,8 +2397,11 @@ class DotsAdapter(BasePlatformAdapter):
                 return SendResult(success=True)
             ident = await work.deliver(self.reminders, content)
             return SendResult(success=True, message_id=ident)
-        if chat == OWNER and content.strip() == "[WORKING]" and self._work_ack and self._quiet_work(chat):
-            return SendResult(success=True)
+        if chat == OWNER and self._work_ack and self._quiet_work(chat):
+            # The update already appeared. A steered user message still deserves its own answer.
+            if content.strip() == "[WORKING]" or (self._work_handoff == self._work_ack
+                                                   and self.places.private_turn(self._work_ack)):
+                return SendResult(success=True)
         if (self._agent_name == "Menaka" and chat == OWNER and
                 content.strip() == "Codex thread could not be resumed; starting a new one."):
             # Hermes already records this in its server log. It is not a chat reply.
