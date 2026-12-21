@@ -290,3 +290,53 @@ class Plans(IsolatedAsyncioTestCase):
         self.assertTrue(self.db.execute("SELECT 1 FROM work_jobs").fetchone())
         self.hist.clear_owner()
         self.assertFalse(self.db.execute("SELECT 1 FROM work_jobs").fetchone())
+
+    async def test_independent_assignments_share_a_heartbeat_and_survive_full_draft_slots(self):
+        self.context = {"calendar": []}
+        sources = ["chat:"+h.key(self.user("Plan the " + topic + " comparison"))
+                   for topic in ("rail", "museum", "hiking", "cooking")]
+        self.now += 600
+        self.db.executemany("INSERT INTO preparations VALUES (?,?,?,?,?)",
+                            [(f"task:{n}","brief",f"Existing {n}","Private",self.now) for n in range(3)])
+        def brief(home, text):
+            return dict(kind="review", brief="Outline options for " + text)
+        with patch.object(delegation, "owner_brief", side_effect=brief), \
+             patch.object(delegation, "start", return_value=("thread","run")) as launch, \
+             patch.object(delegation, "inspect", return_value=("pending","")) as poll:
+            await self.tick(delegate=[sources[0],sources[0],sources[1],"unknown"])
+            self.assertEqual(launch.call_count, 2)
+            self.assertEqual(json.loads(self.model.call_args.args[1])["can_prepare"], [])
+            self.now += 600
+            await self.tick(delegate=sources)
+            self.assertEqual(launch.call_count, 4)
+            self.assertEqual(set(json.loads(self.model.call_args.args[1])["can_delegate"]),set(sources[2:]))
+            poll.return_value = ("ready", "Options compared")
+            self.now += 600
+            job = self.db.execute("SELECT id FROM work_jobs ORDER BY checked,created LIMIT 1").fetchone()[0]
+            await self.tick(delegate=sources,prepare=dict(source="worker:"+job,kind="brief",title="New result",
+                                                         body="Comparison ready"))
+            self.assertIn("worker:"+job,i.drafts(self.db,self.now))
+            self.assertEqual(launch.call_count,4)
+            self.assertFalse(json.loads(self.model.call_args.args[1])["can_delegate"])
+        self.a.send.assert_not_called()
+        self.a._notify.assert_not_called()
+
+    async def test_unrelated_ready_or_uncertain_jobs_do_not_block_new_work(self):
+        self.context = {"calendar": []}
+        previous = self.user("Compare a previous project")
+        new = "chat:"+h.key(self.user("Compare three public walking guides"))
+        local = "chat:"+h.key(self.user("Draft a personal reading list"))
+        self.db.execute("""INSERT INTO work_jobs(id,turn,kind,created,state)
+                           VALUES ('old',?,'review',?,'unconfirmed')""",(previous,self.now))
+        self.now += 600
+        with patch.object(delegation,"owner_brief",return_value=dict(kind="research",brief="Compare walking guides")), \
+             patch.object(delegation,"start",return_value=("thread","run")) as launch:
+            await self.tick(delegate=[local,new],prepare=dict(source=local,kind="brief",title="Reading",body="List"))
+            launch.assert_called_once()
+            self.assertIn(local,i.drafts(self.db,self.now))
+            self.assertNotIn("chat:"+h.key(previous),json.loads(self.model.call_args.args[1])["can_delegate"])
+            self.db.execute("UPDATE work_jobs SET state='answered' WHERE turn=?",(new,))
+            other = "chat:"+h.key(self.user("Also compare the same public walking guides"))
+            self.now += 600
+            await self.tick(delegate=[other])
+            launch.assert_called_once()

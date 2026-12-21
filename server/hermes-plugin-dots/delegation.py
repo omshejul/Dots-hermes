@@ -182,9 +182,11 @@ async def dispatch(r, turn, kind, brief, *, sequence=None):
     now = int(time.time())
     digest = hashlib.sha256((kind+"\n"+" ".join(brief.casefold().split())).encode()).hexdigest()
     existing = db.execute("""SELECT id, state FROM work_jobs WHERE turn=? OR
-        (digest=? AND created>? AND state IN ('pending','unconfirmed','ready')) LIMIT 1""",
-                          (turn, digest, now-RETENTION)).fetchone()
+        (digest=? AND created>? AND (state IN ('pending','unconfirmed','ready') OR ?)) LIMIT 1""",
+                          (turn, digest, now-RETENTION, automatic)).fetchone()
     if existing:
+        if automatic:
+            return {"status": "duplicate"}
         return {"job": existing[0], "status": existing[1], "instruction": "Use status only. Do not resubmit."}
     job = uuid.uuid4().hex
     db.execute("INSERT INTO work_jobs(id,turn,kind,digest,created,state) VALUES (?,?,?,?,?,'unconfirmed')",
@@ -216,16 +218,13 @@ async def ready_jobs(db, now):
     return ready
 
 
-def opportunities(db, now, candidates, state, eligible):
-    # Only an owner's recent message can originate background work. Never an inbox excerpt.
-    if db.execute("""SELECT 1 FROM work_jobs WHERE created>? AND
-                     (turn LIKE 'chat:%' OR state IN ('pending','ready','unconfirmed'))""",
-                  (now-RETENTION,)).fetchone():
-        return []
+def opportunities(db, candidates, eligible):
+    # Background turns already use a chat source key. Interactive turns use the original ID.
     from .heartbeat import key
-    handled = {"chat:"+key(t) for t, in db.execute("SELECT turn FROM work_jobs")}
-    return [s for s in state["can_prepare"] if s in candidates and s in eligible
-            and s.startswith("chat:") and s not in handled]
+    handled = {t if t.startswith("chat:") else "chat:"+key(t)
+               for t, in db.execute("SELECT turn FROM work_jobs")}
+    handled.update(s for s, in db.execute("SELECT source FROM preparations WHERE source LIKE 'chat:%'"))
+    return [s for s in candidates if s.startswith("chat:") and s in eligible and s not in handled]
 
 
 def owner_brief(home, text):
@@ -245,12 +244,27 @@ No tools or actions. Output only the JSON object or null."""
 
 
 async def prepare(r, plan, opportunities, candidates, sequence):
-    """One bounded public lookup or private analysis, charged to the existing prep path."""
-    from .heartbeat import allowed
-    source = plan.get("delegate")
-    if not isinstance(source, str) or plan.get("prepare") or source not in opportunities or source not in candidates:
+    """Process each distinct eligible source once, rechecking usage and chat state between jobs."""
+    selected = plan.get("delegate")
+    if isinstance(selected, str):
+        selected = [selected]
+    if not isinstance(selected, list):
         return False
-    text = candidates[source]
+    draft = plan.get("prepare")
+    prepared = draft.get("source") if isinstance(draft, dict) else None
+    started = False
+    for source in opportunities:
+        if source not in selected or source == prepared or source not in candidates:
+            continue
+        if r.busy() or sequence != r.hist.seq:
+            break
+        if await prepare_one(r, source, candidates[source], sequence):
+            started = True
+    return started
+
+
+async def prepare_one(r, source, text, sequence):
+    from .heartbeat import allowed
     if not isinstance(text, str) or len(text.strip()) < 12 or PRIVATE.search(text) or "://" in text:
         return False
     if not await asyncio.to_thread(allowed):

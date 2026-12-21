@@ -80,12 +80,14 @@ def planning(db, candidates, active, now, *, context=()):
                 db.execute("UPDATE preparations SET title='',body='' WHERE source=?", (source,))
     ready = drafts(db, now)
     known = {row[0] for row in db.execute("SELECT source FROM preparations")}
-    # Preparing work is independent of reminder and notification quotas.
-    count, = db.execute("SELECT count(*) FROM preparations WHERE created>?", (now - DAY,)).fetchone()
-    eligible = [s for s in candidates if s.startswith(("task:", "chat:", "event:", "open:")) and s not in known]
-    eligible.extend(s for s in context if s not in known)
-    return dict(ready={k:v.splitlines()[0] for k,v in ready.items()},
-                can_prepare=eligible if count < 2 and len(ready) < 3 else [])
+    # Finishing delegated work never consumes or waits for a local draft slot.
+    count, = db.execute("SELECT count(*) FROM preparations WHERE created>? AND source NOT LIKE 'worker:%'",
+                        (now - DAY,)).fetchone()
+    local = count < 2 and sum(not s.startswith("worker:") for s in ready) < 3
+    eligible = [s for s in candidates if local and s.startswith(("task:", "chat:", "event:", "open:"))
+                and s not in known]
+    eligible.extend(s for s in context if s not in known and (local or s.startswith("worker:")))
+    return dict(ready={k:v.splitlines()[0] for k,v in ready.items()}, can_prepare=eligible)
 
 
 def record(db, plan, state, now):

@@ -241,7 +241,7 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
     state = initiative.planning(db, {**work, **candidates},
                                 active if isinstance(snapshot, TaskSnapshot) else None, now,
                                 context=[*finished, *inbox, *unlisted])
-    options = [] if catchup_only else delegation.opportunities(db, now, candidates, state, prep_sources)
+    options = [] if catchup_only else delegation.opportunities(db, candidates, prep_sources)
     existing = list(db.execute("SELECT title,due FROM tasks WHERE next IS NOT NULL ORDER BY due"))
     schedule = getattr(r.a, "heartbeat_schedule", None)
     remaining = 0 if catchup_only else max(0, min(remaining, 2))
