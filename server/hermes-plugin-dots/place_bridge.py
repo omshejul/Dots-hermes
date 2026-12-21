@@ -41,15 +41,32 @@ def report_fault(code):
         pass  # Diagnostics must never change a message decision.
 
 
+def safe_update(text: str) -> bool:
+    """Only plain, user-facing progress belongs in a private chat bubble or notification."""
+    return (isinstance(text, str) and 0 < len(text) <= 180 and text == text.strip() and text.isprintable()
+            and any(c.isalpha() for c in text)
+            and not re.search(
+                r"[@`<>\[\]{}_\\/]|www\.|\b[\w-]+\.[a-z]{2,}\b|\d{6}|(?:\d[ ().+-]*){10}|[a-z0-9=-]{32,}"
+                r"|\b(?:password|passcode|otp|pin code|secret|api|token|authorization|bearer|verification code|"
+                r"ticket code|booking (?:id|reference)|t3|codex|hermes|mcp|gpt|claude|backend|gateway|servers?|"
+                r"(?:sub[ -]?)?agents?|delegat\w*|workers?|threads?|tools?|jobs?|pipelines?|heartbeat|"
+                r"background (?:task|process)|handoff|dispatch\w*|exec|cli|shell|bash|vps)\b", text, re.I))
+
+
 def valid_work_request(args):
-    if args.keys() - {"tool", "owner_turn", "kind", "brief", "job"}:
+    if args.keys() - {"tool", "owner_turn", "kind", "brief", "job", "update", "continue_here"}:
         return False
     turn, kind = args.get("owner_turn"), args.get("kind")
     brief, job = args.get("brief", ""), args.get("job", "")
+    update, here = args.get("update", ""), args.get("continue_here", False)
     if not all(isinstance(value, str) for value in (turn, kind, brief, job)) or not turn.strip():
         return False
+    if type(here) is not bool or (update != "" and not safe_update(update)):
+        return False
+    if kind == "update":
+        return bool(update) and not (brief or job or here)
     if kind == "status":
-        return not brief and re.fullmatch(r"[0-9a-f]{32}", job) is not None
+        return not (brief or update or here) and re.fullmatch(r"[0-9a-f]{32}", job) is not None
     return kind in ("inbox", "research", "review") and not job and len(brief) <= 700 and bool(brief.strip())
 
 
@@ -183,6 +200,11 @@ class PlaceBridge:
                 turn = args["owner_turn"]
                 if not self.private_turn(turn):
                     return {"status": "stale"}
+                if args["kind"] == "update":
+                    sent = await self.adapter._working(turn, "", args["update"])
+                    if not sent or not self.private_turn(turn):
+                        return {"status": "stale"}
+                    return {"status": "acknowledged", "instruction": "Continue working here. Do not repeat the update."}
                 from .delegation import work
                 result = await work(self.adapter.reminders, args)
                 if self.private_turn(turn) and isinstance(result, dict):

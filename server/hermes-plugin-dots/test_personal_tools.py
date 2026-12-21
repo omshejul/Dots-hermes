@@ -70,6 +70,29 @@ class PersonalToolsTest(unittest.TestCase):
             client.settimeout.assert_called_once_with(85)
             client.sendall.assert_called_once()
 
+    def test_update_only_and_inline_result_options(self):
+        turn = "a" * 32
+        note = "I’m checking the show times. I’ll get back to you shortly."
+        with patch.object(tools, "_request", return_value={"status": "acknowledged"}) as request:
+            tools.delegate_work(turn, "update", update=note)
+            request.assert_called_once_with(dict(tool="delegate_work", owner_turn=turn, kind="update",
+                                                 update=note, brief="", job=""))
+            for kind in ("inbox", "research", "review"):
+                tools.delegate_work(turn, kind, brief="Find the booking", update=note, continue_here=True)
+                request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind=kind,
+                                                update=note, brief="Find the booking", job="", continue_here=True))
+            request.reset_mock()
+            for fields in (dict(), dict(update=note, job="b"*32), dict(update=note, brief="Check"),
+                           dict(update=note, continue_here=True), dict(update=" "),
+                           dict(update="I’ll check.\nI’ll get back."), dict(update=note + " " * 180 + "x"),
+                           dict(update="I delegated the work."), dict(update="The T3 worker will get back to you."),
+                           dict(update="I’ll check https://example.invalid"), dict(update="[WORKING]"),
+                           dict(update="I’ll check OTP 123456.")):
+                self.assertEqual(tools.delegate_work(turn, "update", **fields), {"status": "invalid"})
+            for fields in (dict(update=note), dict(continue_here=True)):
+                self.assertEqual(tools.delegate_work(turn, "status", job="b"*32, **fields), {"status": "invalid"})
+            request.assert_not_called()
+
     def test_private_consult_only_forwards_the_selected_fields(self):
         uid = "b" * 32
         with patch.object(tools, "technical_request", return_value={"status": "pending", "id": uid}) as request:

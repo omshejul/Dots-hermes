@@ -5,7 +5,7 @@ import subprocess
 import time
 from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from . import delegation as d, heartbeat
 
@@ -16,9 +16,10 @@ class Delegation(IsolatedAsyncioTestCase):
         self.addCleanup(self.db.close)
         d.init(self.db)
         self.places = NS(private_turn=Mock(return_value=True))
-        self.r = NS(db=self.db, a=NS(places=self.places))
+        self.r = NS(db=self.db, a=NS(places=self.places, _working=AsyncMock(return_value=True)),
+                    runner=NS(session_store=NS(peek_session_id=Mock(return_value=None))))
         self.args = dict(tool="delegate_work", kind="inbox", brief='Check the date for "pottery" class',
-                         owner_turn="turn-one", job="")
+                         owner_turn="turn-one", job="", continue_here=True)
         self.receipt = dict(threadId="scratch-thread", runId="run-one")
         self.finding = "Class moved to Saturday."
         self.allowed = self.enterContext(patch.object(heartbeat, "allowed", return_value=True))
@@ -34,6 +35,14 @@ class Delegation(IsolatedAsyncioTestCase):
             dict(role="user", runId="run-one", text=f"MENAKA-JOB {job}\nAssignment"),
             dict(role="assistant", runId="run-one", text=self.finding),
         ], error=None)
+
+    def test_existing_jobs_migrate_without_acquiring_auto_return(self):
+        self.db.execute("ALTER TABLE work_jobs DROP COLUMN return_session")
+        self.db.execute("INSERT INTO work_jobs (id,turn,state) VALUES ('old','previous','pending')")
+        d.init(self.db)
+        d.init(self.db)
+        self.assertEqual(self.db.execute("SELECT id,state,return_session FROM work_jobs").fetchall(),
+                         [("old","pending",None)])
 
     def test_start_uses_fixed_scratch_model_and_stdin_only(self):
         self.command.side_effect = self.cli
@@ -177,7 +186,7 @@ class Delegation(IsolatedAsyncioTestCase):
             self.assertEqual(self.db.execute("SELECT COUNT(*) FROM work_jobs").fetchone(), (0,))
 
     async def test_superseded_owner_does_not_consume_the_result(self):
-        self.places.private_turn.side_effect = [True, False]
+        self.places.private_turn.side_effect = [True, True, False]
         with patch.object(d, "start", return_value=("thread", "run")), \
              patch.object(d, "inspect", return_value=("ready",self.finding)):
             self.assertEqual(await d.work(self.r,self.args), {"status":"stale"})

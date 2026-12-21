@@ -32,8 +32,46 @@ class PrivateWorker(IsolatedAsyncioTestCase):
         self.assertEqual(await self.bridge.call(status), self.work.return_value)
         self.work.assert_awaited_with(self.adapter.reminders, status)
 
+    async def test_update_only_acknowledges_the_current_owner_once_without_dispatch(self):
+        note = "I’m checking the dates and will get back to you."
+        args = dict(self.args, kind="update", brief="", update=note)
+
+        async def acknowledge(turn, kind, text):
+            self.history.add(dict(type="message", role="agent", chat="owner", id="progress",
+                                  turn=turn, control=True, work_update=True, text=text))
+            return True
+
+        self.adapter._working = AsyncMock(side_effect=acknowledge)
+        result = await self.bridge.call(args)
+        self.assertEqual(result["status"], "acknowledged")
+        self.assertIn("Continue working", result["instruction"])
+        self.adapter._working.assert_awaited_once_with(self.turn, "", note)
+        self.work.assert_not_awaited()
+        self.history.add(dict(type="message", role="user", id="next", chat="owner"))
+        self.assertEqual((await self.bridge.call(args))["status"], "stale")
+        self.adapter._working.assert_awaited_once()
+
+    async def test_updates_recheck_turn_and_worker_acknowledgments_stay_with_worker(self):
+        note = "I’ll compare the options and get back to you."
+        inline = dict(self.args, update=note, continue_here=True)
+        self.adapter._working = AsyncMock(return_value=False)
+        self.work.return_value = {"status": "pending"}
+        self.assertEqual(await self.bridge.call(inline), self.work.return_value)
+        self.work.assert_awaited_once_with(self.adapter.reminders, inline)
+        self.adapter._working.assert_not_awaited()
+        args = dict(self.args, kind="update", brief="", update=note)
+        self.assertEqual((await self.bridge.call(args))["status"], "stale")
+
+        async def supersede(*_):
+            self.adapter._turns.clear()
+            return True
+        self.adapter._working.side_effect = supersede
+        self.assertEqual((await self.bridge.call(args))["status"], "stale")
+        self.work.assert_awaited_once()
+
     async def test_invalid_inputs_and_non_private_or_stale_turns_never_dispatch(self):
         for change in (dict(kind="unknown"), dict(brief="x"*701), dict(job="f"*32), dict(override=True),
+                       dict(update="I’ll call a backend tool"), dict(continue_here="yes"), dict(update=42),
                        dict(kind="status", job="no", brief=""), dict(owner_turn="earlier")):
             self.assertIn((await self.bridge.call(dict(self.args, **change)))["status"], ("invalid", "stale"))
         for change in (dict(role="agent"), dict(control=True), dict(text="  /command"),
