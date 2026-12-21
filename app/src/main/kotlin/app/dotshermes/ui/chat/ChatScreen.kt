@@ -139,6 +139,7 @@ import app.dotshermes.ui.calendarDate
 import app.dotshermes.ui.dayLabel
 import app.dotshermes.ui.rememberToday
 import app.dotshermes.data.model.ChatMessage
+import app.dotshermes.data.model.Sender
 import app.dotshermes.data.model.SubDot
 import app.dotshermes.ui.dot.DotSpecies
 import app.dotshermes.ui.theme.DotPalettes
@@ -409,9 +410,23 @@ fun ChatScreen(
     var composerHeightPx by remember { mutableIntStateOf(0) }
     val composerHeight = with(LocalDensity.current) { composerHeightPx.toDp() }
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-    val visible = canRead && focused && lifecycle == androidx.lifecycle.Lifecycle.State.RESUMED &&
+    val headerVisible = focused && lifecycle == androidx.lifecycle.Lifecycle.State.RESUMED &&
         menu == null && followUp == null && !roomSheetOpen && !attachmentsOpen && photo == null &&
         nav.browser == null && !selecting && nav.destination == null
+
+    val visible = canRead && headerVisible
+    val attention = remember(agent, activeChat) { PortraitAttention(scope) }
+    val receiveExpressions = visible && activeChat == MAIN_CHAT && state.room.isEmpty() &&
+        appearance.species == DotSpecies.Menaka
+    LaunchedEffect(repo, receiveExpressions, attention) {
+        if (receiveExpressions) repo?.replyExpressions?.collect { attention.reply(it) }
+    }
+    fun reactTo(message: ChatMessage, emoji: String) {
+        onReact(message.id, emoji)
+        if (message.sender == Sender.Agent && message.speaker == null && state.room.isEmpty()) {
+            attention.reaction(emoji, message.reactions[Sender.User])
+        }
+    }
 
     JumpToMessage(nav, timeline.rows, listState, headerHeightPx, cursor, more, online, onLoadOlder)
 
@@ -422,6 +437,7 @@ fun ChatScreen(
             Toast.makeText(context, "Please send this in shorter parts. Your draft is still here.", Toast.LENGTH_LONG).show()
             return
         }
+        attention.clear()
         committing = true
         val typed = draft
         val quote = reply
@@ -593,7 +609,7 @@ fun ChatScreen(
                                     onReply = ::beginReply,
                                     timeReveal = timeReveal,
                                     speakerLook = if (row.showSpeaker) lookFor(row.message) else null,
-                                    onReact = { emoji -> onReact(row.message.id, emoji) },
+                                    onReact = { emoji -> reactTo(row.message, emoji) },
                                     onApproval = { approved -> onApproval(row.message.id, approved) },
                                     onClarify = { response -> onClarify(row.message.id, response) },
                                     playback = voice.playback,
@@ -618,6 +634,15 @@ fun ChatScreen(
             if (selecting) SelectionBar(nav, selection, receipts != null, Modifier.onSizeChanged { headerHeightPx = it.height })
             else ChatHeader(
                 state.agentName, state.activity, connection, appearance, onOpenAgent,
+                animatePortrait = headerVisible && (canRead || connection?.demo == true),
+                cue = when {
+                    phase == DictationPhase.Recording -> DotMood.Listening
+                    attention.cue != null -> attention.cue
+                    state.activity != AgentActivity.Idle -> null
+                    !atLatest || listState.isScrollInProgress || draft.isNotEmpty() || reply != null ||
+                        !chatLoaded || activeChat != MAIN_CHAT || state.room.isNotEmpty() -> DotMood.Quiet
+                    else -> null
+                },
                 portraitTop, headerGlass, nav, Modifier.onSizeChanged { headerHeightPx = it.height },
                 updateState = updateState,
                 onUpdate = onUpdate,
@@ -707,7 +732,11 @@ fun ChatScreen(
                     Composer(
                         inputFocus = inputFocus,
                         draft = draft,
-                        onDraftChange = { edited = true; draft = it },
+                        onDraftChange = {
+                            if (it != draft && file == null) attention.typed()
+                            edited = true
+                            draft = it
+                        },
                         agentName = state.agentName,
                         onSend = { if (file == null) submit(it) else sendPhoto(file) },
                         voice = voice,
@@ -781,7 +810,7 @@ fun ChatScreen(
                     nav.delete(listOf(target.message))
                 }),
                 onDismiss = { menu = null },
-                onReact = { onReact(target.message.id, it) },
+                onReact = { reactTo(target.message, it) },
                 onReply = { beginReply(target.message) },
             )
         }
@@ -823,6 +852,8 @@ private fun ChatHeader(
     connection: ConnectionState.Connected?,
     appearance: DotAppearance,
     onOpenAgent: () -> Unit,
+    animatePortrait: Boolean,
+    cue: DotMood?,
     portraitTop: Dp,
     glass: GraphicsLayer,
     nav: ChatNavigation,
@@ -882,15 +913,17 @@ private fun ChatHeader(
                 verticalArrangement = Arrangement.spacedBy(-NameOverlap),
             ) {
                 val openProfile = Modifier.semantics { contentDescription = name }.clickable(onClick = onOpenAgent)
+                val mood = if (appearance.species == DotSpecies.Menaka && cue != null) cue else activity.toMood()
                 if (heroDots.size > 1) {
-                    HeroDots(heroDots, activeChat, activity.toMood(), PortraitSize, onSwitchDot, openProfile)
+                    HeroDots(heroDots, activeChat, mood, PortraitSize, onSwitchDot, openProfile, animatePortrait)
                 } else {
                     val portrait = Modifier.size(PortraitSize).shadow(3.dp, CircleShape)
                     val framed = if (appearance.species == DotSpecies.Menaka) portrait
                         else portrait.background(lerp(palette.base, Color.White, 0.5f))
                     ClayDot(
                         palette, framed.then(openProfile),
-                        mood = activity.toMood(), accessory = appearance.accessory, species = appearance.species,
+                        mood = mood, accessory = appearance.accessory, species = appearance.species,
+                        animatePortrait = animatePortrait,
                     )
                 }
                 Row(

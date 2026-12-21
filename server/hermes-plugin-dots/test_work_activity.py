@@ -37,6 +37,52 @@ class WorkActivity(IsolatedAsyncioTestCase):
     def updates(self):
         return [m for m in self.hist.page("owner", None, 80)[0] if m.get("work_update")]
 
+    async def test_expression_is_private_metadata_not_chat_or_push_text(self):
+        result = await self.a.send("owner", "You did it!\n[[expression:proud]]")
+        event = self.hist.get(result.message_id)
+        self.assertEqual((event["text"], event["expression"]), ("You did it!", "proud"))
+        self.a._push.assert_awaited_once_with(event)
+        self.a._notify.assert_called_once_with("message", result.message_id, event["text"], "owner")
+        await self.a.send("owner", "[[expression:warm]]")
+        self.assertEqual(self.hist.seq, 1)
+        self.a._push.assert_awaited_once()
+        self.a._notify.assert_called_once()
+        unknown = await self.a.send("owner", "Hello\n[[expression:unsupported]]")
+        self.assertEqual(self.hist.get(unknown.message_id)["text"], "Hello")
+        self.assertNotIn("expression", self.hist.get(unknown.message_id))
+
+    async def test_expression_stream_edits_and_replay(self):
+        tag = "[[expression:curious]]"
+        reply = await self.a.send("owner", "Why?\n[[exp▌")
+        self.assertEqual(self.hist.get(reply.message_id)["text"], "Why?")
+        for i in range(1, len(tag)):
+            await self.a.edit_message("owner", reply.message_id, "Why?\n" + tag[:i] + "▌")
+            frame = self.a._push.await_args.args[0]
+            self.assertEqual((frame["text"], frame.get("expression")), ("Why?", None))
+        revision = self.hist.revision
+        await self.a.edit_message("owner", reply.message_id, "Why?\n" + tag, finalize=True)
+        edited, = self.hist.changes(revision, self.hist.seq)
+        self.assertEqual((edited["text"], edited["expression"]), ("Why?", "curious"))
+        self.a._push.assert_awaited_with(dict(type="edit", id=reply.message_id, text="Why?",
+                                             final=True, expression="curious"))
+        await self.a.edit_message("owner", reply.message_id, "Another question", finalize=True)
+        self.assertIsNone(self.hist.get(reply.message_id).get("expression"))
+
+    async def test_expression_preserves_examples_and_other_speakers(self):
+        tag = "[[expression:amused]]"
+        example = "Sample\n```text\n" + tag
+        parse = self.a._reply_expression
+        for text in (example, example + "\n```", "Example: " + tag, "    " + tag, "[link](url)", "[SKIP]"):
+            self.assertEqual(parse("owner", text, streaming=True), (text, None))
+        text = example + "\n```\n" + tag
+        self.assertEqual(parse("owner", text, streaming=False), (example + "\n```", "amused"))
+        for literal in ("[", "[[", "[WORKING]", tag + " plus words"):
+            self.assertEqual(parse("owner", literal), (literal, None))
+        self.assertEqual(parse("owner", "Hi\n" + tag + "\n" + tag), ("Hi", "amused"))
+        self.assertEqual(parse("other", text, streaming=False), (text, None))
+        self.a._rooms["owner"] = ["other"]
+        self.assertEqual(parse("owner", text, streaming=False), (example + "\n```", None))
+
     async def test_fast_reply_keeps_normal_activity_and_never_acknowledges(self):
         event = await self.begin()
         timer = self.a._work_timer

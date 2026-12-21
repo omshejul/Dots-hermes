@@ -359,7 +359,7 @@ class WorkReturn:
         r.db.execute("UPDATE work_jobs SET state=?,return_session=NULL WHERE id=?", (state, self.job))
         return True
 
-    async def deliver(self, r, text):
+    async def deliver(self, r, text, *, expression=None):
         if not self.current(r):
             return
         text = text.strip()
@@ -374,6 +374,7 @@ class WorkReturn:
                     r"\b(?:T3|GPT[- ]?6|Luna|MCP|sub-?agents?|delegate_work|background worker)\b|\[(?:WORKING|SKIP)\]",
                     text, re.I)):
             text = "I can’t share those details safely in chat."
+            expression = None
         seq = r.hist.seq
         with r.db:
             r.db.execute("BEGIN IMMEDIATE")
@@ -382,7 +383,8 @@ class WorkReturn:
                     return
                 event = r.hist.add(dict(type="message", chat="owner", role="agent", work_result=True,
                                         final=True, id=uuid.uuid4().hex, reminder=True, reply_to=self.turn,
-                                        turn=self.turn, ts=int(time.time()*1000), text=text))
+                                        turn=self.turn, ts=int(time.time()*1000), text=text,
+                                        **({"expression": expression} if expression else {})))
             except BaseException:
                 r.hist.seq = seq
                 raise

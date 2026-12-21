@@ -34,6 +34,11 @@ import app.dotshermes.ui.ChatUiState
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.components.ProfilePortrait
 import app.dotshermes.ui.theme.DotPalettes
+import app.dotshermes.ui.dot.HairStyle
+import app.dotshermes.ui.dot.LocalHairStyle
+import app.dotshermes.ui.dot.PaperFace
+import app.dotshermes.ui.dot.PaperPose
+import androidx.compose.runtime.CompositionLocalProvider
 import app.dotshermes.ui.theme.DotsTheme
 import app.dotshermes.voice.Playback
 import java.io.File
@@ -54,17 +59,23 @@ import org.robolectric.annotation.GraphicsMode
 class HeaderGlassTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun chatAndSettingsMatchTheEnabledLauncherAcrossAccentChanges() {
+    @Test fun chatAndSettingsMatchTheEnabledLauncherAcrossAccentChanges() = comparePortraits(null)
+
+    @Test fun chatAndSettingsShowTheSameHairAcrossAccentChanges() = comparePortraits(HairStyle.Jasmine)
+
+    private fun comparePortraits(style: HairStyle?) {
         val app = RuntimeEnvironment.getApplication()
         AppContainer.init(app)
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
         var look by mutableStateOf(DotAppearance())
         rule.setContent {
             DotsTheme(look.palette, dark = look.zenMode) {
-                Box(Modifier.fillMaxSize()) {
-                    ChatScreen(ChatUiState(), ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->},
-                        {_,_->}, {}, VoiceControls(mutableStateOf(null), Playback(), { true }, {}, {}, {}, {_,_->}))
-                    ProfilePortrait("Menaka", look, 72.dp, Modifier.align(Alignment.Center).width(72.dp).testTag("profile"))
+                CompositionLocalProvider(LocalHairStyle provides style) {
+                    Box(Modifier.fillMaxSize()) {
+                        ChatScreen(ChatUiState(), ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->},
+                            {_,_->}, {}, VoiceControls(mutableStateOf(null), Playback(), { true }, {}, {}, {}, {_,_->}))
+                        ProfilePortrait("Menaka", look, 72.dp, Modifier.align(Alignment.Center).width(72.dp).testTag("profile"))
+                    }
                 }
             }
         }
@@ -76,17 +87,38 @@ class HeaderGlassTest {
             fun compare(node: SemanticsNodeInteraction) {
                 val bounds = node.fetchSemanticsNode().boundsInWindow
                 val size = bounds.width.toInt()
-                val icon = requireNotNull(app.getDrawable(entry.icon)).toBitmap(size, size)
+                val icon = if (style == null) requireNotNull(app.getDrawable(entry.icon)).toBitmap(size, size)
+                    else Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
+                        val portrait = requireNotNull(PaperFace.create(app, palette.id, size, style))
+                        portrait.draw(android.graphics.Canvas(this), PaperPose.Rest)
+                    }
                 // Ignore anti-aliased edges, the shadow and the overlapping name pill.
                 val radius = size / 2.0
+                var samples = 0
+                var totalError = 0
+                var outliers = 0
                 for (y in 0 until size - 10) for (x in 0 until size) {
                     val distance = hypot(x + 0.5 - radius, y + 0.5 - radius)
                     val actual = screen.getPixel(bounds.left.toInt() + x, bounds.top.toInt() + y)
                     if (distance < radius - 1) {
-                        assertEquals("${palette.id} at ($x,$y)", icon.getPixel(x, y), actual)
+                        val expected = icon.getPixel(x, y)
+                        if (style == null) assertEquals("${palette.id} at ($x,$y)", expected, actual)
+                        else {
+                            // HWUI can round the shader's filtered texture differently from a bitmap canvas.
+                            val error = listOf(0, 8, 16).maxOf { shift ->
+                                kotlin.math.abs(((actual shr shift) and 255) - ((expected shr shift) and 255))
+                            }
+                            samples++
+                            totalError += error
+                            if (error > 16) outliers++
+                        }
                     } else if (distance > radius + 2) {
                         assertNotEquals("Square corner at ($x,$y)", icon.getPixel(x, y), actual)
                     }
+                }
+                if (style != null) {
+                    val detail = "${palette.id} $size samples=$samples accumulated error=$totalError outliers=$outliers"
+                    assertTrue(detail, samples > 0 && totalError < 3 * samples && outliers * 50 < samples)
                 }
             }
             compare(rule.onNodeWithContentDescription("Menaka"))

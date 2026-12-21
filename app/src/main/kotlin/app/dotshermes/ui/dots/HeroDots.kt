@@ -62,6 +62,7 @@ fun HeroDots(
     size: Dp,
     onSwitch: (String) -> Unit,
     modifier: Modifier = Modifier,
+    animatePortrait: Boolean = false,
 ) {
     val index = dots.indexOfFirst { it.chat == current }.coerceAtLeast(0)
     val sizePx = with(LocalDensity.current) { size.toPx() }
@@ -128,6 +129,7 @@ fun HeroDots(
                             alpha = (1f - (1f - SideAlpha) * near) * (1f - far)
                         },
                     mood = if (i == index) mood else DotMood.Idle,
+                    animatePortrait = animatePortrait && i == index,
                     accessory = dot.look.accessory,
                     species = dot.look.species,
                 )

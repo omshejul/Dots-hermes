@@ -33,10 +33,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -138,6 +141,11 @@ class GatewayChatRepository(
     private fun <T> ofActive(pick: (ChatData) -> T): StateFlow<T> =
         combine(chats, _activeChat) { all, active -> pick(all[active] ?: ChatData()) }
             .stateIn(scope, SharingStarted.Eagerly, pick(ChatData()))
+
+    // Edits carry only the ID. Remember the latest live reply, never a row loaded from history.
+    private var liveReplyId: String? = null
+    private val _replyExpressions = MutableSharedFlow<String>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    internal val replyExpressions = _replyExpressions.asSharedFlow()
 
     internal val receipts = app.dotshermes.push.ChatReceipts(context, localAgent, scope)
     override val messages: StateFlow<List<ChatMessage>> =
@@ -1243,6 +1251,7 @@ class GatewayChatRepository(
             "main_cleared" -> {
                 val result = frame.optString("result")
                 if (result == "ok") {
+                    liveReplyId = null
                     expireTickets(clear = true)
                     lastSeq = maxOf(lastSeq, frame.getLong("seq"))
                     receipts.readThrough(MAIN_CHAT, frame.getLong("seq"))
@@ -1272,8 +1281,14 @@ class GatewayChatRepository(
                 val bytes = if (valid && data.isNotEmpty()) runCatching { Base64.getDecoder().decode(data) }.getOrNull() else null
                 request.result.complete(bytes?.takeIf { ticket == null || it.size.toLong() == ticket.size })
             }
-            "edit" -> updateWhere({ it.remoteId == frame.optString("id") }) {
-                it.copy(content = GatewayProtocol.textContent(frame))
+            "edit" -> {
+                val id = frame.optString("id")
+                val content = GatewayProtocol.textContent(frame)
+                updateWhere({ it.remoteId == id }) { it.copy(content = content) }
+                if (content.isFinal && id == liveReplyId) {
+                    liveReplyId = null
+                    emitReplyExpression(frame)
+                }
             }
             "reaction", "reaction_ack" -> {
                 if (frame.optString("type") == "reaction_ack") sentReactions.remove(frame.optString("client_id"))
@@ -1311,21 +1326,36 @@ class GatewayChatRepository(
         requestedChat?.takeIf { it in known }?.let(::selectChat)
     }
 
+    private fun emitReplyExpression(frame: JSONObject) {
+        if (!foreground || !shown || _activeChat.value != MAIN_CHAT || _serverAgent.value?.name != "Menaka") return
+        _replyExpressions.tryEmit((frame.opt("expression") as? String)?.takeIf { it.isNotBlank() } ?: "neutral")
+    }
+
     private fun incomingMessage(event: JSONObject, replay: Boolean = false) {
         if (event.optString("type") != "message" || event.optString("role") != "agent" ||
-            event.has("reminder_group") || event.optBoolean("reminder") || event.optBoolean("ticket") ||
-            event.optString("kind") == "takeover" ||
-            !event.optBoolean("final", true) || GatewayProtocol.speakerOf(event) != null) return
+            event.has("reminder_group") || event.optBoolean("ticket") ||
+            event.optString("kind") == "takeover" || GatewayProtocol.speakerOf(event) != null) return
+        val chat = GatewayProtocol.chatOf(event)
+        val reminder = event.optBoolean("reminder")
+        val authored = !reminder || (event.has("expression") &&
+            (event.optBoolean("work_result") || event.optBoolean("personal_check")))
+        val liveReply = authored && !replay && chat == MAIN_CHAT &&
+            event.optLong("seq") > lastSeq && !event.optBoolean("control")
+        if (liveReply) liveReplyId = event.optString("id")
+        if (event.has("final") && !event.optBoolean("final")) return
+        if (liveReply) emitReplyExpression(event)
+        if (reminder) return
         val body = event.optString("text").ifBlank {
             if (event.optString("kind") == "voice") "Voice message" else event.optString("name")
         }
-        if (GatewayProtocol.chatOf(event) == MAIN_CHAT && config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL)
+        if (chat == MAIN_CHAT && config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL)
             app.dotshermes.widget.TaskWidget.refresh(context)
-        receipts.incoming(GatewayProtocol.chatOf(event), event.optLong("seq"), body, replay = replay)
+        receipts.incoming(chat, event.optLong("seq"), body, replay = replay)
     }
 
     private fun onWelcome(frame: JSONObject) {
         val current = config ?: return
+        liveReplyId = null
         handshake?.cancel()
         revision = frame.optLong("revision")
         reactionReceipts = frame.optBoolean("reactions")

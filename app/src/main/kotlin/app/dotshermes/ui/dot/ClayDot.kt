@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -25,6 +26,7 @@ import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import app.dotshermes.LauncherIcon
@@ -39,7 +41,11 @@ import kotlin.math.sin
 import kotlin.random.Random
 import androidx.annotation.StringRes
 
-enum class DotMood { Idle, Thinking, Talking, Happy, Sleeping }
+enum class DotMood {
+    Idle, Quiet, Thinking, Talking, Happy, Sleeping, Listening, Keyboard, Loved,
+    Warm, Curious, Playful, Delighted, Surprised, Concerned, Sympathetic,
+    Proud, Relieved, Focused, Amused, Shy,
+}
 
 /** L'accessoire « signature » de chaque espèce (pétase, antenne, pousse) ou rien. */
 enum class DotAccessory { WingedCap, None }
@@ -55,13 +61,20 @@ private val WingLeftPivot = TransformOrigin(0.4003f, 0.3326f)
 private val WingRightPivot = TransformOrigin(0.5933f, 0.3094f)
 
 @Composable
-internal fun MenakaAvatar(palette: DotPalette, modifier: Modifier) {
+internal fun MenakaAvatar(palette: DotPalette, modifier: Modifier, mood: DotMood? = null) {
     val context = LocalContext.current
-    val portrait = remember(context, palette.id) {
+    val style = LocalHairStyle.current
+    val pose = key(palette.id, style) { mood?.let { rememberPaperPose(it) } }
+    val portrait = remember(context, palette.id, style, pose) {
         Modifier.drawWithCache {
-            val image = LauncherIcon.portrait(context, palette.id, size.minDimension.roundToInt().coerceAtLeast(1))
-                .asImageBitmap()
-            onDrawBehind { drawImage(image) }
+            val side = size.minDimension.roundToInt().coerceAtLeast(1)
+            val face = style?.let { PaperFace.create(context, palette.id, side, it) }
+            if (face == null) {
+                val image = LauncherIcon.portrait(context, palette.id, side).asImageBitmap()
+                onDrawBehind { drawImage(image) }
+            } else {
+                onDrawBehind { face.draw(drawContext.canvas.nativeCanvas, pose?.value ?: PaperPose.Rest) }
+            }
         }
     }
     Spacer(modifier.then(portrait))
@@ -80,9 +93,10 @@ fun ClayDot(
     accessory: DotAccessory = DotAccessory.WingedCap,
     showShadow: Boolean = true,
     species: DotSpecies = DotSpecies.Galet,
+    animatePortrait: Boolean = false,
 ) {
     if (species == DotSpecies.Menaka) {
-        MenakaAvatar(palette, modifier)
+        MenakaAvatar(palette, modifier, mood.takeIf { animatePortrait })
         return
     }
     val art = species.art

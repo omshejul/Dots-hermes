@@ -12,6 +12,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import app.dotshermes.ui.dot.HairStyle
+import app.dotshermes.ui.dot.LocalHairStyle
+import app.dotshermes.ui.rememberToday
 
 /** Palette du dot courant, déjà animée : changer de couleur fait glisser toute l'interface. */
 val LocalDotPalette = compositionLocalOf { DotPalettes.Tangerine }
@@ -52,7 +55,8 @@ fun DotsTheme(palette: DotPalette, dark: Boolean = false, content: @Composable (
         surfaceContainerLow = Ink.Grouped,
     )
 
-    CompositionLocalProvider(LocalDotPalette provides animated) {
+    val style = HairStyle.on(rememberToday(startHour = 6))
+    CompositionLocalProvider(LocalDotPalette provides animated, LocalHairStyle provides style) {
         MaterialTheme(colorScheme = scheme, typography = DotsTypography, content = content)
     }
 }

@@ -85,6 +85,42 @@ class DeliverySocketTest {
         server.shutdown()
     }
 
+    @Test fun expressionsFollowOnlyNewMainRepliesAndTheirFinalEdits() {
+        val expressions = LinkedBlockingQueue<String>()
+        scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            repo.replyExpressions.collect { expressions.add(it) }
+        }
+        fun reply(seq: Int) = agent().put("id", "reply-$seq").put("seq", seq).put("expression", "curious")
+        fun edit(seq: Int) = JSONObject().put("type", "edit").put("id", "reply-$seq")
+            .put("text", "Updated").put("final", true).put("expression", "warm")
+        fun expect(value: String) = assertEquals(value, expressions.poll(5, TimeUnit.SECONDS))
+
+        send(welcome().put("agent", "Menaka").put("agent_id", "owner").put("seq", 2)
+            .put("history", JSONArray().put(reply(2))))
+        send(edit(2))
+        send(reply(3).put("chat", "other"))
+        send(reply(4).put("speaker", "guest"))
+        send(reply(5).put("role", "user"))
+        send(reply(6).put("reminder", true))
+        send(reply(7).put("final", false))
+        send(edit(7).put("final", false))
+        send(edit(7).put("expression", "playful"))
+        expect("playful")
+
+        send(reply(8))
+        expect("curious")
+        send(reply(8))
+        send(edit(8).put("expression", JSONObject.NULL))
+        expect("neutral")
+        send(reply(9).apply { remove("expression") })
+        expect("neutral")
+        send(reply(10).put("reminder", true).put("work_result", true))
+        expect("curious")
+        send(reply(11).put("reminder", true).put("personal_check", true).put("expression", "concerned"))
+        expect("concerned")
+        assertTrue(repo.replyExpressions.replayCache.isEmpty())
+    }
+
     @Test fun onlyExplicitPrivateTicketsAreEligible() {
         fun expiry(event: JSONObject) = (GatewayProtocol.toMessage(event)!!.content as MessageContent.File).ticketUntil
         for ((name, mime) in listOf("Ticket.pdf" to "application/pdf", "Ticket.png" to "image/png", "Ticket.jpg" to "image/jpeg")) {

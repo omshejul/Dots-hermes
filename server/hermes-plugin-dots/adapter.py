@@ -173,6 +173,8 @@ TAKEOVER_TIMEOUT_S = 15 * 60
 _HIDDEN_TOOLS = frozenset({"clarify"})
 _WORK_TOOL = re.compile(r"delegate_work|delegate_task|work_update|work_progress|technical_consult", re.I)
 _WORK_DELAY = 45
+_EXPRESSIONS = frozenset(("neutral warm curious playful delighted surprised concerned sympathetic "
+                          "proud relieved focused amused shy").split())
 
 
 def _now_ms() -> int:
@@ -2394,15 +2396,49 @@ class DotsAdapter(BasePlatformAdapter):
 
     # -- Outbound --------------------------------------------------------------------------------
 
+    def _reply_expression(self, chat: str, text: str, *, streaming: bool = False) -> tuple[str, Optional[str]]:
+        """Extract a final portrait cue without exposing partial lines in streamed replies."""
+        if chat != OWNER or self._agent_name != "Menaka" or "[" not in text:
+            return text, None
+        prefix = "[[expression:"
+        visible, expression, fence = [], None, ""
+        lines = text.rstrip(" \t\n\r▌▍█").splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            # A literal example stays visible even before its closing fence streams in.
+            block = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
+            if block:
+                run, tail = block.groups()
+                if not fence:
+                    fence = run
+                elif run.startswith(fence) and not tail.strip():
+                    fence = ""
+            elif not fence and not line.startswith(("    ", "\t")):
+                tag = line.strip().lower()
+                last = i == len(lines) - 1
+                if tag.startswith(prefix) and "]]" not in tag[:-1]:
+                    name = tag[len(prefix):-2].strip() if tag.endswith("]]") else None
+                    if last and name in _EXPRESSIONS and chat not in self._rooms:
+                        expression = name
+                    continue
+                if last and tag and prefix.startswith(tag) and (streaming or len(tag) >= 3):
+                    continue
+            visible.append(line)
+        if len(visible) == len(lines):
+            return text, None
+        return "".join(visible).rstrip(), expression
+
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
         chat = self._known(chat_id)
+        content, expression = self._reply_expression(chat, content, streaming=content.rstrip().endswith(("▌", "▍", "█")))
+        if not content.strip():
+            return SendResult(success=True)
         work = getattr(self, "_work_return", None)
         if chat == OWNER and work and self._turns.get(OWNER) == work.message_id:
             # Hermes marks final text with notify. Ignore its tool preambles and diagnostics.
             if not (metadata or {}).get("notify"):
                 return SendResult(success=True)
-            ident = await work.deliver(self.reminders, content)
+            ident = await work.deliver(self.reminders, content, expression=expression)
             return SendResult(success=True, message_id=ident)
         if chat == OWNER and getattr(self, "_work_ack", None) and self._quiet_work(chat):
             # The update already appeared. A steered user message still deserves its own answer.
@@ -2424,6 +2460,7 @@ class DotsAdapter(BasePlatformAdapter):
         event = self._history.add({
             "type": "message", "id": uuid.uuid4().hex, "role": "agent", "turn": self._turns.get(chat), "chat": chat,
             "text": content[:MAX_MESSAGE_LENGTH], "ts": _now_ms(), "final": True,
+            **({"expression": expression} if expression else {}),
             # Android skips socket/replay previews for reminder events. Only FCM carries a generic preview.
             **({"personal_check": True, "reminder": True} if metadata and metadata.get("personal_check") is True else {}),
         })
@@ -2436,13 +2473,17 @@ class DotsAdapter(BasePlatformAdapter):
         return SendResult(success=True, message_id=event["id"])
 
     async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult:
-        if self._history.update(message_id, text=content[:MAX_MESSAGE_LENGTH], final=finalize) is None:
-            return SendResult(success=False, error="Unknown message")
         chat = self._known(chat_id)
+        body, expression = self._reply_expression(chat, content, streaming=not finalize)
+        if not body and content:
+            body = (self._history.get(message_id) or {}).get("text", "")
+        fields = dict(text=body[:MAX_MESSAGE_LENGTH], final=finalize, expression=expression)
+        if self._history.update(message_id, **fields) is None:
+            return SendResult(success=False, error="Unknown message")
         # A room speaker's last edit is not the end of the debate: its room keeps "typing" until the next one.
         if not self._quiet_work(chat):
             await self._set_activity(chat, "idle" if finalize and not self._room_parts(chat) else "typing")
-        await self._push({"type": "edit", "id": message_id, "text": content[:MAX_MESSAGE_LENGTH], "final": finalize})
+        await self._push({"type": "edit", "id": message_id, **fields})
         return SendResult(success=True, message_id=message_id)
 
     async def _send_exec_approval_prompt(self, prompt) -> SendResult:

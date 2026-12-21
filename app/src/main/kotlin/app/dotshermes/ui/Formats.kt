@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import app.dotshermes.R
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Date
@@ -39,17 +40,23 @@ fun formatDate(at: Instant, skeleton: String, zone: ZoneId = ZoneId.systemDefaul
     return DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, skeleton), locale).format(at.atZone(zone))
 }
 
-/** Refresh relative labels at midnight and on returning from the background. */
+// Use wall time, including on days when the clock moves for daylight saving.
+internal fun localDay(now: LocalDateTime, startHour: Int): LocalDate =
+    if (now.hour < startHour) now.toLocalDate().minusDays(1) else now.toLocalDate()
+
+/** Date labels roll over at midnight. Her portrait gets a fresh day at 06:00. */
 @Composable
-internal fun rememberToday(): LocalDate {
+internal fun rememberToday(startHour: Int = 0): LocalDate {
+    fun current() = localDay(LocalDateTime.now(), startHour)
     val context = LocalContext.current
-    var today by remember { mutableStateOf(LocalDate.now()) }
-    LifecycleStartEffect(context) {
-        today = LocalDate.now()
+    var today by remember(startHour) { mutableStateOf(current()) }
+    LifecycleStartEffect(context, startHour) {
+        today = current()
         val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) { today = LocalDate.now() }
+            override fun onReceive(context: Context, intent: Intent) { today = current() }
         }
         val changes = IntentFilter(Intent.ACTION_DATE_CHANGED).apply {
+            if (startHour != 0) addAction(Intent.ACTION_TIME_TICK)
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
         }
