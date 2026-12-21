@@ -86,7 +86,7 @@ private val mathCommands = """
 """.trim().split(Regex("""\s+""")).toSet()
 
 private val commands = Regex("""\\([a-zA-Z]+|.)""")
-private val environment = Regex("""\\(?:begin|end)\{(?:[pbvBV]?matrix|cases|aligned|gathered)}""")
+private val environment = Regex("""\\(?:begin|end)\{(?:[pbvBV]?matrix|cases|aligned|gathered)\}""")
 
 internal fun safeEquation(tex: String): Boolean {
     if (tex.isBlank() || tex.length > 1024 || "^^" in tex || '%' in tex) return false
