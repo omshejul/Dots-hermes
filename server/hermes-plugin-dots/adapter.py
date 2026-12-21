@@ -742,7 +742,7 @@ def ticket_context(adapter, event):
              and m.get("mime") in ("application/pdf", "image/jpeg", "image/png")
              and not any(m.get(k) for k in ("room", "speaker", "control"))]
     refs = [dict(id=m["id"], mime=m["mime"], ts=m["ts"], quoted=m["id"] == event.get("reply_to"))
-            for m in files if m in files[-5:] or m["id"] == event.get("reply_to")]
+            for m in files if m in files[-10:] or m["id"] == event.get("reply_to")]
     return "Private references for present_ticket only. Never display. " + json.dumps(
         dict(owner_turn=event["id"], chat_files_oldest_first=refs))
 

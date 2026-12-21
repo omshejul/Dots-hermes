@@ -149,8 +149,9 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
     candidates = {}
     db.execute("CREATE TABLE IF NOT EXISTS heartbeat_seen(id TEXT PRIMARY KEY, sent INTEGER)")
     held = initiative.pending_questions(db, now)
+    closed = {s for s, in db.execute("SELECT source FROM decisions WHERE closed=1")}
     inbox = {s: text for s, text in results.get("inbox_context", {}).items()
-             if s.partition(":")[2] not in seen}
+             if s not in closed and s.partition(":")[2] not in seen}
     unlisted = results.get("unlisted", {})
     active = {}
     snapshot = results.get("tasks")
@@ -173,7 +174,9 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
         for flag, ident, text in results.get(name, [])[:8]:
             if ident in seen or ident in results.get("conflicts", ()) or (name != "delegated" and flag):
                 continue
-            candidates[name+":"+ident] = text[:300]
+            ref = name+":"+ident
+            if ref not in held and ref not in closed:
+                candidates[ref] = text[:300]
     chat, lookback, eligible, replies = [], [], {}, {}
     db.execute("DELETE FROM commitments WHERE state IN ('completed','no_longer_relevant') AND changed<=?", (now-86400,))
     topics = commitments.snapshot(db, now, closed=True)
@@ -808,7 +811,7 @@ async def tick(r):
     # Overlap short collection races. Recheck held items against current inbox replies before asking.
     cursors = {k:t-180 for k,t in db.execute("SELECT source,checked FROM inbox_cursor")}
     held = {s for s, in db.execute(
-            "SELECT source FROM decisions WHERE asked=0 AND expires>?", (now,))}
+            "SELECT source FROM decisions WHERE closed=0 AND expires>?", (now,))}
     collected = now
     results = await asyncio.to_thread(collect, r.home, datetime.fromtimestamp(now, IST), cursors, seen, held)
     log.info("Menaka heartbeat checked %s", ",".join(results))
@@ -841,12 +844,13 @@ async def tick(r):
             if reason:
                 return
         seen.update(row[0] for row in db.execute("SELECT id FROM heartbeat_seen"))
-        seen.update(s.partition(":")[2] for s, in db.execute(
-            "SELECT source FROM decisions WHERE asked=0 AND expires>?", (now,)))
         if r.busy() or seq != r.hist.seq:
             if hasattr(r.a, "heartbeat_schedule"):
                 r.a.heartbeat_schedule.decide(10)
             return
+    if not urgent_item:
+        # Never resurrect held or retired decisions as casual alerts, even in a batch.
+        seen.update(s.partition(":")[2] for s, in db.execute("SELECT source FROM decisions"))
     if not urgent_item and any(now - m.get("ts", 0)/1000 < 180 for m in recent if m.get("type") == "message"):
         return
     count, last = db.execute("SELECT sum(sent>=?),max(sent) FROM nudges WHERE casual=1",

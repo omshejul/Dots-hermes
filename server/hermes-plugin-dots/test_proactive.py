@@ -133,6 +133,24 @@ class Plans(IsolatedAsyncioTestCase):
         self.hist.clear_owner()
         self.assertFalse(i.pending_questions(self.db,self.now))
 
+    async def test_dropped_or_expired_question_does_not_return_as_a_generic_nudge(self):
+        await self.tick(decision=dict(self.decision,ask_now=False))
+        await self.tick(drop_questions=[self.key])
+        self.a.send.assert_not_called()
+        self.now += 300
+        other = "gmail:" + h.key("another")
+        self.context.update(gmail=[(False,other[6:],"Expired alert")], inbox_context={other:"Movie?"})
+        await self.tick(decision=dict(self.decision,source=other,ask_now=False,until="2030-01-05T16:10"))
+        self.now += 600
+        self.context["gmail"].append((False,"unrelated","Separate item"))
+        await self.tick(reminders=[dict(source=other,title="Old plan",at="2030-01-05T17:00")])
+        self.assertFalse(self.db.execute("SELECT * FROM tasks").fetchall())
+        self.assertFalse(i.pending_questions(self.db,self.now))
+        self.a.send.assert_awaited_once_with("owner","Separate item")
+        self.context["whatsapp"]=[(True,self.key[9:],"Urgent change")]
+        await self.tick()
+        self.a.send.assert_awaited_with("owner","Urgent change")
+
     async def test_urgent_alert_can_supersede_held_question(self):
         await self.tick(decision=dict(self.decision,ask_now=False))
         self.context["whatsapp"]=[(True,self.key[9:],"Urgent change")]

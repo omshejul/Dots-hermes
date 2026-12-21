@@ -21,7 +21,7 @@ def init(db):
         source TEXT PRIMARY KEY, kind TEXT, title TEXT, body TEXT, created INTEGER)""")
     db.execute("CREATE TABLE IF NOT EXISTS inbox_cursor(source TEXT PRIMARY KEY, checked INTEGER)")
     db.execute("""CREATE TABLE IF NOT EXISTS decisions(
-        source TEXT PRIMARY KEY, question TEXT, expires INTEGER, asked INTEGER DEFAULT 0)""")
+        source TEXT PRIMARY KEY, question TEXT, expires INTEGER, closed INTEGER DEFAULT 0)""")
 
 
 def clear(db):
@@ -146,8 +146,11 @@ def response_windows(history, now):
 
 def pending_questions(db, now):
     """A question may wait for a quieter check. Retain no original inbox text."""
-    db.execute("DELETE FROM decisions WHERE expires<=?", (now,))
-    return dict(db.execute("SELECT source,question FROM decisions WHERE asked=0 ORDER BY expires"))
+    # Keep only the digest through the separate inbox summary's retention window.
+    db.execute("DELETE FROM decisions WHERE closed=1 AND expires<=?", (now,))
+    db.execute("UPDATE decisions SET closed=1, question='', expires=? WHERE closed=0 AND expires<=?",
+               (now+DAY, now))
+    return dict(db.execute("SELECT source,question FROM decisions WHERE closed=0 ORDER BY expires"))
 
 
 async def decide(r, plan, sources, pending, now, can_ask):
@@ -158,7 +161,8 @@ async def decide(r, plan, sources, pending, now, can_ask):
     if isinstance(dropped, list):
         for source in dropped:
             if isinstance(source, str) and source in pending:
-                db.execute("DELETE FROM decisions WHERE source=? AND asked=0", (source,))
+                db.execute("UPDATE decisions SET closed=1, question='', expires=? WHERE source=? AND closed=0",
+                           (now+DAY, source))
                 pending.pop(source)
     item = plan.get("decision")
     if not isinstance(item, dict):

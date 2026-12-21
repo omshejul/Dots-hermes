@@ -88,6 +88,7 @@ async def album(adapter, frame, origin=None):
             raw_message={"type": "file"},
             timestamp=datetime.now(tz=UTC),
             channel_prompt=adapter._channel_prompt("owner"),
-            channel_context=ticket_context(adapter, prepared[-1][1]),
+            channel_context=ticket_context(adapter, dict(prepared[-1][1], text=caption,
+                                                          reply_to=prepared[0][1].get("reply_to"))),
         )
     )
