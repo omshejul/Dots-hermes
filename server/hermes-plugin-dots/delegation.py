@@ -337,7 +337,10 @@ class WorkReturn:
         return "work-" + self.job
 
     def current(self, r):
-        return (r.a._work_return is self and r.a._turns.get("owner") == self.message_id
+        # Reconsider a still-undelivered result after newer owner input gets its own turn.
+        later = r.hist.after("owner", self.seq, 64)
+        return (len(later) < 64 and not any(e["type"] == "message" and e.get("role") == "user" for e in later)
+                and r.a._work_return is self and r.a._turns.get("owner") == self.message_id
                 and "owner" not in r.a._rooms and _current(r, self.turn, self.session) is not None
                 and r.db.execute("""SELECT 1 FROM work_jobs WHERE id=? AND turn=? AND return_session=?
                                     AND state IN ('ready','failed') AND created>?""",

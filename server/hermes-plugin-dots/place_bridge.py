@@ -379,7 +379,7 @@ class PlaceBridge:
             # Only this return may use its original reference. A new message during
             # verification invalidates the card, even if the worker finished earlier.
             following = hist.after("owner", work.seq, 64)
-            return (work.turn == turn and work.current(a.reminders) and not self.review and len(following) < 64
+            return (work.turn == turn and work.current(a.reminders) and not self.review
                     and not any(e["type"] in ("message", "approval", "clarify") for e in following))
 
         if not authorized():

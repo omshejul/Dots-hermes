@@ -34,6 +34,14 @@ def install(runner):
         if (getattr(source.platform, "value", None) != "dots" or event.internal
                 or event.get_command() or runner._effective_busy_input_mode(source) != "steer"):
             return await original(event, source, session_key, adapter)
+        # A lookup return has a single delivery receipt (possibly already a ticket).
+        # Keep a person’s next message on its own turn instead of folding it into that receipt.
+        target = adapter
+        if target is None and hasattr(runner, "_delivery_adapter_for"):
+            target = runner._delivery_adapter_for(source)
+        if getattr(source, "chat_id", None) == "owner" and getattr(target, "_work_return", None):
+            runner._queue_or_replace_pending_event(session_key, event)
+            return True, None
         kind = event.message_type.value
         if kind not in ("text", "voice") or (kind == "text" and event.media_urls):
             return True, "Could you send that attachment again once I’m done?"

@@ -39,6 +39,18 @@ class Steering(IsolatedAsyncioTestCase):
         self.session.request_steer.assert_called_once()
         self.original.assert_not_awaited()
 
+    async def test_message_during_private_return_retains_its_own_turn(self):
+        self.source.chat_id = "owner"
+        target = NS(_work_return=object())
+        self.runner._delivery_adapter_for = Mock(return_value=target)
+        self.runner._queue_or_replace_pending_event = Mock()
+        self.assertEqual(await self.send(), (True, None))
+        self.runner._queue_or_replace_pending_event.assert_called_once_with("key", self.event)
+        self.session.request_steer.assert_not_called()
+        target._work_return = None
+        self.assertEqual(await self.send(), (True, None))
+        self.session.request_steer.assert_called_once()
+
     async def test_no_active_turn(self):
         self.runner._peek_session_state = lambda key: None
         handled, warning = await self.send()

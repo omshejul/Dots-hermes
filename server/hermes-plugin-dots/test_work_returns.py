@@ -300,6 +300,25 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.assertEqual(self.results(), [])
         self.a._notify.assert_called_once()
 
+    async def test_question_arriving_as_a_ticket_commits_keeps_its_own_reply(self):
+        await self.request_work()
+        await d.return_one(self.r)
+        self.assertTrue(self.a._work_return.finish(self.r))
+        self.hist.add(dict(type="message", id="next", chat="owner", role="user", text="How many minutes?"))
+        human = NS(message_id="next", source=self.event.source, internal=False)
+        self.a._work_handoff = None
+        self.a._agent_name = "Menaka"
+        self.r.flush_actions = AsyncMock()
+        # Hermes sometimes drains the user question in-band before completing the wake.
+        await self.a.on_processing_start(human)
+        self.assertIsNone(self.a._work_return)
+        await self.a.send("owner", "180 minutes.", metadata={"notify": True})
+        await self.a.on_processing_complete(human, "success")
+        await self.a.on_processing_complete(self.event, "success")
+        last = self.hist.page("owner", None, 1)[0][-1]
+        self.assertEqual((last["turn"], last["text"]), ("next", "180 minutes."))
+        self.assertFalse(last.get("work_result"))
+
     async def test_new_input_during_verification_invalidates_ticket(self):
         await self.request_work()
         await d.return_one(self.r)

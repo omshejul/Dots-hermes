@@ -2226,6 +2226,9 @@ class DotsAdapter(BasePlatformAdapter):
             self._turns[OWNER] = work.message_id
             await self._set_activity(OWNER, "thinking")
             return
+        if chat == OWNER and work and not event.internal:
+            # Hermes can start the queued human turn before the outer completion hook.
+            self._work_return = None
         # Room turns are synthetic messages: their turn stays the owner's question, nothing to mark read.
         if event.message_id and event.message_id not in self._room_waiters:
             if chat == OWNER and self._agent_name == "Menaka":
