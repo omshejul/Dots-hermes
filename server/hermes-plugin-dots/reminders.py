@@ -670,11 +670,9 @@ class Reminders:
             context = [(m.get("role"), m.get("text", "")[:220]) for m in messages[-6:]
                        if not any(m.get(k) for k in ("room", "speaker", "control", "ticket"))]
             try:
-                import yaml
                 from .reminder_voice import compose
 
-                model = yaml.safe_load((self.home / "config.yaml").read_text())["model"]["default"]
-                body = await asyncio.to_thread(compose, title, context, model, self.home / "codex/auth.json")
+                body = await asyncio.to_thread(compose, title, context, self.home / "codex/auth.json")
             except Exception as exc:
                 log.warning("Reminder composer unavailable (%s)", type(exc).__name__)
                 body = "SKIP"

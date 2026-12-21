@@ -169,7 +169,7 @@ class Plans(IsolatedAsyncioTestCase):
         payload = json.loads(self.model.call_args.args[1])
         self.assertIn("Compare venues",str(payload))
         self.assertNotIn("SECRET",str(payload))
-        self.assertIn(self.key,payload["can_prepare"])
+        self.assertIn(next(iter(payload["inbox"])),payload["can_prepare"])
         self.assertIn("A is nearer.",str(i.drafts(self.db,self.now)))
         self.assertEqual(dict(self.db.execute("SELECT * FROM inbox_cursor")),{"gmail":self.now})
 
@@ -182,7 +182,9 @@ class Plans(IsolatedAsyncioTestCase):
         self.now += 300
         await self.tick()
         payload = json.loads(self.model.call_args.args[1])
-        self.assertIn("chat:"+h.key(latest),payload["sources"])
+        self.assertIn(payload["lookback"][-1][1],payload["sources"])
+        self.assertEqual(payload["lookback"][-1][2], "99")
+        self.assertNotIn(h.key(latest), self.model.call_args.args[1])
         self.assertIn("Today",str(payload["sources"]))
         self.assertEqual(len(payload["lookback"]),100)
 
@@ -230,7 +232,8 @@ class Plans(IsolatedAsyncioTestCase):
              patch.object(delegation, "start", return_value=("thread","run")) as launch:
             await self.tick(delegate=source,decision=dict(self.decision,ask_now=False))
             self.assertIn(self.key, i.pending_questions(self.db,self.now))
-            self.assertIn(source, json.loads(self.model.call_args.args[1])["can_delegate"])
+            payload = json.loads(self.model.call_args.args[1])
+            self.assertIn(payload["lookback"][0][1], payload["can_delegate"])
             launch.assert_called_once()
             brief.assert_called_once_with(self.home, "I have a project management interview this weekend")
             job = launch.call_args.args[0]
@@ -304,11 +307,13 @@ class Plans(IsolatedAsyncioTestCase):
              patch.object(delegation, "inspect", return_value=("pending","")) as poll:
             await self.tick(delegate=[sources[0],sources[0],sources[1],"unknown"])
             self.assertEqual(launch.call_count, 2)
-            self.assertCountEqual(json.loads(self.model.call_args.args[1])["can_prepare"], sources)
+            payload = json.loads(self.model.call_args.args[1])
+            self.assertCountEqual(payload["can_prepare"], [row[1] for row in payload["lookback"]])
             self.now += 600
             await self.tick(delegate=sources)
             self.assertEqual(launch.call_count, 4)
-            self.assertEqual(set(json.loads(self.model.call_args.args[1])["can_delegate"]),set(sources[2:]))
+            payload = json.loads(self.model.call_args.args[1])
+            self.assertCountEqual(payload["can_delegate"], [row[1] for row in payload["lookback"][2:]])
             poll.return_value = ("ready", "Options compared")
             self.now += 600
             job = self.db.execute("SELECT id FROM work_jobs ORDER BY checked,created LIMIT 1").fetchone()[0]
@@ -333,7 +338,8 @@ class Plans(IsolatedAsyncioTestCase):
             await self.tick(delegate=[local,new],prepare=dict(source=local,kind="brief",title="Reading",body="List"))
             launch.assert_called_once()
             self.assertIn(local,i.drafts(self.db,self.now))
-            self.assertNotIn("chat:"+h.key(previous),json.loads(self.model.call_args.args[1])["can_delegate"])
+            payload = json.loads(self.model.call_args.args[1])
+            self.assertNotIn(payload["lookback"][0][1], payload["can_delegate"])
             self.db.execute("UPDATE work_jobs SET state='answered' WHERE turn=?",(new,))
             other = "chat:"+h.key(self.user("Also compare the same public walking guides"))
             self.now += 600

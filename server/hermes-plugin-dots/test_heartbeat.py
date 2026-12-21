@@ -85,6 +85,50 @@ class Check(IsolatedAsyncioTestCase):
         await h.plan(self.r, {}, [], now)
         self.assertNotIn("routines", h.json.loads(reply.call_args.args[1]))
 
+    def test_short_keys_never_replace_evidence_or_human_text(self):
+        chat, task, mail = [kind + ":" + h.key(kind) for kind in ("chat", "task", "gmail")]
+        evidence = [["tomorrow", chat, task], ["today", "Menaka", "chat:1"]]
+        data = dict(sources={chat: "see lookback", task: [chat, ""]}, ready={task: "title"},
+                    context_only={}, worker_results={}, work_review_unlisted={}, inbox={mail: "Hi"},
+                    held_questions={mail: "Reply?"}, lookback=evidence, can_delegate=[chat],
+                    can_prepare=[task, chat, mail], can_catch_up=[chat], update_sources=[chat])
+        payload, originals = h._planner_input(**data)
+        compact = h.json.loads(payload)
+        self.assertLess(len(payload), len(h.json.dumps(data)))
+        self.assertEqual(compact["lookback"][0][2], task)
+        self.assertEqual(compact["lookback"][1], evidence[1])
+        t, c, m = compact["can_prepare"]
+        self.assertEqual(compact["sources"][t][0], chat)
+        self.assertIn(m, compact["held_questions"])
+        self.assertEqual(compact["lookback"][0][1], c)
+        self.assertEqual(compact["update_sources"], [c])
+        self.assertEqual(compact["can_catch_up"], [c])
+        self.assertEqual(originals, {t:task, c:chat, m:mail})
+        raw = dict(delegate=[c], retire=[t], drop_questions=[m], prepare=dict(source=t, body=t),
+                   decision=dict(source=m, question=c), updates=[dict(source=c, id=t)],
+                   reminders=[dict(source=t, title=m)], catch_up=dict(source="chat:999"))
+        self.assertEqual(h._planner_output(h.json.dumps(raw), originals),
+            dict(delegate=[chat], retire=[task], drop_questions=[mail], prepare=dict(source=task, body=t),
+                 decision=dict(source=mail, question=c), updates=[dict(source=chat, id=t)],
+                 reminders=[dict(source=task, title=m)], catch_up=dict(source="chat:999")))
+        self.assertEqual(h._planner_output(h.json.dumps(dict(delegate=c)), originals)["delegate"], chat)
+        self.assertEqual(data["lookback"][0][1], chat)
+
+    @patch.object(reminder_voice, "isolated_reply")
+    async def test_only_original_ids_reach_storage(self, reply):
+        self.setup_planner()
+        def choose(prompt, payload, model, auth, **options):
+            row = h.json.loads(payload)
+            ref = row["lookback"][0][1]
+            self.assertIn(ref, row["sources"])
+            self.assertLess(len(ref), 16)
+            return h.json.dumps([dict(source=ref, title="Call", at="2030-01-01T12:00")])
+        reply.side_effect = choose
+        now = self.now.timestamp()
+        recent = [dict(role="user", text="Call", id="msg", ts=now*1000)]
+        await h.plan(self.r, {}, recent, now)
+        self.assertEqual(self.db.execute("SELECT source FROM planned").fetchall(), [("chat:"+h.key("msg"),)])
+
     @patch.object(h, "allowed", return_value=True)
     @patch.object(reminder_voice, "isolated_reply")
     async def test_urgent_inbox_bypasses_planner(self, reply, guard):
@@ -99,8 +143,10 @@ class Check(IsolatedAsyncioTestCase):
             await h.tick(self.r)
             reply.assert_not_called()
             await h.tick(self.r)
-        sources = h.json.loads(reply.call_args.args[1])["sources"]
-        self.assertIn("chat:"+h.key("msg"), sources)
+        payload = h.json.loads(reply.call_args.args[1])
+        sources = payload["sources"]
+        self.assertIn(payload["lookback"][0][1], sources)
+        self.assertNotIn(h.key("msg"), reply.call_args.args[1])
         self.assertNotIn("gmail:e", sources)
         self.assertNotIn("whatsapp:w", sources)
         self.assertFalse(self.db.execute("SELECT * FROM planned").fetchall())
