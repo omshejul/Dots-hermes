@@ -39,12 +39,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,9 +77,6 @@ fun AgentSettings(
     appearance: DotAppearance,
     onName: (String) -> Unit,
     onOpenActivity: () -> Unit,
-    onZenMode: (Boolean) -> Unit,
-    onClear: suspend () -> String,
-    onCleared: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onPalette: (DotPalette) -> Unit,
     /** Version installée et état de la mise à jour, pour la ligne « Version » ; un appui vérifie ou ouvre le dialogue. */
@@ -115,23 +110,6 @@ fun AgentSettings(
             }
             Spacer(Modifier.height(20.dp))
             GroupedCard {
-                Row(
-                    Modifier.fillMaxWidth().padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Zen mode", color = Ink.Primary)
-                        Spacer(Modifier.height(3.dp))
-                        Text("Hide technical details in chat.",
-                            style = MaterialTheme.typography.bodySmall, color = Ink.Secondary)
-                    }
-                    androidx.compose.material3.Switch(checked = appearance.zenMode, onCheckedChange = onZenMode)
-                }
-                Hairline()
-                if (agentId.isNotEmpty() && connected?.demo == false) {
-                    app.dotshermes.ui.chat.LinkPreviewSetting(app.dotshermes.AppContainer.agents.repo(agentId).previews)
-                    Hairline()
-                }
                 var placesOpen by remember { mutableStateOf(false) }
                 LinkRow("Places") { placesOpen = true }
                 if (placesOpen) app.dotshermes.places.PlacesDialog { placesOpen = false }
@@ -140,64 +118,16 @@ fun AgentSettings(
                     var deviceOpen by remember(agentId) { mutableStateOf(false) }
                     LinkRow("Device access") { deviceOpen = true }
                     if (deviceOpen) app.dotshermes.device.DeviceAccessDialog(agentId) { deviceOpen = false }
-                    if (app.dotshermes.widget.TaskWidget.owner()?.id == agentId) {
-                        Hairline()
-                        var routineOpen by remember(agentId) { mutableStateOf(false) }
-                        LinkRow("Private routine log") { routineOpen = true }
-                        if (routineOpen) app.dotshermes.device.RoutineLogDialog(
-                            sharingChanged = { app.dotshermes.AppContainer.agents.repo(agentId).routineSharingChanged() },
-                            close = { routineOpen = false },
-                        )
-                    }
                 }
                 Hairline()
                 SoundPicker()
                 Hairline()
                 SoundPicker(true)
-                AlarmAccess()
                 Hairline()
                 LinkRow(stringResource(R.string.activity_title), onOpenActivity)
-            }
-
-            if (connected?.demo == false) {
-                SectionLabel("Main chat")
-                GroupedCard {
-                    if (onRequestChange != null) {
-                        LinkRow("Request a change", onRequestChange)
-                        Hairline()
-                    }
-                    var confirming by remember { mutableStateOf(false) }
-                    var busy by remember { mutableStateOf(false) }
-                    var error by remember { mutableStateOf<String?>(null) }
-                    val scope = rememberCoroutineScope()
-                    val title = "Clear conversation"
-                    LinkRow(title) { confirming = true }
-                    error?.let { Text(it, Modifier.padding(16.dp), color = Ink.Secondary) }
-                    if (confirming) {
-                        AlertDialog(
-                            onDismissRequest = { if (!busy) confirming = false },
-                            title = { Text("$title?") },
-                            text = { Text("Delete the main chat on all connected devices? Menaka will keep her saved memories. This can’t be undone.") },
-                            dismissButton = { TextButton(enabled = !busy, onClick = { confirming = false }) { Text("Cancel") } },
-                            confirmButton = {
-                                TextButton(enabled = !busy, onClick = {
-                                    busy = true
-                                    scope.launch {
-                                        val result = onClear()
-                                        busy = false
-                                        confirming = false
-                                        error = when (result) {
-                                            "ok" -> { onCleared(); null }
-                                            "busy" -> "Wait for the current reply to finish, then try again."
-                                            "changed" -> "New messages arrived. Review them before clearing."
-                                            "offline" -> "Reconnect before clearing this chat."
-                                            else -> "Couldn’t confirm the reset. Check your chat before trying again."
-                                        }
-                                    }
-                                }) { Text(if (busy) "Clearing…" else title, color = MaterialTheme.colorScheme.error) }
-                            }
-                        )
-                    }
+                if (connected?.demo == false && onRequestChange != null) {
+                    Hairline()
+                    LinkRow("Request a change", onRequestChange)
                 }
             }
 
@@ -342,25 +272,6 @@ private fun ThemePicker(selected: ThemeMode, onSelect: (ThemeMode) -> Unit) {
                     .padding(vertical = 8.dp),
             )
         }
-    }
-}
-
-@Composable
-private fun AlarmAccess() {
-    val context = LocalContext.current
-    var revision by remember { mutableStateOf(0) }
-    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { revision++; onPauseOrDispose {} }
-    androidx.compose.runtime.key(revision) {
-        fun open(action: String) {
-            runCatching { context.startActivity(android.content.Intent(action, android.net.Uri.parse("package:" + context.packageName))) }
-                .onFailure { android.widget.Toast.makeText(context,"Open Menaka in Android settings",android.widget.Toast.LENGTH_SHORT).show() }
-        }
-        TextButton(onClick = { open(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION) }) {
-            Text(if (android.provider.Settings.canDrawOverlays(context)) "Manage full-screen reminders" else "Allow full-screen reminders")
-        }
-        if (!Alarms.exact(context)) TextButton(onClick={ open("android.settings.REQUEST_SCHEDULE_EXACT_ALARM") }) { Text("Allow exact alarms") }
-        if (android.os.Build.VERSION.SDK_INT >= 34 && !context.getSystemService(android.app.NotificationManager::class.java).canUseFullScreenIntent())
-            TextButton(onClick={ open("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT") }) { Text("Allow full-screen alarms") }
     }
 }
 

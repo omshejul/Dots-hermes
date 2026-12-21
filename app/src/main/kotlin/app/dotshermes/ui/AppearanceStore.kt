@@ -39,7 +39,6 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
             palette = DotPalettes.fromId(prefs.getString(KEY_PALETTE, null)),
             doodles = DoodleDensity.entries.firstOrNull { it.name == prefs.getString(KEY_DOODLES, null) }
                 ?: DoodleDensity.Dense,
-            zenMode = prefs.getBoolean(KEY_ZEN, true),
             theme = ThemeMode.entries.firstOrNull { it.name == prefs.getString(KEY_THEME, null) } ?: ThemeMode.System,
         ),
     )
@@ -75,7 +74,7 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
     /** Agent retiré : on oublie son apparence (le thème, commun, reste). */
     fun forget() {
         prefs.edit().remove(KEY_NAME).remove(KEY_PALETTE).remove(KEY_DOODLES).remove(KEY_ACCESSORY).remove(KEY_SPECIES).apply()
-        _state.update { DotAppearance(theme = it.theme, zenMode = it.zenMode) }
+        _state.update { DotAppearance(theme = it.theme) }
     }
 
     fun setTheme(theme: ThemeMode) {
@@ -83,13 +82,7 @@ class AppearanceStore(context: Context, prefsName: String = "appearance") {
         prefs.edit().putString(KEY_THEME, theme.name).apply()
     }
 
-    fun setZenMode(enabled: Boolean) {
-        _state.update { it.copy(zenMode = enabled) }
-        prefs.edit().putBoolean(KEY_ZEN, enabled).apply()
-    }
-
     private companion object {
-        const val KEY_ZEN = "zen_mode"
         const val KEY_THEME = "theme"
         const val KEY_SPECIES = "species"
         const val KEY_NAME = "name"

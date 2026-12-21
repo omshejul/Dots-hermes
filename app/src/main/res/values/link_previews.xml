@@ -1,6 +1,4 @@
 <resources>
-    <string name="link_previews">Link previews</string>
-    <string name="link_previews_privacy">Your phone loads public previews automatically. Sites can see your IP address. Maps use OpenStreetMap.</string>
     <string name="link_preview_remove">Remove link preview</string>
     <string name="link_preview_open">Open %1$s</string>
     <string name="link_preview_open_failed">Couldn’t open this link</string>

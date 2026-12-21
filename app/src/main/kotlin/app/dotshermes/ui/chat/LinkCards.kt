@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,8 +52,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,23 +67,7 @@ import app.dotshermes.ui.theme.Ink
 import kotlinx.coroutines.delay
 
 @Composable
-internal fun LinkPreviewSetting(previews: LinkPreviews) {
-    val enabled by previews.enabled.collectAsStateWithLifecycle()
-    val label = stringResource(R.string.link_previews)
-    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(label, color = Ink.Primary)
-            Text(stringResource(R.string.link_previews_privacy),
-                style = MaterialTheme.typography.bodySmall, color = Ink.Primary.copy(alpha = .72f))
-        }
-        Switch(checked = enabled, onCheckedChange = previews::enable, modifier = Modifier.semantics { contentDescription = label })
-    }
-}
-
-@Composable
 internal fun DraftLinkCard(previews: LinkPreviews, link: PreviewLink, auto: Boolean, dismiss: () -> Unit) {
-    val enabled by previews.enabled.collectAsStateWithLifecycle()
-    if (!enabled) return
     LaunchedEffect(previews, link.lookup, auto) {
         if (auto && !isMapsLink(link)) {
             delay(550)
@@ -102,9 +83,8 @@ internal fun DraftLinkCard(previews: LinkPreviews, link: PreviewLink, auto: Bool
 @Composable
 internal fun messagePreviewLinks(previews: LinkPreviews?, message: ChatMessage, body: String): List<PreviewLink> {
     if (previews == null || !message.isFinal || !body.contains("https://", true)) return emptyList()
-    val enabled by previews.enabled.collectAsStateWithLifecycle()
     val mine = message.sender == Sender.User
-    if (!enabled || (mine && previews.dismissed(message.clientId ?: message.id))) return emptyList()
+    if (mine && previews.dismissed(message.clientId ?: message.id)) return emptyList()
     return remember(body, mine) {
         val source = if (mine && body.startsWith("> ")) body.substringAfter("\n\n", body) else body
         previewLinks(source, if (mine) 1 else 3)

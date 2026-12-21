@@ -23,19 +23,10 @@ internal class LinkPreviews(
     private val scope: CoroutineScope,
     private val fetch: (PreviewLink) -> LinkMetadata,
 ) {
-    private val _enabled = MutableStateFlow(prefs.getBoolean("enabled", true))
-    val enabled = _enabled.asStateFlow()
     private val _entries = MutableStateFlow<Map<String, LinkMetadata>>(emptyMap())
     val entries = _entries.asStateFlow()
     private val io = Dispatchers.IO.limitedParallelism(4)
     private val pending = mutableMapOf<String, Job>()
-
-    @Synchronized
-    fun enable(value: Boolean) {
-        prefs.edit().putBoolean("enabled", value).apply()
-        _enabled.value = value
-        if (!value) reset()
-    }
 
     @Synchronized
     fun reset() {
@@ -56,7 +47,7 @@ internal class LinkPreviews(
     @Synchronized
     fun request(link: PreviewLink) {
         val url = link.lookup
-        if (!enabled.value || link.isThreadLink || url in pending || url in entries.value) return
+        if (link.isThreadLink || url in pending || url in entries.value) return
         pending[url] = scope.launch(io) {
             val result = try { fetch(link.copy(url = url)) } catch (_: Exception) { null }
             synchronized(this@LinkPreviews) {

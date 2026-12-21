@@ -102,7 +102,7 @@ class LinkPreviewsTest {
         assertTrue(prefs.all.isEmpty())
     }
 
-    @Test fun optOutCancelsOldResultsEvenAfterReEnabling() = runBlocking {
+    @Test fun resetDiscardsLateResultsEvenIfTheSameLinkIsRequestedAgain() = runBlocking {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
         val calls = AtomicInteger()
@@ -115,10 +115,7 @@ class LinkPreviewsTest {
         }
         store.request(link)
         assertTrue(started.await(5, TimeUnit.SECONDS))
-        store.enable(false)
-        store.request(link)
-        assertFalse(LinkPreviews(prefs, this) { error("disabled") }.enabled.value)
-        store.enable(true)
+        store.reset()
         store.request(link)
         withTimeout(5_000) { store.entries.first { it[link.lookup]?.title == "new" } }
         release.countDown()

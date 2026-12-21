@@ -1,6 +1,4 @@
 <resources>
-    <string name="link_previews">Aperçus des liens</string>
-    <string name="link_previews_privacy">Votre téléphone charge les aperçus publics automatiquement. Les sites peuvent voir votre adresse IP. Les cartes utilisent OpenStreetMap.</string>
     <string name="link_preview_remove">Retirer l’aperçu du lien</string>
     <string name="link_preview_open">Ouvrir %1$s</string>
     <string name="link_preview_open_failed">Impossible d’ouvrir ce lien</string>

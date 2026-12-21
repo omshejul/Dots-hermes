@@ -164,26 +164,30 @@ class LinkCardsTest {
         }
     }
 
-    @Test fun attachmentCaptionAndOptOut() {
+    @Test fun attachmentAndDraftLoadAutomaticallyDespiteAnOldDisabledPreference() {
+        val prefs = app.getSharedPreferences("upgraded-links", 0)
+        prefs.edit().putBoolean("enabled", false).apply()
+        val upgraded = LinkPreviews(prefs, scope) {
+            requests.add(it.url)
+            LinkMetadata(if (it.url == url) "Report" else "Draft")
+        }
+        val draft = previewLinks("https://second.org").single()
         val file = MessageContent.File("source.pdf", "application/pdf", 1024, caption = "[Paper]($url)")
         val message = ChatMessage("file", Sender.Agent, file, Instant.EPOCH)
         ui.setContent {
             DotsTheme(DotAppearance().palette) {
                 Column {
-                    LinkPreviewSetting(previews)
                     MessageRow(0, ChatRow.Bubble(message, false, false, false, false), {}, {}, {},
                         attachments = AttachmentControls({ null }, { _, _ -> }), replySource = null, agentName = "Menaka", nav = ChatNavigation(null, "owner"), onMenu = {}, onReply = {},
-                        timeReveal = remember { TimestampReveal(scope, 60f) }, previews = previews)
-                    DraftLinkCard(previews, previewLinks("https://second.org").single(), false) {}
+                        timeReveal = remember { TimestampReveal(scope, 60f) }, previews = upgraded)
+                    DraftLinkCard(upgraded, draft, true) {}
                 }
             }
         }
-        ui.onNodeWithText("Paper").assertIsDisplayed()
-        ui.onNodeWithText("second.org").assertIsDisplayed()
-        ui.onNode(isToggleable()).performClick()
-        ui.onNodeWithText("Paper").assertDoesNotExist()
-        ui.onNodeWithText("second.org").assertDoesNotExist()
-        assertFalse(previews.enabled.value)
+        ui.waitUntil(3000) { upgraded.entries.value.size == 2 }
+        assertEquals(setOf(url, draft.url), requests.toSet())
+        ui.onNodeWithText("Report").assertIsDisplayed()
+        ui.onNodeWithText("Draft").assertIsDisplayed()
     }
 
     @Test fun bareLinkLoadsOnceAndKeepsOriginalForTapAndCopy() {
@@ -215,8 +219,6 @@ class LinkCardsTest {
         ui.onNodeWithText("20 likes", substring = true).assertDoesNotExist()
         ui.onNodeWithText("instagram.com").performTouchInput { longClick() }
         ui.runOnIdle { assertEquals(text, menu?.text); assertEquals(target, menu?.link) }
-        ui.runOnIdle { previews.enable(false) }
-        ui.onNodeWithText(target, substring = true).assertIsDisplayed()
     }
 
     @Test fun replaceOnlyTheExactStandaloneUrlRepresentedByTheCard() {
@@ -247,7 +249,7 @@ class LinkCardsTest {
         ui.onNodeWithText("Find local businesses").assertDoesNotExist()
     }
 
-    @Test fun longPressCopiesTheExactSecondLinkWithoutOpeningItEvenWithPreviewsOff() {
+    @Test fun longPressCopiesTheExactSecondInlineLinkWithoutOpeningIt() {
         val destination = "https://two.example.org/p?q=A%2BB#detail"
         val body = "[One]($url)   [Second]($destination)"
         val message = ChatMessage("links", Sender.Agent, MessageContent.Text(body), Instant.EPOCH)
@@ -255,7 +257,6 @@ class LinkCardsTest {
         var opened: String? = null
         val handler = object : UriHandler { override fun openUri(uri: String) { opened = uri } }
         lateinit var clipboard: androidx.compose.ui.platform.ClipboardManager
-        previews.enable(false)
         ui.setContent {
             DotsTheme(DotAppearance().palette) {
                 clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -269,9 +270,12 @@ class LinkCardsTest {
                 }
             }
         }
-        val line = ui.onNodeWithText("Second", substring = true, useUnmergedTree = true)
+        val line = ui.onNode(hasText("One", substring = true) and hasText("Second", substring = true),
+            useUnmergedTree = true)
+        ui.waitUntil(3000) { previews.entries.value[url] != null }
         line.performTouchInput { longClick(centerRight - androidx.compose.ui.geometry.Offset(11f, 0f)) }
         ui.runOnIdle { assertNull(opened); assertEquals(destination, menu?.link) }
+        ui.waitUntil(3000) { ui.onAllNodesWithText("Copy link").fetchSemanticsNodes().size == 1 }
         ui.onNodeWithText("Copy link").performClick()
         ui.waitForIdle()
         ui.runOnIdle { assertEquals(destination, clipboard.getText()?.text) }

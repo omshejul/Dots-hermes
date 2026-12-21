@@ -25,6 +25,7 @@ import app.dotshermes.push.ChatSound
 import app.dotshermes.push.DueReminder
 import app.dotshermes.push.ReminderScreen
 import app.dotshermes.AppContainer
+import app.dotshermes.BuildConfig
 import app.dotshermes.R
 import app.dotshermes.ui.agent.AgentSettings
 import app.dotshermes.ui.dot.DotSpecies
@@ -954,9 +955,13 @@ class ZenRenderTest {
 
     @Test fun settingsKeepMenakaAfterUpgrade() {
         val app = RuntimeEnvironment.getApplication()
-        app.getSharedPreferences("legacy", 0).edit().putString("species", "Nuage")
+        AppContainer.init(app)
+        val owner = "settings-owner"
+        AppContainer.agents.store.upsert(AgentLink(owner, BuildConfig.DEFAULT_GATEWAY_URL, "fixture"))
+        app.getSharedPreferences("legacy", 0).edit().putBoolean("zen_mode", false).putString("species", "Nuage")
             .putString("accessory", "WingedCap").putString("name", "Mena").putString("palette", "sky").commit()
         val look = AppearanceStore(app, "legacy").state.value
+        Assert.assertTrue(look.zenMode)
         Assert.assertEquals(DotSpecies.Menaka, look.species)
         Assert.assertEquals(DotAccessory.None, look.accessory)
         Assert.assertEquals("Mena", look.name)
@@ -967,18 +972,28 @@ class ZenRenderTest {
             DotsTheme(look.palette, dark = true) {
                 Box(Modifier.background(Ink.Grouped).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
                     AgentSettings(AgentProfile("Menaka", ""), ConnectionState.Connected("test", 0), look.copy(name = "Menaka"),
-                    {}, {}, {}, { "ok" }, {}, {}, {}, "0.3.10", "Check for updates", {}, {}, onDoodles = {})
+                    {}, {}, {}, {}, "0.3.10", "Check for updates", {}, {}, onDoodles = {}, agentId = owner,
+                    onRequestChange = {})
                 }
             }
         }
         rule.onNodeWithText("Mascot").assertDoesNotExist()
         rule.onNodeWithText("Accessory").assertDoesNotExist()
         rule.onNodeWithText("Reminders").assertIsDisplayed()
-        rule.onNodeWithText("Zen mode").assertIsDisplayed()
+        rule.onNodeWithText("Zen mode").assertDoesNotExist()
+        rule.onNodeWithText("Link previews").assertDoesNotExist()
+        rule.onNodeWithText("Manage full-screen reminders").assertDoesNotExist()
+        rule.onNodeWithText("Allow full-screen reminders").assertDoesNotExist()
+        rule.onNodeWithText("Private routine log").assertDoesNotExist()
         rule.onNodeWithText("Personal check-ins").assertDoesNotExist()
         rule.onNodeWithText("Start fresh").assertDoesNotExist()
-        rule.onNodeWithText("Clear conversation").assertIsDisplayed()
+        rule.onNodeWithText("Clear conversation").assertDoesNotExist()
+        rule.onNodeWithText("Request a change").assertExists()
+        rule.onNodeWithText("Device access").assertIsDisplayed()
         captureView(view, "settings")
+        rule.onNodeWithText("Device access").performClick()
+        rule.onNodeWithText("Phone status").assertExists()
+        rule.onNode(hasText("Done") and hasAnyAncestor(isDialog())).performClick()
         rule.onNodeWithText("Places").performClick()
         rule.onNodeWithText("Home").assertIsDisplayed()
         rule.onNodeWithText("Work").assertIsDisplayed()
@@ -1007,6 +1022,7 @@ class ZenRenderTest {
         rule.waitForIdle()
         Assert.assertEquals("Bindi", ChatSound.current(app)?.name)
         ChatSound.Jhumka.select(app)
+        AppContainer.agents.remove(owner)
     }
 
     @Test fun startupOnlyShowsPairingOnRequest() {

@@ -19,6 +19,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.core.app.ActivityOptionsCompat
+import app.dotshermes.AppContainer
+import app.dotshermes.BuildConfig
+import app.dotshermes.data.AgentLink
 import app.dotshermes.ui.theme.DotPalettes
 import app.dotshermes.ui.theme.DotsTheme
 import java.io.File
@@ -29,6 +32,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSettings
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w360dp-h720dp-mdpi")
@@ -40,6 +44,10 @@ class DeviceAccessUiTest {
     private val launches = mutableListOf<String>()
     private var pending = -1
     private var noUsageSettings = false
+    @Before fun init() { AppContainer.init(app) }
+    @After fun removeOwner() {
+        if (AppContainer.agents.store.get("demo") != null) AppContainer.agents.remove("demo")
+    }
     private val registry = object : ActivityResultRegistry() {
         override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>,
                                      input: I, options: ActivityOptionsCompat?) {
@@ -83,7 +91,9 @@ class DeviceAccessUiTest {
 
     @Test fun firstOpenReviewsAllOptionsThenAsksInOrderAndChecksActualAndroidGrants() {
         val restoration = setup()
-        rule.onAllNodes(isToggleable() and isOn()).assertCountEquals(6)
+        rule.onAllNodes(isToggleable() and isOn()).assertCountEquals(DeviceAccess.options.size)
+        rule.onNodeWithText("Full-screen reminders").assertDoesNotExist()
+        rule.onNodeWithText("Routine log").assertDoesNotExist()
         Assert.assertFalse(DeviceAccess.options.any(access::enabled))
         Assert.assertTrue(launches.isEmpty())
         capture("device-setup")
@@ -93,7 +103,9 @@ class DeviceAccessUiTest {
             shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
             registry.dispatchResult(pending, mapOf(Manifest.permission.ACCESS_COARSE_LOCATION to true))
         }
-        Assert.assertEquals(listOf("location", "package:" + app.packageName), launches)
+        Assert.assertEquals(listOf("location", "calls"), launches)
+        rule.runOnIdle { registry.dispatchResult(pending, false) }
+        Assert.assertEquals(listOf("location", "calls", "package:" + app.packageName), launches)
         restoration.emulateSavedInstanceStateRestore()
         rule.runOnIdle {
             usage(true)
@@ -102,7 +114,7 @@ class DeviceAccessUiTest {
         rule.onNodeWithText("Device access").assertDoesNotExist()
         Assert.assertEquals(listOf("calls"), DeviceAccess.options.filterNot(access::enabled))
         Assert.assertFalse(access.needsSetup())
-        Assert.assertEquals(2, launches.size)
+        Assert.assertEquals(3, launches.size)
     }
 
     @Test fun keepOffDoesNotRequestAnythingOrPromptAgain() {
@@ -119,12 +131,13 @@ class DeviceAccessUiTest {
         setup(granted = true)
         rule.onNodeWithText("Allow selected").performClick()
         Assert.assertTrue(launches.isEmpty())
-        Assert.assertEquals(listOf("calls"), DeviceAccess.options.filterNot(access::enabled))
+        Assert.assertTrue(DeviceAccess.options.all(access::enabled))
     }
 
-    @Test fun callChecksNeedExplicitSelectionAndAndroidGrant() {
+    @Test fun callChecksNeedConfirmationAndAndroidGrant() {
         setup(granted = true)
-        rule.onNodeWithText("Call checks").performScrollTo().performClick()
+        rule.onNodeWithText("Call checks").performScrollTo().assertIsOn()
+        Assert.assertFalse(access.enabled("calls"))
         rule.onNodeWithText("Allow selected").performClick()
         Assert.assertEquals(listOf("calls"), launches)
         Assert.assertFalse(access.enabled("calls"))
@@ -165,7 +178,7 @@ class DeviceAccessUiTest {
 
     @Test fun uncheckedOptionsStayOffAndDoNotRequestPermissions() {
         val restoration = setup()
-        for (label in listOf("While using other apps", "App usage", "Current location", "Screenshot requests"))
+        for (label in listOf("While using other apps", "App usage", "Call checks", "Current location", "Screenshot requests"))
             rule.onNodeWithText(label).performScrollTo().performClick()
         restoration.emulateSavedInstanceStateRestore()
         rule.onNodeWithText("Allow selected").performClick()
@@ -177,6 +190,7 @@ class DeviceAccessUiTest {
         setup()
         rule.onNodeWithText("Allow selected").performClick()
         rule.runOnIdle { registry.dispatchResult(pending, emptyMap<String, Boolean>()) }
+        rule.runOnIdle { registry.dispatchResult(pending, false) }
         rule.runOnIdle { registry.dispatchResult(pending, Activity.RESULT_OK, null) }
         rule.onNodeWithText("Device access").assertDoesNotExist()
         Assert.assertEquals(setOf("usage", "location", "calls"), DeviceAccess.options.filterNot(access::enabled).toSet())
@@ -187,6 +201,7 @@ class DeviceAccessUiTest {
         noUsageSettings = true
         setup()
         rule.onNodeWithText("Phone status").performScrollTo().performClick()
+        rule.onNodeWithText("Call checks").performScrollTo().performClick()
         rule.onNodeWithText("Current location").performScrollTo().performClick()
         rule.onNodeWithText("Allow selected").performClick()
         rule.onNodeWithText("Device access").assertDoesNotExist()
@@ -202,18 +217,88 @@ class DeviceAccessUiTest {
             }
         }
         rule.onNodeWithText("While using other apps").assertDoesNotExist()
-        rule.onNodeWithText("Phone status").performClick()
+        rule.onNodeWithText("Phone status").performScrollTo().performClick()
         rule.onNodeWithText("While using other apps").performScrollTo().performClick()
         rule.onNodeWithText("Screenshot requests").performScrollTo().performClick()
         rule.onNodeWithText("Choose what Menaka can request", substring = true).performScrollTo()
         Assert.assertTrue(access.enabled("background"))
         capture("device-access")
-        rule.onNodeWithText("Turn all off").performClick()
+        rule.onNodeWithText("Turn off requests").performClick()
         rule.onNodeWithText("While using other apps").assertDoesNotExist()
         Assert.assertFalse(access.enabled("screen"))
         Assert.assertFalse(access.enabled("status"))
         rule.onNodeWithText("Done").performClick()
         rule.onNodeWithText("Device access").assertDoesNotExist()
+    }
+
+    @Test fun permissionRowsOpenAndroidSettingsAndRefreshAfterReturn() {
+        ShadowSettings.setCanDrawOverlays(false)
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CALL_LOG, Manifest.permission.CAMERA)
+        access.finishSetup(setOf("calls"))
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent { DotsTheme(DotPalettes.Sky, dark = true) { DeviceAccessDialog("demo") {} } }
+        capture("device-permissions")
+        rule.onNodeWithText("Routine log").assertDoesNotExist()
+        rule.onNodeWithText("Sites can see your IP address", substring = true).assertExists()
+        rule.onNode(hasText("Full-screen reminders") and hasText("Show reminders over other apps.")).assertExists()
+        rule.onNode(hasText("Send SMS") and hasText("Send texts you approve from this phone.")).assertExists()
+        rule.onNode(hasText("Call checks") and hasText("Check if you’ve made a planned call.")).assertExists()
+        rule.onNode(hasText("Camera") and hasText("Allowed")).assertExists()
+        rule.onNodeWithText("Call checks").assertIsOn()
+        rule.onNode(hasText("Full-screen reminders") and hasText("Off")).assertExists()
+        for ((title, action) in listOf(
+            "Full-screen reminders" to Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            "Exact alarms" to Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+            "Full-screen alarms" to Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+            "Microphone" to Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            "Install updates" to Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+        )) {
+            rule.onNodeWithText(title).performScrollTo().performClick()
+            val intent = shadowOf(app).nextStartedActivity
+            Assert.assertEquals(action, intent.action)
+            Assert.assertEquals("package:" + app.packageName, intent.dataString)
+        }
+        ShadowSettings.setCanDrawOverlays(true)
+        shadowOf(app).denyPermissions(Manifest.permission.READ_CALL_LOG, Manifest.permission.CAMERA)
+        restoration.emulateSavedInstanceStateRestore()
+        rule.onNode(hasText("Full-screen reminders") and hasText("Allowed")).assertExists()
+        rule.onNode(hasText("Camera") and hasText("Off")).assertExists()
+        rule.onNode(hasText("Call checks") and hasText("Android permission needed")).assertIsOff()
+        Assert.assertTrue(access.enabled("calls"))
+    }
+
+    @Test fun ownerCanReviewRoutineSharingAndDeclineDuringSetup() {
+        AppContainer.agents.store.upsert(AgentLink("demo", BuildConfig.DEFAULT_GATEWAY_URL, "fixture"))
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CALL_LOG)
+        setup(granted = true)
+        capture("device-setup-owner")
+        rule.onNodeWithText("Only summaries are shared.", substring = true).assertExists()
+        rule.onNodeWithText("Routine log").performScrollTo().assertIsOn().performClick()
+        rule.onNodeWithText("Only summaries are shared.", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Allow selected").performClick()
+        Assert.assertFalse(RoutineLog.enabled(app))
+        Assert.assertTrue(DeviceAccess.options.all(access::enabled))
+    }
+
+    @Config(qualifiers = "w320dp-h640dp-mdpi")
+    @Test fun routineAccessIsReviewedInDeviceAccessOnlyByOwner() {
+        AppContainer.agents.store.upsert(AgentLink("demo", BuildConfig.DEFAULT_GATEWAY_URL, "fixture"))
+        var setup by mutableStateOf(true)
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CALL_LOG, Manifest.permission.ACCESS_COARSE_LOCATION)
+        usage(true)
+        rule.setContent {
+            CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(1f, 1.3f)) {
+                DotsTheme(DotPalettes.Sky) {
+                    key(setup) { DeviceAccessDialog("demo", setup = setup) { setup = false } }
+                }
+            }
+        }
+        Assert.assertFalse(RoutineLog.enabled(app))
+        rule.onNodeWithText("Allow selected").performClick()
+        capture("device-access-narrow")
+        rule.onNode(hasText("Routine log") and hasText("On")).performScrollTo().performClick()
+        rule.onNodeWithText("Private routine log").assertIsDisplayed()
+        rule.onNodeWithText("Keep a routine log").performScrollTo().assertIsOn()
     }
 
     private fun capture(name: String) {

@@ -137,7 +137,7 @@ class SupportTest {
             DotsTheme(DotAppearance().palette, dark = true) {
                 Box(Modifier.verticalScroll(rememberScrollState())) {
                     AgentSettings(AgentProfile("Menaka", ""), ConnectionState.Connected("test", 1), DotAppearance(),
-                        {}, {}, {}, { "ok" }, {}, {}, {}, "1", "Check for updates", {}, {}, onDoodles = {},
+                        {}, {}, {}, {}, "1", "Check for updates", {}, {}, onDoodles = {},
                         onRequestChange = { opened = true })
                 }
                 if (opened) SupportDialog(null, { opened = false }) {

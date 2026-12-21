@@ -1,18 +1,25 @@
 package app.dotshermes.device
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -22,6 +29,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import app.dotshermes.AppContainer
+import app.dotshermes.places.RoutinePlaces
+import app.dotshermes.places.backgroundLocation
+import app.dotshermes.places.fineLocation
+import app.dotshermes.push.Alarms
+import app.dotshermes.push.PresenceService
+import app.dotshermes.push.reminderAlertsEnabled
+import app.dotshermes.widget.TaskWidget
 import java.text.DateFormat
 import java.util.Date
 
@@ -30,15 +45,22 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
     val context = LocalContext.current
     val access = remember(agent) { DeviceAccess(context, agent) }
     val callsOnly = remember(agent, setup) { setup && access.setupOptions() == setOf("calls") }
+    val owner = TaskWidget.owner()?.id == agent
+    var routineOpen by rememberSaveable(agent) { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     var selected by rememberSaveable(agent) {
-        mutableStateOf(if (callsOnly) listOf("calls") else DeviceAccess.options.toList() - "calls")
+        mutableStateOf(access.setupOptions().toList() + if (owner && !callsOnly) listOf("routines") else emptyList())
     }
     var requesting by rememberSaveable(agent) { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun set(key: String, value: Boolean) {
         access.set(key, value)
         PhoneHistory.observe(context, agent)
+        revision++
+    }
+
+    fun routineChanged() {
+        AppContainer.agents.repo(agent).routineSharingChanged()
         revision++
     }
 
@@ -58,6 +80,11 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
             missing.add("Call checks")
         }
         access.finishSetup(granted)
+        if ("routines" in granted && TaskWidget.owner()?.id == agent && !RoutineLog.enabled(context)) {
+            RoutineLog.enable(context, true)
+            RoutinePlaces.refresh(context)
+            routineChanged()
+        }
         PhoneHistory.observe(context, agent)
         if (missing.isNotEmpty()) {
             Toast.makeText(context, missing.joinToString(" and ") +
@@ -141,7 +168,8 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
         close()
     }
 
-    val callInfo = "For call reminders, Menaka can check your call log on this phone for an outgoing call to the known number in the last 24 hours. Only the result is shared with her server and AI model."
+    val callInfo = "Your phone checks calls to the reminder’s number in the last 24 hours. Only the result is shared."
+    val routineReason = "Time reminders around your routine."
     if (callsOnly) {
         AlertDialog(onDismissRequest = ::dismiss, title = { Text("Allow call checks?") },
             text = { Text(callInfo + if (access.enabled("background"))
@@ -151,8 +179,18 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
         return
     }
     AlertDialog(onDismissRequest = ::dismiss, title = { Text("Device access") },
+        containerColor = MaterialTheme.colorScheme.surface,
+        textContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .76f),
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (!setup) key(revision) {
+                    PhonePermissions()
+                    if (owner) PermissionRow("Routine log", routineReason, if (RoutineLog.enabled(context)) "On" else "Off") {
+                        routineOpen = true
+                    }
+                    Text("Your phone loads public previews automatically. Sites can see your IP address. Maps use OpenStreetMap.",
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 12.dp))
+                }
                 Text("Choose what Menaka can request. Shared details go to her server and AI model and may stay in chat history.",
                     color = MaterialTheme.colorScheme.onSurface)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
@@ -162,7 +200,15 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
                 }) { Text("Open Android settings") }
                 Spacer(Modifier.height(8.dp))
                 @Composable fun option(key: String, title: String, detail: String) {
-                    val checked = key in enabled
+                    val granted = if (setup) null else remember(revision, key) {
+                        when (key) {
+                            "usage" -> context.hasUsageAccess()
+                            "calls" -> context.hasCallAccess()
+                            "location" -> context.hasLocation()
+                            else -> null
+                        }
+                    }
+                    val checked = key in enabled && granted != false
                     val last = access.lastShared(key)
                     HorizontalDivider()
                     Row(Modifier.fillMaxWidth().toggleable(checked, enabled = !requesting, role = Role.Switch) { change(key, it) }
@@ -170,27 +216,28 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
                         Column(Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(title, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleSmall)
                             Text(detail, style = MaterialTheme.typography.bodySmall)
-                            if (!setup && checked && ((key == "usage" && !context.hasUsageAccess()) ||
-                                    (key == "calls" && !context.hasCallAccess()) ||
-                                    (key == "location" && !context.hasLocation()))) {
-                                Text("Android access missing. Switch off and back on to request it.",
-                                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                            }
+                            if (granted != null) Text(if (granted) "Allowed by Android" else "Android permission needed",
+                                color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelSmall)
                             if (last > 0) Text("Last shared " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
                                 .format(Date(last)), style = MaterialTheme.typography.labelSmall)
                         }
                         Switch(checked, onCheckedChange = null)
                     }
                 }
-                option("status", "Phone status", "Battery, network, sound, lock, last unlock, device and reminder settings.")
-                option("usage", "App usage", "Current and recent apps and screen time per app. Allow Menaka in Usage access.")
-                option("calls", "Call checks", callInfo)
+                option("status", "Phone status", "Check your battery and alert settings.")
+                option("usage", "App usage", "See how long you spend in each app.")
+                option("calls", "Call checks", "Check if you’ve made a planned call.")
                 if (enabled.any { it in DeviceAccess.backgroundSections }) {
-                    option("background", "While using other apps", "Allow selected status, app usage and call checks in the background, even when locked.")
+                    option("background", "While using other apps", "Run selected checks even when locked.")
                 }
-                option("location", "Current location", "Approximate or precise, only while Menaka is open.")
-                option("places", "Saved places", "Saved place names and details of location reminders.")
-                option("screen", "Screenshot requests", "You pick and approve each image. Menaka can’t watch your screen.")
+                option("location", "Current location", "Find nearby places while Menaka is open.")
+                option("places", "Saved places", "Use places like Home for reminders.")
+                option("screen", "Screenshot requests", "Get help with a screenshot you choose.")
+                if (setup && owner) option("routines", "Routine log", routineReason)
+                if (setup && "calls" in enabled) Text(callInfo, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall)
+                if (setup && owner && "routines" in enabled) Text(
+                    "This phone logs use, charging, reminders and Home and Work visits for 30 days. Only summaries are shared.",
+                    Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
             }
         },
         dismissButton = {
@@ -199,7 +246,7 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
             } else if (enabled.isNotEmpty()) TextButton(onClick = {
                 DeviceAccess.options.forEach { set(it, false) }
                 error = null
-            }) { Text("Turn all off") }
+            }) { Text("Turn off requests") }
         },
         confirmButton = {
             if (setup) Button(enabled = !requesting && enabled.isNotEmpty(), onClick = {
@@ -207,4 +254,66 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
             }) { Text("Allow selected") }
             else TextButton(onClick = close) { Text("Done") }
         })
+    if (routineOpen && owner) RoutineLogDialog(sharingChanged = ::routineChanged, close = { routineOpen = false })
+}
+
+@Composable
+private fun PermissionRow(title: String, reason: String, status: String, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp).padding(vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f).padding(end = 8.dp), style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface)
+            Text(status, style = MaterialTheme.typography.bodySmall)
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp))
+        }
+        Text(reason, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun PhonePermissions() {
+    val context = LocalContext.current
+    val pkg = Uri.parse("package:" + context.packageName)
+    val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
+    val notifications = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    fun open(intent: Intent) {
+        runCatching { context.startActivity(intent) }.recoverCatching { context.startActivity(details) }
+            .onFailure { Toast.makeText(context, "Open Menaka in Android settings", Toast.LENGTH_SHORT).show() }
+    }
+    fun has(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    @Composable fun permission(title: String, reason: String, allowed: Boolean, intent: Intent = details) {
+        PermissionRow(title, reason, if (allowed) "Allowed" else "Off") { open(intent) }
+    }
+    val alerts = context.reminderAlertsEnabled()
+    val alarmAlerts = context.reminderAlertsEnabled(urgent = true)
+    PermissionRow("Notifications", "Alert you to messages and reminders.", when {
+        alerts && alarmAlerts -> "Allowed"
+        alerts || alarmAlerts -> "Some off"
+        else -> "Off"
+    }) { open(notifications) }
+    permission("Full-screen reminders", "Show reminders over other apps.", Settings.canDrawOverlays(context), Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg))
+    if (Build.VERSION.SDK_INT >= 31) permission("Exact alarms", "Ring at the time you set.", Alarms.exact(context), Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg))
+    if (Build.VERSION.SDK_INT >= 34) permission("Full-screen alarms", "Show alarms on your lock screen.", context.getSystemService(NotificationManager::class.java).canUseFullScreenIntent(),
+        Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg))
+    permission("Unrestricted battery", "Keep reminders running in the background.", context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName),
+        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    var unlock by remember { mutableStateOf(PresenceService.enabled(context)) }
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(unlock && alerts, role = Role.Switch) {
+        if (it && !alerts) open(notifications) else {
+            PresenceService.enable(context, it)
+            unlock = it
+            if (it) PresenceService.ensure(context)
+        }
+    }, verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text("Remind on unlock", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            Text("Check what’s due when you unlock.", style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(unlock && alerts, onCheckedChange = null)
+    }
+    permission("Location reminders", "Remind you when you arrive or leave.", context.fineLocation() && context.backgroundLocation())
+    permission("Microphone", "Turn your speech into a message.", has(Manifest.permission.RECORD_AUDIO))
+    permission("Camera", "Take photos to send in chat.", has(Manifest.permission.CAMERA))
+    permission("Send SMS", "Send texts you approve from this phone.", context.smsAllowed())
+    permission("Install updates", "Install new versions of Menaka.", context.packageManager.canRequestPackageInstalls(), Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkg))
 }

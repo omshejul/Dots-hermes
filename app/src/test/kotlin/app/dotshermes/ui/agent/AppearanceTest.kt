@@ -129,7 +129,7 @@ class AppearanceTest {
             DotsTheme(look.palette, dark = true) {
                 Box(Modifier.fillMaxSize().background(Ink.Grouped).verticalScroll(rememberScrollState()).padding(16.dp)) {
                     AgentSettings(AgentProfile("Menaka", ""), ConnectionState.Connected("test", 1), look,
-                        {}, {}, {}, { "ok" }, {}, {}, store::setPalette, "1", "Check for updates", {}, {}, store::setDoodles)
+                        {}, {}, {}, store::setPalette, "1", "Check for updates", {}, {}, store::setDoodles)
                 }
             }
         }
