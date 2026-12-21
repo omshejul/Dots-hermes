@@ -401,7 +401,8 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
                 continue
         except (TypeError, KeyError, ValueError, AttributeError):
             continue
-        if db.execute("SELECT 1 FROM tasks WHERE title=? COLLATE NOCASE", (title,)).fetchone():
+        if db.execute("SELECT 1 FROM tasks WHERE title=? COLLATE NOCASE AND (?=0 OR next IS NOT NULL)",
+                      (title, int(source == battery_source))).fetchone():
             continue
         ident = uuid.uuid4().hex[:16]
         db.execute("SAVEPOINT plan_reminder")
@@ -871,6 +872,9 @@ async def tick(r):
     cursors = {k:t-180 for k,t in db.execute("SELECT source,checked FROM inbox_cursor")}
     held = {s for s, in db.execute(
             "SELECT source FROM decisions WHERE closed=0 AND expires>?", (now,))}
+    team = getattr(getattr(r.a, "heartbeat_schedule", None), "team", None)
+    if team:
+        held.update(team.rechecks(now))
     collected = now
     results = await asyncio.to_thread(collect, r.home, datetime.fromtimestamp(now, IST), cursors, seen, held)
     log.info("Menaka heartbeat checked %s", ",".join(results))
@@ -878,6 +882,8 @@ async def tick(r):
         log.info("Heartbeat sources fresh=%d partial=%d stale=%d unavailable=%d",
                  *(len(results.get("inbox_"+k, ())) for k in ("checked","partial","stale","unavailable")))
     if r.busy() or seq != r.hist.seq:
+        if team:
+            team.defer(int(time.time()))
         if hasattr(r.a, "heartbeat_schedule"):
             r.a.heartbeat_schedule.decide(10)
         return
@@ -903,6 +909,8 @@ async def tick(r):
             unlock.take(db, int(time.time()))
             return
         if r.busy() or seq != r.hist.seq:
+            if team:
+                team.defer(int(time.time()))
             if hasattr(r.a, "heartbeat_schedule"):
                 r.a.heartbeat_schedule.decide(10)
             return
@@ -929,6 +937,8 @@ async def tick(r):
             if hasattr(r.a, "heartbeat_schedule"):
                 r.a.heartbeat_schedule.decide(10)
             return
+    if urgent_item and team:
+        team.defer(int(time.time()))
     if not urgent_item:
         # Never resurrect held or retired decisions as casual alerts, even in a batch.
         seen.update(s.partition(":")[2] for s, in db.execute("SELECT source FROM decisions"))

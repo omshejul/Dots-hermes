@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 import hashlib
 import json
 import logging
+import re
 from pathlib import Path
 import time
 
@@ -106,6 +107,21 @@ class Team:
         times.extend(t for t, in self.db.execute("SELECT revisit FROM specialist_sessions WHERE revisit>?", (last,)))
         return min(times)
 
+    def rechecks(self, now):
+        """Ask the existing inbox reader to refresh only the opaque references due for review."""
+        refs = set()
+        for raw, in self.db.execute("SELECT reviews FROM specialist_sessions WHERE revisit BETWEEN 1 AND ?", (now,)):
+            refs.update(x["watch"] for x in json.loads(raw) if x.get("watch") and x["at"] > now-86400)
+        return refs
+
+    def defer(self, now):
+        # Another action took priority. Keep opportunities that did not reach the planner.
+        for role, at in self.wakes.items():
+            if at <= now:
+                self.wakes[role] = now + 180
+        for role, in self.db.execute("SELECT role FROM specialist_sessions WHERE revisit BETWEEN 1 AND ?", (now,)):
+            self.wakes.setdefault(role, now + 180)
+
     def session(self, role, now):
         row = self.db.execute("SELECT checked,signature,revisit,reviews FROM specialist_sessions WHERE role=?",
                               (role,)).fetchone()
@@ -138,6 +154,11 @@ class Team:
                 continue
             previous, old, revisit, reviews = self.session(role, now)
             # Turn-local aliases can change on every heartbeat. Compare the underlying references.
+            if role == "auditor":
+                for k, value in evidence.items():
+                    if k.startswith("turn:"):
+                        # The chat alias is only valid for this planner call.
+                        evidence[k] = [value[0], "owner" if value[1] != "Menaka" else "Menaka", value[2]]
             refs = {k:digest(originals.get(k,k)) for k in evidence}
             for k, value in evidence.items():
                 if k.startswith(("meeting:", "topic:", "turn:", "failure:")):
@@ -181,12 +202,21 @@ class Team:
             if result:
                 reviews.append(dict(at=now, ref=refs[result["source"]], priority=result["priority"]))
                 if result["revisit_minutes"]:
-                    revisit = now+60*result["revisit_minutes"]
+                    at = now + 60*result["revisit_minutes"]
+                    revisit = min(revisit or at, at)
+                    original = originals.get(result["source"])
+                    if original and re.fullmatch(r"(gmail|whatsapp):[a-f0-9]{64}", original):
+                        reviews[-1]["watch"] = original
                 if result["priority"] != "note":
                     findings.append(dict(role=role, **result))
             receipts.append((role, now, signature, revisit, json.dumps(reviews[-4:])))
             if result and result["priority"] == "now":
                 break
+        if findings and findings[-1]["priority"] == "now":
+            reviewed = {role for role, *_ in receipts}
+            for other, at in self.wakes.items():
+                if at <= now and other not in reviewed:
+                    self.wakes[other] = now + 180
         return findings, receipts
 
     def accept(self, receipts):
