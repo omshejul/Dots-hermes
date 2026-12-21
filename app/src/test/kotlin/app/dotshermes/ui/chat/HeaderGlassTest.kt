@@ -79,7 +79,8 @@ class HeaderGlassTest {
                 }
             }
         }
-        for ((index, palette) in (DotPalettes.all + DotPalettes.fromId("#00CCCC")).withIndex()) {
+        val custom = listOf("#00CCCC", "#000000", "#330000").map(DotPalettes::fromId)
+        for ((index, palette) in (DotPalettes.all + custom).withIndex()) {
             rule.runOnIdle { look = look.copy(palette = palette, zenMode = index % 2 == 0) }
             LauncherIcon.sync(app, palette.id)
             val entry = app.packageManager.queryIntentActivities(intent, 0).single().activityInfo

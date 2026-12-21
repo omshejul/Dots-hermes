@@ -1,3 +1,4 @@
+import app.dotshermes.PortraitGradient
 import java.awt.Color
 import javax.imageio.ImageIO
 import kotlin.math.roundToInt
@@ -198,12 +199,9 @@ abstract class LauncherShades : DefaultTask() {
         for (rgb in shades) {
             val hex = "%06X".format(rgb)
             val name = "rgb_" + hex.lowercase()
-            fun blend(end: Int, fraction: Float) = listOf(16, 8, 0).joinToString("", "#") {
-                val input = (rgb shr it) and 255
-                "%02X".format((input * (1f - fraction) + end * fraction).toInt())
-            }
-            val gradient = """<gradient android:angle="270" android:startColor="${blend(255, .84f)}"
-                android:centerColor="#$hex" android:endColor="${blend(0, .2f)}"/>"""
+            val (top, middle, bottom) = PortraitGradient.colors(rgb).map { "#%06X".format(it and 0xffffff) }
+            val gradient = """<gradient android:angle="270" android:startColor="$top"
+                android:centerColor="$middle" android:endColor="$bottom"/>"""
             write(root.resolve("mipmap-anydpi-v26/$name.xml"), """
                 <adaptive-icon $ns>
                     <background><shape>$gradient</shape></background>

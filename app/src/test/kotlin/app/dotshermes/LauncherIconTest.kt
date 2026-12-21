@@ -53,7 +53,8 @@ class LauncherIconTest {
         val app = RuntimeEnvironment.getApplication()
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
         val prefs = AppearanceStore(app)
-        for (id in listOf("#000000", "#FFFFFF", "#FF0000", "#00FF00", "#0066CC", "#0CBDAB", "#0CBDAC", "#C42B70", "sky")) {
+        for (id in listOf("#000000", "#1A1A1A", "#000033", "#330000", "#003333", "#FFFFFF",
+            "#FF0000", "#00FF00", "#0066CC", "#0CBDAB", "#0CBDAC", "#C42B70", "sky")) {
             val expected = DotPalettes.iconFor(id)
             if (id in launcherShades) assertEquals(id, expected.id)
             if (id.startsWith("#0CBD")) org.junit.Assert.assertTrue(expected.custom)
@@ -64,7 +65,9 @@ class LauncherIconTest {
             val entry = app.packageManager.queryIntentActivities(intent, 0).single().activityInfo
             val icon = app.getDrawable(entry.icon) as AdaptiveIconDrawable
             val colors = (icon.background as GradientDrawable).colors!!
-            assertEquals(expected.base.toArgb(), colors[1])
+            val portrait = LauncherIcon.drawable(app, expected.id) as AdaptiveIconDrawable
+            assertArrayEquals((portrait.background as GradientDrawable).colors, colors)
+            if (id == "#000000") assertEquals(android.graphics.Color.BLACK, colors.last())
             val launch = android.view.ContextThemeWrapper(app, LauncherIcon.splashTheme(stored))
             val attr = android.util.TypedValue()
             org.junit.Assert.assertTrue(launch.theme.resolveAttribute(android.R.attr.windowSplashScreenAnimatedIcon, attr, true))

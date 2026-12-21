@@ -5,12 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import androidx.compose.ui.graphics.toArgb
-import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory
 import androidx.core.graphics.drawable.toBitmap
 import app.dotshermes.ui.theme.DotPalettes
@@ -19,11 +17,10 @@ internal object LauncherIcon {
     // Keep the launcher's gradient and foreground insets even when the device uses a square mask.
     internal fun drawable(context: Context, palette: String): android.graphics.drawable.Drawable {
         val selected = DotPalettes.fromId(palette)
-        // A typed preset hex should look identical to its swatch. Keep other hexes exact.
+        // A typed preset hex should look identical to its swatch.
         val preset = DotPalettes.all.firstOrNull { it.base == selected.base }
         if (preset == null) {
-            val base = selected.base.toArgb()
-            val stops = intArrayOf(selected.light.toArgb(), base, ColorUtils.blendARGB(base, Color.BLACK, .20f))
+            val stops = PortraitGradient.colors(selected.base.toArgb())
             return AdaptiveIconDrawable(
                 GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, stops),
                 requireNotNull(context.getDrawable(R.drawable.ic_launcher_foreground)),
