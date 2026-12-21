@@ -388,10 +388,6 @@ fun ChatScreen(
     fun sendPhoto(file: java.io.File) {
         if (photo != file) return
         photo = null
-        if (file.length() == 0L) {
-            Toast.makeText(context, R.string.photo_missing, Toast.LENGTH_SHORT).show()
-            return
-        }
         attach(context.cameraUri(file))
     }
 
@@ -578,6 +574,7 @@ fun ChatScreen(
                                 MessageRow(
                                     headerHeightPx = headerHeightPx,
                                     row = row,
+                                    recovery = { agent?.let { DeliveryRecovery(row.message, it, activeChat) } },
                                     onMenu = { menu = it },
                                     nav = nav,
                                     replySource = byReference[row.message.replyTo],

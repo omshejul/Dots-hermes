@@ -1,0 +1,14 @@
+<resources>
+    <string name="delivery_album">Photos</string>
+    <string name="delivery_rejected">Message couldn’t be sent.</string>
+    <string name="delivery_rejected_file">This file was rejected.</string>
+    <string name="delivery_rejected_album">These photos were rejected.</string>
+    <string name="delivery_unconfirmed">Delivery hasn’t been confirmed.</string>
+    <string name="delivery_file_missing">Can’t read this file. Choose it again.</string>
+    <string name="delivery_album_missing">Can’t read these photos. Choose them again.</string>
+    <string name="delivery_voice_missing">Recording unavailable. Record a new message.</string>
+    <string name="delivery_voice_large">Recording too large. Record a shorter message.</string>
+    <string name="delivery_choose">Choose file</string>
+    <string name="delivery_choose_photos">Choose photos</string>
+    <string name="delivery_choose_range">Choose 2 to 10 photos.</string>
+</resources>

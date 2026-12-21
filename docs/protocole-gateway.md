@@ -30,7 +30,7 @@ Pixel (app Hermes) ──wss://<domaine>/dots/ws──▶ Caddy (TLS Let's Encry
 
 - URL : `wss://<domaine>/dots/ws`. L'authentification passe par l'en-tête `Authorization: Bearer <DOTS_TOKEN>`. Un jeton invalide reçoit un HTTP 401 avant l'upgrade.
 - Navigateur (app web) : jeton web propre au navigateur, offert en sous-protocole (`dots.v1`, `dots.token.<jeton>`), `Origin` vérifiée contre `DOTS_WEB_ORIGINS`. Voir [appairage-web.md](appairage-web.md).
-- Il n'y a qu'**une conversation** : `chat_id = user_id = "owner"`.
+- Un seul utilisateur (`owner`) possède la conversation principale (`chat = "owner"`) et les conversations de ses sous-dots.
 - Un ping WebSocket est envoyé toutes les 30 s. L'app se reconnecte avec un backoff de 1, 2, 5, 10 puis 30 s.
 
 ## Trames
@@ -44,7 +44,7 @@ Toutes les trames sont du JSON avec un champ `type`. Les identifiants de message
 | `hello` | `last_seq`, `foreground`, `push_token` (facultatif), `lang` (facultatif, `en` / `fr`) | `last_seq = 0` : la page la plus récente (120 événements) ; sinon ce qui a été manqué (600 max, au-delà la page récente avec `reset`) ; déclare la présence, le jeton FCM et la langue du téléphone (textes rédigés par le plugin : push, libellés d'outils, consignes des sous-dots ; anglais par défaut, mémorisée dans `~/.hermes/platforms/dots/app_language`) |
 | `history_page` | `before_seq`, `limit` (200 max) | Page d'historique plus ancienne (défilement vers le haut) |
 | `message` | `client_id`, `text` | Message de l'utilisateur, transmis à `handle_message` |
-| `reaction` | `message_id`, `emoji` (`null` = retirer) | Émis vers les hooks via le handler de réactions |
+| `reaction` | `chat`, `message_id`, `emoji` (`null` = retirer), `client_id` | État souhaité de la réaction utilisateur. Conserver le même identifiant lors des nouvelles tentatives. |
 | `approval` | `approval_id`, `choice` (`once`, `session`, `always`, `deny`) | `resolve_gateway_approval` |
 | `clarify` | `clarify_id`, `response` | `resolve_gateway_clarify` |
 | `voice` | `client_id`, `mime` (`audio/mp4`), `duration_ms`, `waveform[]` (0..1), `audio` (base64, 6 Mo max) | Vocal : stocké dans `~/.hermes/platforms/dots/voice/`, transmis à Hermes en `MessageType.VOICE` |
@@ -75,7 +75,8 @@ Toutes les trames sont du JSON avec un champ `type`. Les identifiants de message
 | `activity` | `state` : `thinking`, `typing` ou `idle` | `send_typing` / `stop_typing` / streaming |
 | `message` | `id`, `seq`, `ts`, `text`, `final`, `turn` | `send` (y compris messages proactifs et cron) ; `turn` = id du message utilisateur traité, `null` hors tour |
 | `edit` | `id`, `text`, `final` | `edit_message` (réponse en streaming) |
-| `reaction` | `message_id`, `emoji` | `_add_reaction` / `_remove_reaction` (issue du traitement) |
+| `reaction` | `chat`, `message_id`, `emoji`, `actor` (`user` ou `agent`), `reactions` | Mise à jour en direct. Sans `actor`, la réaction vient de l’agent. |
+| `reaction_ack` | `chat`, `message_id`, `client_id`, `ok`, `reactions` | Accusé pour cette modification uniquement. Une cible invalide donne `ok = false`. |
 | `approval` | `approval_id`, `seq`, `title`, `command`, `description`, `actions[]` | `_send_exec_approval_prompt` |
 | `approval_resolved` | `approval_id`, `choice` | Après résolution |
 | `clarify` | `clarify_id`, `seq`, `question`, `choices[]` | `send_clarify` |
@@ -93,6 +94,10 @@ Toutes les trames sont du JSON avec un champ `type`. Les identifiants de message
 | `error` | `code`, `message` | Trame invalide, jeton refusé, `forbidden` (trame réservée au téléphone)… |
 
 ## Messages hors ligne
+
+Pour synchroniser les réactions, le client envoie `reactions: true` et la dernière `revision` du serveur dans `hello`. Si `welcome.reactions` est vrai, chaque modification attend son `reaction_ack`. Une nouvelle tentative reçoit l’état actuel sans déclencher à nouveau le hook. Avec un ancien serveur, le client envoie la réaction une seule fois, sans attendre d’accusé.
+
+Une réaction met à jour le message sans ajouter de ligne au fil. Les objets `reactions` dans les messages, les pages, les `patches` de `welcome` et les trames en direct remplacent l’état précédent. Seules les clés `user` et `agent` encore actives sont présentes. Un objet vide efface les deux. Tant qu’une modification locale reste en attente, elle prime sur la valeur `user` rejouée.
 
 L'adaptateur conserve toute la conversation (messages, cartes, outils, résolutions) dans une base SQLite, `~/.hermes/platforms/dots/history.db` : un ajout ou une mise à jour n'écrit qu'une ligne, et l'app remonte le fil page par page. L'ancien `history.jsonl` a été importé une fois, puis gardé sous le nom `history.jsonl.migrated`. Quand l'app est déconnectée, `send` réussit quand même : le message est stocké, puis livré au prochain `hello`. L'agent peut donc écrire en premier (cron, recherche proactive) sans que rien ne se perde.
 

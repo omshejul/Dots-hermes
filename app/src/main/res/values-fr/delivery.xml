@@ -1,0 +1,14 @@
+<resources>
+    <string name="delivery_album">Photos</string>
+    <string name="delivery_rejected">Envoi du message impossible.</string>
+    <string name="delivery_rejected_file">Ce fichier a été refusé.</string>
+    <string name="delivery_rejected_album">Ces photos ont été refusées.</string>
+    <string name="delivery_unconfirmed">Envoi non confirmé.</string>
+    <string name="delivery_file_missing">Fichier illisible. Choisissez-le à nouveau.</string>
+    <string name="delivery_album_missing">Photos illisibles. Choisissez-les à nouveau.</string>
+    <string name="delivery_voice_missing">Audio indisponible. Enregistrez un nouveau message.</string>
+    <string name="delivery_voice_large">Audio trop lourd. Enregistrez un message plus court.</string>
+    <string name="delivery_choose">Choisir un fichier</string>
+    <string name="delivery_choose_photos">Choisir des photos</string>
+    <string name="delivery_choose_range">Choisissez 2 à 10 photos.</string>
+</resources>

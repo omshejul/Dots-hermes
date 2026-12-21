@@ -134,6 +134,7 @@ internal fun MessageRow(
     agentName: String,
     nav: ChatNavigation,
     timeReveal: TimestampReveal,
+    recovery: @Composable () -> Unit = {},
 ) {
     val message = row.message
     val fromUser = message.sender == Sender.User
@@ -261,9 +262,11 @@ internal fun MessageRow(
                             FileBubble(message.id, content, fromUser, attachments, footer, hold, excerpt)
                         }
                     }
+                    if (message.reactions.isNotEmpty()) ReactionBadge(message.reactions.values.distinct())
                 }
                 is MessageContent.Takeover -> TakeoverCard(content, onTakeover, Modifier.fillMaxWidth(0.86f), footer)
             }
+            if (message.delivery == Delivery.Failed) recovery()
         }
         if (showingTimes) {
             // Keep the start of the timestamp just behind the moving edge, even for a short 24-hour label.
@@ -282,6 +285,7 @@ internal fun MessageRow(
 
 @Composable
 private fun receiptLabel(message: ChatMessage) = when (message.delivery) {
+    Delivery.Failed -> null // The recovery controls remain visible even after a newer send.
     Delivery.Sending -> stringResource(R.string.receipt_sending)
     Delivery.Sent -> stringResource(R.string.receipt_sent)
     Delivery.Read -> stringResource(R.string.receipt_read)

@@ -250,9 +250,15 @@ class HermesViewModel(
         val target = agents.activeId.value?.let(agents::repo)
         val chat = activeChat.value
         viewModelScope.launch {
-            val file = runCatching { attachments.import(uri, onTooBig) }.getOrNull()
+            var tooLarge = false
+            var name = "Attachment"
+            val file = runCatching { attachments.import(uri, { name = it }) { tooLarge = true } }.getOrNull()
             when {
-                file == null -> saved(false)
+                file == null && target != null -> target.failedImport(chat, name, caption.trim(), tooLarge, replyTo = replyTo, saved = saved)
+                file == null -> {
+                    if (tooLarge) onTooBig()
+                    saved(false)
+                }
                 target != null -> target.sendAttachment(chat, file.file, file.name, file.mime, caption.trim(), replyTo, saved)
                 else -> {
                     repository.sendFile(file.file, file.name, file.mime, caption.trim(), replyTo)

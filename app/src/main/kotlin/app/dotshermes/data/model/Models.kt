@@ -7,7 +7,9 @@ import app.dotshermes.R
 enum class Sender { User, Agent }
 
 /** Ordre significatif : un accusé ne peut que progresser (Sending → Sent → Read). */
-enum class Delivery { Sending, Sent, Read }
+enum class Delivery { Failed, Sending, Sent, Read }
+
+enum class SendFailure { Rejected, Unavailable, TooLarge, Unconfirmed }
 
 enum class StepState { Pending, Running, Done }
 
@@ -86,6 +88,8 @@ data class ChatMessage(
     val speaker: String? = null,
     /** Son nom au moment où il a parlé : le fil le montre encore une fois ce sous-dot fermé. */
     val speakerName: String? = null,
+    val failure: SendFailure? = null,
+    val album: Boolean = false,
     /** Explicit reply to a message in this chat, independent of the gateway's tool turn. */
     val replyTo: String? = null,
 )

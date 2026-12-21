@@ -30,7 +30,9 @@ class ImportedFile(val file: File, val name: String, val mime: String)
 class Attachments(private val context: Context) {
 
     /** null si illisible ou trop lourd ; [onTooBig] prévient l'utilisateur. */
-    suspend fun import(uri: Uri, onTooBig: () -> Unit): ImportedFile? = withContext(Dispatchers.IO) {
+    suspend fun import(uri: Uri, onTooBig: () -> Unit): ImportedFile? = import(uri, {}, onTooBig)
+
+    suspend fun import(uri: Uri, onName: (String) -> Unit, onTooBig: () -> Unit): ImportedFile? = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         var name = context.getString(R.string.file_default_name)
         var size = -1L
@@ -40,6 +42,7 @@ class Attachments(private val context: Context) {
                 size = if (c.isNull(1)) -1 else c.getLong(1)
             }
         }
+        onName(name)
         if (size > MAX_ATTACHMENT_BYTES) {
             withContext(Dispatchers.Main) { onTooBig() }
             return@withContext null
@@ -48,12 +51,26 @@ class Attachments(private val context: Context) {
         val dir = File(context.filesDir, "attachments/${UUID.randomUUID()}").apply { mkdirs() }
         val target = File(dir, name.replace('/', '_'))
         val copied = runCatching {
-            resolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } }
-        }.isSuccess && target.exists()
+            resolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var written = 0L
+                    while (written <= MAX_ATTACHMENT_BYTES) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        written += count
+                    }
+                }
+            }
+        }.isSuccess && target.length() > 0L
         when {
-            !copied -> null
+            !copied -> {
+                dir.deleteRecursively()
+                null
+            }
             target.length() > MAX_ATTACHMENT_BYTES -> {
-                target.delete()
+                dir.deleteRecursively()
                 withContext(Dispatchers.Main) { onTooBig() }
                 null
             }
@@ -105,8 +122,7 @@ fun decodePreview(file: File, maxSide: Int = 720): Bitmap? {
 fun formatSize(context: Context, bytes: Long): String = Formatter.formatShortFileSize(context, bytes)
 
 /** Bound decoded dimensions and total frame size for OkHttp's outgoing queue. */
-suspend fun sendAlbum(context: Context, agent: String, photos: List<Uri>, caption: String, replyTo: String? = null) = withContext(Dispatchers.IO) {
-    val repo = app.dotshermes.AppContainer.agents.repo(agent)
+internal suspend fun importAlbum(context: Context, photos: List<Uri>): List<File>? = withContext(Dispatchers.IO) {
     val dir = File(context.filesDir, "attachments/${UUID.randomUUID()}")
     val files = mutableListOf<File>()
     try {
@@ -133,9 +149,18 @@ suspend fun sendAlbum(context: Context, agent: String, photos: List<Uri>, captio
         }
     } catch (_: Exception) {
         dir.deleteRecursively()
-        return@withContext false
+        return@withContext null
     }
+    files
+}
+
+suspend fun sendAlbum(context: Context, agent: String, photos: List<Uri>, caption: String, replyTo: String? = null) = withContext(Dispatchers.IO) {
+    val repo = app.dotshermes.AppContainer.agents.repo(agent)
+    val files = importAlbum(context, photos)
     val committed = kotlinx.coroutines.CompletableDeferred<Boolean>()
-    repo.sendAlbum(files, caption, replyTo) { committed.complete(it) }
-    committed.await().also { if (!it) dir.deleteRecursively() }
+    if (files == null) {
+        repo.failedImport(app.dotshermes.data.model.MAIN_CHAT, context.getString(R.string.delivery_album),
+            caption, tooLarge = false, album = true, replyTo = replyTo) { committed.complete(it) }
+    } else repo.sendAlbum(files, caption, replyTo) { committed.complete(it) }
+    committed.await().also { if (!it) files?.firstOrNull()?.parentFile?.deleteRecursively() }
 }

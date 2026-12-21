@@ -16,13 +16,13 @@ class OutboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val registry = AppContainer.agents
         val link = registry.store.get(id) ?: return@withContext Result.success()
         val store = LocalChat.open(applicationContext, id, link.config)
-        if (store.first() == null) return@withContext Result.success()
+        if (!store.hasWork()) return@withContext Result.success()
         val repo = registry.repo(id)
         if (registry.store.get(id)?.config != link.config) return@withContext Result.success()
         repo.startSaved(link.config)
         repo.flush()
         val drained = withTimeoutOrNull(40_000) {
-            while (store.first() != null && registry.store.get(id)?.config == link.config) delay(500)
+            while (store.hasWork() && registry.store.get(id)?.config == link.config) delay(500)
             true
         }
         if (drained == true) Result.success() else Result.retry()
