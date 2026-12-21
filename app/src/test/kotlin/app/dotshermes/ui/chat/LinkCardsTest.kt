@@ -23,7 +23,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import org.json.JSONObject
+import app.dotshermes.data.gateway.LinkMetadata
+import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -42,7 +43,7 @@ class LinkCardsTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val agent = "link-cards"
     private val url = "https://example.com/report"
-    private val frames = mutableListOf<JSONObject>()
+    private val requests = CopyOnWriteArrayList<String>()
     private lateinit var previews: LinkPreviews
 
     @Before fun setup() {
@@ -50,7 +51,13 @@ class LinkCardsTest {
         AppContainer.agents.store.upsert(AgentLink(agent, "wss://127.0.0.1:1", "fixture"))
         AppContainer.agents.select(agent)
         previews = LinkPreviews(app.getSharedPreferences("test-links", 0), scope) {
-            frames.add(JSONObject(it))
+            requests.add(it.url)
+            when (it.domain) {
+                "www.instagram.com" -> LinkMetadata("Chef on Instagram: \"Weekend lunch #food #friends\"", "20 likes")
+                "maps.google.com" -> LinkMetadata("Google Maps", "Find local businesses")
+                "example.com" -> LinkMetadata("Report", "A short summary")
+                else -> LinkMetadata()
+            }
         }
     }
 
@@ -106,18 +113,13 @@ class LinkCardsTest {
             }
         }
         ui.onNodeWithText("example.com").assertDoesNotExist()
+        assertTrue(requests.isEmpty())
         ui.runOnIdle { final = true }
         ui.onNodeWithText("example.com").assertIsDisplayed()
-        assertTrue(frames.isEmpty())
         ui.onNodeWithText("Preview").assertDoesNotExist()
-        ui.runOnIdle { previews.setActiveIds(setOf("msg")) }
-        ui.waitForIdle()
-        ui.runOnIdle {
-            assertEquals(url, frames.single().getString("url"))
-            previews.setActiveIds(emptySet())
-            text = "[Other](https://other.org/)"
-            previews.receive(frames.single().put("title", "Report").put("description", "A short summary"))
-        }
+        ui.waitUntil(3000) { previews.entries.value[url] != null }
+        ui.onNodeWithText("Report").assertExists()
+        ui.runOnIdle { text = "[Other](https://other.org/)" }
         ui.onNodeWithText("other.org").assertIsDisplayed()
         ui.onNodeWithText("Report").assertDoesNotExist()
         ui.runOnIdle { text = "Intro ".repeat(70) + body }
@@ -127,7 +129,7 @@ class LinkCardsTest {
         ui.onNodeWithText("A short summary").assertExists()
         ui.onNodeWithText("Show less").performClick()
         ui.onNodeWithText("Report").assertDoesNotExist()
-        assertEquals(1, frames.size)
+        assertEquals(1, requests.count { it == url })
     }
 
     @Test fun changingAndDismissingDraftCancelsPendingLookup() {
@@ -144,9 +146,10 @@ class LinkCardsTest {
             ui.runOnIdle { Snapshot.withMutableSnapshot { body = "https://new.org/post" } }
             ui.mainClock.advanceTimeBy(100)
             ui.onNodeWithText("new.org").assertExists()
-            assertTrue(frames.toString(), frames.isEmpty())
+            assertTrue(requests.toString(), requests.isEmpty())
             ui.mainClock.advanceTimeBy(600)
-            assertEquals("https://new.org/post", frames.single().getString("url"))
+            ui.waitUntil(3000) { requests.isNotEmpty() }
+            assertEquals("https://new.org/post", requests.single())
             ui.runOnIdle { Snapshot.withMutableSnapshot { body = url } }
             ui.mainClock.advanceTimeBy(100)
             ui.onNodeWithText("example.com").assertExists()
@@ -155,7 +158,7 @@ class LinkCardsTest {
             ui.mainClock.advanceTimeBy(100)
             ui.onNodeWithContentDescription("Remove link preview").assertDoesNotExist()
             ui.mainClock.advanceTimeBy(750)
-            assertEquals(1, frames.size)
+            assertEquals(1, requests.size)
         } finally {
             ui.mainClock.autoAdvance = true
         }
@@ -180,10 +183,10 @@ class LinkCardsTest {
         ui.onNode(isToggleable()).performClick()
         ui.onNodeWithText("Paper").assertDoesNotExist()
         ui.onNodeWithText("second.org").assertDoesNotExist()
-        assertTrue(frames.isEmpty())
+        assertFalse(previews.enabled.value)
     }
 
-    @Test fun bareLinkIsShownOnceAndFailedLookupCanBeRetriedWithoutLosingTheOriginal() {
+    @Test fun bareLinkLoadsOnceAndKeepsOriginalForTapAndCopy() {
         val target = "https://www.instagram.com/share/fixture#local"
         val caption = "Save this for Saturday."
         val text = "$target\n\n$caption"
@@ -192,8 +195,6 @@ class LinkCardsTest {
         var opened: String? = null
         var menu: MessageTarget? = null
         val handler = object : UriHandler { override fun openUri(uri: String) { opened = uri } }
-        previews.request(link)
-        previews.receive(frames.single().put("error", "unavailable"))
         ui.setContent {
             DotsTheme(DotAppearance().palette, dark = true) {
                 CompositionLocalProvider(LocalUriHandler provides handler) {
@@ -208,13 +209,8 @@ class LinkCardsTest {
         ui.onNodeWithText(target, substring = true).assertDoesNotExist()
         ui.onNodeWithText("instagram.com").performClick()
         assertEquals(target, opened)
-        ui.onNodeWithContentDescription("Retry preview for instagram.com").performClick()
-        assertEquals(2, frames.size)
-        assertEquals(target.substringBefore("#"), frames.last().getString("url"))
-        ui.runOnIdle {
-            previews.receive(frames.last().put("title", "Chef on Instagram: \"Weekend lunch #food #friends\"")
-                .put("description", "20 likes - Weekend lunch"))
-        }
+        ui.waitUntil(3000) { previews.entries.value[link.lookup] != null }
+        assertEquals(target.substringBefore("#"), requests.single())
         ui.onNodeWithText("Weekend lunch").assertIsDisplayed()
         ui.onNodeWithText("20 likes", substring = true).assertDoesNotExist()
         ui.onNodeWithText("instagram.com").performTouchInput { longClick() }
@@ -234,39 +230,19 @@ class LinkCardsTest {
         }
     }
 
-    @Test fun aSendRetriesAFailedDraftOnceButSharesTheInFlightAndCompletedResults() {
-        val link = previewLinks(url).single()
-        previews.request(link)
-        previews.receive(frames.single().put("error", "unavailable"))
-        previews.request(link)
-        assertEquals(1, frames.size)
-        repeat(2) { previews.onSend(link) }
-        assertEquals(2, frames.size)
-        previews.receive(frames.last().put("title", "Report"))
-        previews.onSend(link)
-        assertEquals(2, frames.size)
-        previews.enable(false)
-        previews.onSend(link)
-        assertEquals(2, frames.size)
-    }
-
     @Test fun privateThreadAndPublicMapHaveSpecificNamesAndNeverNeedAPreviewButton() {
         val maps = "https://maps.google.com/?q=18.65,73.76"
         val data = "[Visit Riverside]($maps) and [Layout study](https://app.t3.codes/threads/example/test)"
-        previews.setActiveIds(setOf("map"))
         ui.setContent {
             DotsTheme(DotAppearance().palette) {
-                Column { MessageLinkCards(previews, "map", previewLinks(data), onHold = {}) }
+                Column { MessageLinkCards(previews, previewLinks(data), onHold = {}) }
             }
         }
         ui.onNodeWithText("Layout study").assertIsDisplayed()
         ui.onNodeWithText("T3 Code").assertIsDisplayed()
         ui.onNodeWithText("Preview").assertDoesNotExist()
-        ui.runOnIdle {
-            assertEquals(maps, frames.single().getString("url"))
-            assertTrue(frames.single().getBoolean("include_map"))
-            previews.receive(frames.single().put("title", "Google Maps").put("description", "Find local businesses"))
-        }
+        ui.waitUntil(3000) { previews.entries.value[maps] != null }
+        assertEquals(maps, requests.single())
         ui.onNodeWithText("Visit Riverside").assertIsDisplayed()
         ui.onNodeWithText("Find local businesses").assertDoesNotExist()
     }
@@ -314,6 +290,5 @@ class LinkCardsTest {
         assertEquals(Color.BLUE, trimmed.getPixel(1, 1))
         canvas.drawRect(0f, 0f, 144f, 40f, android.graphics.Paint().apply { color = Color.BLUE })
         assertSame(bitmap, bitmap.withoutLetterbox())
-        assertNull(decodeThumbnail("not-jpeg"))
     }
 }

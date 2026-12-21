@@ -79,8 +79,8 @@ internal fun PlaceLinkCard(
     val place = remember(link, metadata) { placeText(link, metadata) }
     val muted = Ink.Primary.copy(alpha = .74f)
     Column(modifier) {
-        if (metadata != null && metadata.mapImage.isNotEmpty()) LinkMap(metadata)
-        else LinkImage(metadata?.image.orEmpty())
+        if (metadata?.mapImage != null) LinkMap(metadata)
+        else LinkImage(metadata?.image)
         Column(Modifier.padding(horizontal = 11.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Icon(Icons.Rounded.LocationOn, null, Modifier.size(15.dp), tint = Color(0xffef525a))

@@ -1,10 +1,8 @@
 package app.dotshermes.ui.chat
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import app.dotshermes.data.gateway.LinkMetadata
 import app.dotshermes.data.gateway.PreviewLink
-import java.util.Base64
 
 // Only replace a bare URL on its own line when its card is actually present.
 // The underlying message still supplies copy, search, quotes and replies.
@@ -33,15 +31,6 @@ internal fun PreviewLink.cardTitle(metadata: LinkMetadata?): String {
     return title.ifBlank { label }
         .takeUnless { it.equals(domain, true) || it.equals(hostLabel, true) || it == url }.orEmpty()
 }
-
-internal fun decodeThumbnail(data: String): Bitmap? = runCatching {
-    val bytes = Base64.getDecoder().decode(data.substringAfter(','))
-    val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, info)
-    if (info.outMimeType != "image/jpeg" || info.outWidth !in 1..560 || info.outHeight !in 1..560) return null
-    val image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-    image.withoutLetterbox()
-}.getOrNull()
 
 // Some portrait video covers contain a landscape still between two baked-in black bars.
 internal fun Bitmap.withoutLetterbox(): Bitmap {

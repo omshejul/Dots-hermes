@@ -4,7 +4,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal data class PreviewLink(val url: String, val domain: String, val label: String) {
-    // The fragment belongs to the browser. In particular, never send fragment tokens to the gateway.
+    // Keep fragments for opening and copying. They can contain private tokens.
     val lookup = url.substringBefore('#')
     val isThreadLink get() = domain == "app.t3.codes"
 }
@@ -34,7 +34,7 @@ private val excludedSuffixes = listOf(".local", ".localhost", ".internal", ".hom
 private val htmlStart = Regex("""<!--|<!doctype\s+html|<([a-z][a-z0-9-]*)(?=\s|/?>|$)""", RegexOption.IGNORE_CASE)
 private val voidTags = setOf("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr")
 
-private fun eligible(url: String, label: String): PreviewLink? {
+internal fun eligible(url: String, label: String): PreviewLink? {
     if (url.length !in 10..2048 || '\\' in url || '@' in url.substring(8).substringBefore('/')) return null
     val parsed = url.toHttpUrlOrNull() ?: return null
     if (!parsed.isHttps || parsed.port != 443 || parsed.username.isNotEmpty() || parsed.password.isNotEmpty() ||

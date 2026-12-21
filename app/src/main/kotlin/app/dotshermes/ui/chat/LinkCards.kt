@@ -1,5 +1,6 @@
 package app.dotshermes.ui.chat
 
+import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -33,7 +34,6 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,7 +43,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,9 +67,7 @@ import app.dotshermes.data.gateway.isMapsLink
 import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.Sender
 import app.dotshermes.ui.theme.Ink
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 @Composable
 internal fun LinkPreviewSetting(previews: LinkPreviews) {
@@ -91,7 +88,7 @@ internal fun DraftLinkCard(previews: LinkPreviews, link: PreviewLink, auto: Bool
     val enabled by previews.enabled.collectAsStateWithLifecycle()
     if (!enabled) return
     LaunchedEffect(previews, link.lookup, auto) {
-        if (auto) {
+        if (auto && !isMapsLink(link)) {
             delay(550)
             previews.request(link)
         }
@@ -117,23 +114,22 @@ internal fun messagePreviewLinks(previews: LinkPreviews?, message: ChatMessage, 
 @Composable
 internal fun MessageLinkCards(
     previews: LinkPreviews?,
-    messageId: String,
     links: List<PreviewLink>,
     above: Boolean = true,
     onHold: (String) -> Unit,
 ) {
     if (previews == null || links.isEmpty()) return
     val entries by previews.entries.collectAsStateWithLifecycle()
-    val active by previews.activeIds.collectAsStateWithLifecycle()
     for ((index, link) in links.withIndex()) key(link.url) {
         var visible by remember { mutableStateOf(false) }
-        if (visible && messageId in active && !link.isThreadLink) {
-            LaunchedEffect(previews, messageId, link.lookup) { previews.requestVisible(messageId, link) }
+        if (visible) LaunchedEffect(previews, link.lookup) {
+            delay(250)
+            previews.request(link)
         }
         LinkCard(link, entries[link.lookup], Modifier
             .padding(top = if (above || index > 0) 7.dp else 0.dp, bottom = 3.dp)
             .onGloballyPositioned { visible = !it.boundsInRoot().isEmpty },
-            load = { previews.request(link, retry = true) }, onHold = { onHold(link.url) })
+            onHold = { onHold(link.url) })
     }
 }
 
@@ -144,7 +140,6 @@ private fun LinkCard(
     metadata: LinkMetadata?,
     modifier: Modifier,
     dismiss: (() -> Unit)? = null,
-    load: (() -> Unit)? = null,
     onHold: (() -> Unit)? = null,
 ) {
     val uri = LocalUriHandler.current
@@ -170,12 +165,11 @@ private fun LinkCard(
             else -> link.cardTitle(metadata)
         }
     }
-    val image = metadata?.image.orEmpty()
+    val image = metadata?.image
     val muted = Ink.Primary.copy(alpha = .72f)
     val description = metadata?.description.orEmpty().takeUnless {
-        it.equals(title, true) || (title.isNotBlank() && (link.instagram || image.isNotEmpty() || compact))
+        it.equals(title, true) || (title.isNotBlank() && (link.instagram || image != null || compact))
     }.orEmpty()
-    val retry = !compact && !link.isThreadLink && metadata?.empty == true && !metadata.loading && load != null
     val picture = thumbnail(image)
     val inset = picture != null && (compact || maxOf(picture.width, picture.height) < 220 ||
         picture.width.toFloat() / picture.height < .8f)
@@ -212,9 +206,6 @@ private fun LinkCard(
                 dismiss != null -> IconButton(onClick = dismiss) {
                     Icon(Icons.Rounded.Close, stringResource(R.string.link_preview_remove), tint = Ink.Primary)
                 }
-                retry -> IconButton(onClick = checkNotNull(load)) {
-                    Icon(Icons.Rounded.Refresh, stringResource(R.string.link_preview_retry, link.hostLabel), tint = muted)
-                }
                 else -> Icon(Icons.Rounded.NorthEast, null, Modifier.padding(horizontal = 10.dp).size(16.dp), tint = muted)
             }
         }
@@ -222,17 +213,10 @@ private fun LinkCard(
 }
 
 @Composable
-private fun thumbnail(image: String): ImageBitmap? {
-    if (image.isEmpty()) return null
-    return key(image) {
-        produceState<ImageBitmap?>(null) {
-            value = withContext(Dispatchers.Default) { decodeThumbnail(image)?.asImageBitmap() }
-        }.value
-    }
-}
+private fun thumbnail(image: Bitmap?) = remember(image) { image?.withoutLetterbox()?.asImageBitmap() }
 
 @Composable
-internal fun LinkImage(image: String) {
+internal fun LinkImage(image: Bitmap?) {
     thumbnail(image)?.let { Cover(it) }
 }
 
@@ -246,11 +230,7 @@ private fun Cover(cover: ImageBitmap) {
 // Use the same public streets in both themes. The marker tip is the center of the verified tile crop.
 @Composable
 internal fun LinkMap(metadata: LinkMetadata) {
-    val tile = thumbnail(metadata.mapImage)
-    if (tile == null) {
-        LinkImage(metadata.image)
-        return
-    }
+    val tile = metadata.mapImage?.asImageBitmap() ?: return
     val night = remember {
         ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
             -.50f,-.36f,-.12f,0f,255f, -.24f,-.56f,-.15f,0f,255f, -.19f,-.36f,-.33f,0f,255f, 0f,0f,0f,1f,0f

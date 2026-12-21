@@ -1,9 +1,8 @@
 <resources>
     <string name="link_previews">Link previews</string>
-    <string name="link_previews_privacy">Menaka automatically checks the first link in a draft and links visible in chat for public previews. Maps may use OpenStreetMap tiles.</string>
+    <string name="link_previews_privacy">Your phone loads public previews automatically. Sites can see your IP address. Maps use OpenStreetMap.</string>
     <string name="link_preview_remove">Remove link preview</string>
     <string name="link_preview_open">Open %1$s</string>
     <string name="link_preview_open_failed">Couldn’t open this link</string>
     <string name="copy_link">Copy link</string>
-    <string name="link_preview_retry">Retry preview for %1$s</string>
 </resources>

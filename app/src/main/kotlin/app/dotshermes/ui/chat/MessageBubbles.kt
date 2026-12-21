@@ -269,7 +269,7 @@ internal fun MessageRow(
                             val linkMenu = { url: String -> onMenu(MessageTarget(message, message.quote(), bounds, link = url)) }
                             CompositionLocalProvider(LocalLinkMenu provides linkMenu) {
                                 FileBubble(message.id, content, fromUser, attachments, footer, hold, excerpt, avoidJump, caption) {
-                                    MessageLinkCards(previews, message.id, links, onHold = linkMenu)
+                                    MessageLinkCards(previews, links, onHold = linkMenu)
                                 }
                             }
                         }
@@ -449,7 +449,7 @@ private fun TextBubble(
                         style = MaterialTheme.typography.labelLarge, color = if (fromUser) ink else palette.deep,
                         modifier = Modifier.clickable { pending = !expanded; expanded = !expanded }.padding(top = 10.dp, bottom = 4.dp, end = 12.dp))
                 }
-                MessageLinkCards(previews, message.id, links, above = caption.isNotEmpty(), onHold = ::openTarget)
+                MessageLinkCards(previews, links, above = caption.isNotEmpty(), onHold = ::openTarget)
                 if (html && copyCard != null) HtmlFooter(footer, avoidJump) { fullScreen.value = true }
                 else footer?.invoke()
             }

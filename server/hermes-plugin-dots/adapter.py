@@ -1132,8 +1132,6 @@ class DotsAdapter(BasePlatformAdapter):
         self._end_work()
         if getattr(self, "_work_loop", None):
             self._work_loop.cancel()
-        if hasattr(self, "_link_previews"):
-            await self._link_previews.close()
         if getattr(self, "places", None):
             self.places.close()
         if getattr(self, "_reminder_loop", None):
@@ -1331,13 +1329,6 @@ class DotsAdapter(BasePlatformAdapter):
                 return
             client["search_ref"] = ref
             self._search_task = asyncio.create_task(_search_chat(self, ws, frame, self._history.reset_seq))
-            return
-        if kind == "link_preview":
-            if ws in self._clients:
-                if not hasattr(self, "_link_previews"):
-                    from .link_preview import LinkPreviews
-                    self._link_previews = LinkPreviews()
-                await self._link_previews.request(frame, ws, self._push)
             return
         if kind == "draft_question" and hasattr(self, "places"):
             await self.places.question(ws, frame)

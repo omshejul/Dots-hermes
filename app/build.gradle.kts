@@ -103,6 +103,7 @@ dependencies {
     // Firebase tire une vieille version de fragment (< 1.3) ; celle-ci gère correctement les demandes de permission.
     implementation(libs.androidx.fragment)
     implementation(libs.okhttp)
+    implementation("org.jsoup:jsoup:1.24.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
     val commonmark = "0.33.0"
     implementation("org.commonmark:commonmark:$commonmark")

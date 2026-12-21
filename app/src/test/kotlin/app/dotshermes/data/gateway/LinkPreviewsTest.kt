@@ -1,16 +1,11 @@
 package app.dotshermes.data.gateway
 
 import android.app.Application
-import app.dotshermes.AppContainer
-import app.dotshermes.data.model.GatewayConfig
-import app.dotshermes.data.model.MAIN_CHAT
-import app.dotshermes.data.model.MessageContent
+import android.graphics.Bitmap
+import androidx.room.Room
+import app.dotshermes.data.model.*
 import kotlinx.coroutines.*
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import org.json.JSONArray
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -18,9 +13,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import java.io.File
-import java.util.concurrent.LinkedBlockingQueue
+import java.time.Instant
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class PreviewLinksTest {
     @Test fun extractMarkdownAutolinksAndPunctuationWithoutDuplicates() {
@@ -77,187 +73,102 @@ class LinkPreviewsTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val link = previewLinks("https://example.com/path#fragment").single()
 
-    @Test fun optOutWrongResponsesFailureCacheAndManualRetry() {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        try {
-            val frames = mutableListOf<JSONObject>()
-            val prefs = app.getSharedPreferences("previews", 0)
-            val store = LinkPreviews(prefs, scope) { frames.add(JSONObject(it)) }
-            repeat(2) { store.request(link) }
-            val request = frames.single()
-            assertEquals(4, request.length())
-            assertTrue(request.getBoolean("large_image"))
-            assertEquals("link_preview", request.getString("type"))
-            assertEquals(link.lookup, request.getString("url"))
-            val ref = request.getString("ref")
-            store.receive(JSONObject().put("url", link.lookup).put("ref", "old"))
-            store.receive(JSONObject().put("url", "https://other.com").put("ref", ref))
-            assertTrue(store.entries.value.getValue(link.lookup).loading)
-            store.receive(request.put("error", "unavailable"))
-            store.request(link)
-            assertEquals(1, frames.size)
-            store.request(link, retry = true)
-            assertEquals(2, frames.size)
-            assertTrue(frames.last().getBoolean("retry"))
-            val reply = frames.last().put("title", "Story").put("image", "data:image/svg+xml;base64,abcd")
-                .put("resolved_url", "https://example.com/destination#private")
-                .put("map_image", "data:image/jpeg;base64," + "a".repeat(66_000))
-            store.receive(reply)
-            store.request(link)
-            assertEquals(2, frames.size)
-            assertEquals("Story", store.entries.value.getValue(link.lookup).title)
-            assertEquals("", store.entries.value.getValue(link.lookup).image)
-            assertEquals("", store.entries.value.getValue(link.lookup).mapImage)
-            assertEquals("https://example.com/destination", store.entries.value.getValue(link.lookup).resolvedUrl)
-            store.enable(false)
-            store.receive(reply)
-            store.request(link)
-            assertTrue(store.entries.value.isEmpty())
-            assertEquals(2, frames.size)
-            assertFalse(LinkPreviews(prefs, scope) { false }.enabled.value)
-            store.enable(true)
-            for (i in 1..40) {
-                store.request(previewLinks("https://example.com/$i").single())
-                store.receive(frames.last().put("title", "Article $i"))
-            }
-            assertEquals(32, store.entries.value.size)
-        } finally {
-            scope.cancel()
+    private val prefs get() = app.getSharedPreferences("previews", 0)
+    private suspend fun CoroutineScope.awaitRequests() = coroutineContext.job.children.toList().joinAll()
+
+    @Test fun draftSendAndVisibleCardsShareOneLocalFetchWithoutFragments() = runBlocking {
+        val image = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        val metadata = LinkMetadata("Story", image = image)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val store = LinkPreviews(prefs, this) {
+            assertEquals(link.lookup, it.url)
+            calls.incrementAndGet()
+            started.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            metadata
         }
+        store.request(link)
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        store.request(link.copy(url = link.lookup + "#other"))
+        release.countDown()
+        awaitRequests()
+        store.request(link)
+        store.request(previewLinks("https://app.t3.codes/thread/private").single())
+        awaitRequests()
+        assertEquals(1, calls.get())
+        assertSame(metadata, store.entries.value.getValue(link.lookup))
+        assertTrue(prefs.all.isEmpty())
     }
 
-    @Test fun onlyStillVisibleCardsResumeWhenARequestSlotOpens() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        try {
-            val frames = mutableListOf<JSONObject>()
-            val store = LinkPreviews(app.getSharedPreferences("visible", 0), scope) { frames.add(JSONObject(it)) }
-            val stale = previewLinks("https://example.com/stale").single()
-            val thread = previewLinks("https://app.t3.codes/thread/private").single()
-            store.request(thread, retry = true)
-            store.onSend(thread)
-            store.requestVisible("visible", link)
-            assertTrue(frames.isEmpty())
-            store.setActiveIds(setOf("visible", "stale"))
-            store.requestVisible("visible", thread)
-            repeat(4) { store.requestVisible("visible", previewLinks("https://example.com/$it").single()) }
-            val left = launch(start = CoroutineStart.UNDISPATCHED) { store.requestVisible("stale", stale) }
-            val waiting = launch(start = CoroutineStart.UNDISPATCHED) { store.requestVisible("visible", link) }
-            assertEquals(4, frames.size)
-            store.setActiveIds(setOf("visible"))
-            store.receive(frames.first().put("error", "unavailable"))
-            withTimeout(1_000) { joinAll(left, waiting) }
-            assertEquals(5, frames.size)
-            assertEquals(link.lookup, frames.last().getString("url"))
-            assertFalse(frames.last().has("retry"))
-            assertFalse(frames.last().has("include_map"))
-            store.receive(frames.last().put("error", "unavailable"))
-            store.requestVisible("visible", link)
-            assertEquals(5, frames.size)
-            store.enable(false)
-            assertTrue(store.activeIds.value.isEmpty())
-            store.setActiveIds(setOf("visible"))
-            store.requestVisible("visible", link)
-            assertTrue(store.activeIds.value.isEmpty())
-            assertEquals(5, frames.size)
-        } finally {
-            scope.cancel()
+    @Test fun optOutCancelsOldResultsEvenAfterReEnabling() = runBlocking {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val store = LinkPreviews(prefs, this) {
+            if (calls.incrementAndGet() == 1) {
+                started.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+                LinkMetadata("old")
+            } else LinkMetadata("new")
         }
+        store.request(link)
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        store.enable(false)
+        store.request(link)
+        assertFalse(LinkPreviews(prefs, this) { error("disabled") }.enabled.value)
+        store.enable(true)
+        store.request(link)
+        withTimeout(5_000) { store.entries.first { it[link.lookup]?.title == "new" } }
+        release.countDown()
+        awaitRequests()
+        assertEquals("new", store.entries.value.getValue(link.lookup).title)
+        assertEquals(2, calls.get())
+        store.reset()
+        assertTrue(store.entries.value.isEmpty())
     }
 
-    @Test fun mapImagesRequireAVisibleMessageAndNeverLoadFromTheComposer() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        try {
-            val frames = mutableListOf<JSONObject>()
-            val store = LinkPreviews(app.getSharedPreferences("maps", 0), scope) { frames.add(JSONObject(it)) }
-            val maps = previewLinks("https://maps.google.com/?q=28.65,77.24#local").single()
-            store.setActiveIds(setOf("pin"))
-            store.request(maps)
-            store.onSend(maps)
-            store.requestVisible("other", maps)
-            assertTrue(frames.isEmpty())
-            store.requestVisible("pin", maps)
-            val request = frames.single()
-            assertEquals(maps.lookup, request.getString("url"))
-            assertTrue(request.getBoolean("include_map"))
-            val thumbnail = "data:image/jpeg;base64,abcd"
-            store.receive(request.put("map_image", thumbnail).put("resolved_url", "https://example.com/" + "a".repeat(2048)))
-            val metadata = store.entries.value.getValue(maps.lookup)
-            assertEquals("", metadata.resolvedUrl)
-            assertEquals(thumbnail, metadata.mapImage)
-            assertFalse(metadata.empty)
-            store.requestVisible("pin", maps)
-            assertEquals(1, frames.size)
-        } finally {
-            scope.cancel()
+    @Test fun failedLookupsRecoverOnNextDemandAndBitmapCacheStaysBounded() = runBlocking {
+        val calls = AtomicInteger()
+        val pin = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        val maps = previewLinks("https://maps.google.com/?q=28.65,77.24").single()
+        val store = LinkPreviews(prefs, this) {
+            if (calls.incrementAndGet() == 1) error("offline")
+            LinkMetadata(mapImage = pin)
         }
+        store.request(maps)
+        awaitRequests()
+        assertTrue(store.entries.value.isEmpty())
+        store.request(maps)
+        awaitRequests()
+        assertSame(pin, store.entries.value.getValue(maps.lookup).mapImage)
+        repeat(20) { store.request(previewLinks("https://example.com/$it").single()) }
+        awaitRequests()
+        assertEquals(22, calls.get())
+        assertEquals(16, store.entries.value.size)
+        assertFalse(maps.lookup in store.entries.value)
     }
 
-    @Test fun historyAndStreamingNeverFetchAndDismissalSurvivesAckAndReplay() {
-        AppContainer.init(app)
-        val frames = LinkedBlockingQueue<Pair<WebSocket, JSONObject>>()
-        val server = MockWebServer()
-        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                val frame = JSONObject(text)
-                if (frame.optString("type") in listOf("hello", "link_preview", "message")) frames.add(webSocket to frame)
-            }
-        }))
-        server.start()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val repo = GatewayChatRepository(app, scope, File(app.cacheDir, "voice"), localAgent = "preview")
-        val config = GatewayConfig(server.url("/dots").toString().replace("http:", "ws:"), "fixture")
-        fun next() = requireNotNull(frames.poll(5, TimeUnit.SECONDS)) { "Missing frame" }
-        fun eventually(test: () -> Boolean) = runBlocking {
-            withTimeout(5000) { while (!test()) delay(15) }
-        }
+    @Test fun dismissalAppliesToOneSendAndSurvivesAckAndReplay() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(app, ChatDatabase::class.java).allowMainThreadQueries().build()
         try {
-            repo.startSaved(config)
-            val (ws, hello) = next()
-            assertEquals("hello", hello.getString("type"))
-            val past = JSONObject().put("type","message").put("role","agent").put("id","a").put("text", link.url)
-                .put("seq", 1).put("ts", 1)
-            ws.send(JSONObject().put("type","welcome").put("seq",1).put("reset",true)
-                .put("history", JSONArray().put(past)).put("dots", JSONArray()).toString())
-            eventually { repo.messages.value.size == 1 }
-            val edit = JSONObject().put("type", "edit").put("id", "a").put("text", "Edited " + link.url)
-            ws.send(edit.put("final", false).toString())
-            eventually { !repo.messages.value.single().isFinal }
-            ws.send(edit.put("final", true).toString())
-            eventually { repo.messages.value.single().isFinal }
-            assertTrue(frames.isEmpty())
-            repo.previews.request(link)
-            val request = next().second
-            assertEquals("link_preview", request.getString("type"))
-            // The outbox does not wait for the preview and carries no extra fields.
-            repo.sendTyped(MAIN_CHAT, link.url, null, dismissPreview = true) {}
-            val sent = next().second
-            assertEquals("message", sent.getString("type"))
-            assertEquals(link.url, sent.getString("text"))
-            assertEquals(setOf("type", "client_id", "text", "chat", "room"), sent.keys().asSequence().toSet())
-            val client = sent.getString("client_id")
-            assertTrue(repo.previews.dismissed(client))
-            ws.send(JSONObject().put("type", "ack").put("id","b").put("client_id",client)
-                .put("seq",2).put("ts",2).toString())
-            ws.send(request.put("title", "A title").put("description","Excerpt").put("image","").toString())
-            eventually { repo.messages.value.last().remoteId == "b" && repo.previews.entries.value[link.lookup]?.title == "A title" }
-            assertEquals(2, repo.messages.value.size)
-            assertEquals(MessageContent.Text(link.url), repo.messages.value.last().content)
-            val restored = runBlocking(Dispatchers.IO) {
-                val disk = LocalChat.open(app, "preview", config)
-                val events = disk.page(MAIN_CHAT).getJSONArray("events")
-                GatewayProtocol.toMessages(List(events.length()) { events.getJSONObject(it) })
-            }
-            assertEquals(2, restored.size)
-            assertTrue(restored.first().isFinal)
-            assertEquals(client, restored.last().clientId)
-            assertTrue(repo.previews.dismissed(restored.last().clientId!!))
-            repo.sendTyped(MAIN_CHAT, link.url, null, dismissPreview = false) {}
-            assertFalse(repo.previews.dismissed(next().second.getString("client_id")))
+            val store = LinkPreviews(prefs, this) { error("no lookup while replaying") }
+            val queue = LocalChat(db, "main", GatewayConfig("wss://localhost", "fixture"))
+            val message = ChatMessage("local", Sender.User, MessageContent.Text(link.url), Instant.EPOCH)
+            store.dismiss(message.id)
+            queue.enqueue(MAIN_CHAT, message, emptyList())
+            queue.record(JSONObject().put("type", "ack").put("id", "remote").put("client_id", message.id)
+                .put("seq", 1).put("ts", 1))
+            val restored = GatewayProtocol.toMessages(queue.page(MAIN_CHAT).rows("events")).single()
+            val reopened = LinkPreviews(prefs, this) { error("no lookup while replaying") }
+            assertEquals(message.content, restored.content)
+            assertTrue(reopened.dismissed(requireNotNull(restored.clientId)))
+            assertFalse(reopened.dismissed("next"))
+            reopened.forget()
+            assertFalse(reopened.dismissed(message.id))
         } finally {
-            repo.disconnect()
-            scope.cancel()
-            server.shutdown()
+            db.close()
         }
     }
 }

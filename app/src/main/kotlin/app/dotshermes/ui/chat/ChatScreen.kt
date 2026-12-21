@@ -40,8 +40,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListItemInfo
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -140,7 +138,6 @@ import app.dotshermes.R
 import app.dotshermes.ui.calendarDate
 import app.dotshermes.ui.dayLabel
 import app.dotshermes.ui.rememberToday
-import app.dotshermes.data.gateway.LinkPreviews
 import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.Sender
 import app.dotshermes.data.model.SubDot
@@ -170,48 +167,6 @@ class VoiceControls(
     val onToggle: (messageId: String) -> Unit,
     val onSeek: (messageId: String, fraction: Float) -> Unit,
 )
-
-// Reverse layout measures from the composer upwards. Exclude both floating overlays.
-private fun LazyListItemInfo.readableBubble(rows: List<ChatRow>, top: Int, threshold: Int): ChatMessage? {
-    val bubble = rows.getOrNull(index) as? ChatRow.Bubble ?: return null
-    val shown = minOf(offset + size, top) - maxOf(offset, 0)
-    return bubble.message.takeIf { key == bubble.key && shown > 0 && shown >= minOf(size, threshold, top / 2) }
-}
-
-@Composable
-internal fun VisibleLinkPreviews(
-    previews: LinkPreviews,
-    listState: LazyListState,
-    rows: List<ChatRow>,
-    headerHeightPx: Int,
-    threshold: Int,
-) {
-    val enabled by previews.enabled.collectAsStateWithLifecycle()
-    if (!enabled) return
-    val currentRows by androidx.compose.runtime.rememberUpdatedState(rows)
-    LaunchedEffect(previews, listState, headerHeightPx, threshold) {
-        try {
-            androidx.compose.runtime.snapshotFlow {
-                if (listState.isScrollInProgress) return@snapshotFlow emptySet<String>()
-                val layout = listState.layoutInfo
-                val top = layout.viewportEndOffset - headerHeightPx
-                layout.visibleItemsInfo.mapNotNullTo(mutableSetOf()) { item ->
-                    item.readableBubble(currentRows, top, threshold)?.takeIf { it.isFinal }?.id
-                }
-            }.collectLatest { ids ->
-                // Revoke immediately. New cards wait for the same dwell as read receipts.
-                val retained = previews.activeIds.value.intersect(ids)
-                previews.setActiveIds(retained)
-                if (ids != retained) {
-                    kotlinx.coroutines.delay(300)
-                    previews.setActiveIds(ids)
-                }
-            }
-        } finally {
-            previews.setActiveIds(emptySet())
-        }
-    }
-}
 
 /** La conversation unique avec l'agent. */
 @Composable
@@ -299,10 +254,6 @@ fun ChatScreen(
     val previews = repo?.previews
     val link = remember(draft) { app.dotshermes.data.gateway.previewLinks(draft, 1).firstOrNull() }
     var dismissed by rememberSaveable(agent, activeChat, link?.url) { mutableStateOf(false) }
-    var edited by remember(agent, activeChat) { mutableStateOf(false) }
-    fun previewOnSend() {
-        if (!dismissed && link != null) previews?.onSend(link)
-    }
     val audio = remember(revision, agent) { prefs.getString("audio-$agent", null) }
     val phase by remember(voice.recording, audio, revision, agent, activeChat) {
         derivedStateOf {
@@ -426,7 +377,6 @@ fun ChatScreen(
         val task = reminderQuote
         attachmentsOpen = false
         committing = true
-        previewOnSend()
         onSendFile(uri, caption, replyTo, dismissed, {
             Toast.makeText(context, R.string.chat_file_too_big, Toast.LENGTH_SHORT).show()
         }) { ok ->
@@ -507,7 +457,6 @@ fun ChatScreen(
                 val shown = minOf(item.offset + item.size, layout.viewportEndOffset - headerHeightPx) - maxOf(item.offset, 0)
                 row?.message?.remoteId?.takeIf { it.startsWith("review-") && row.key == item.key && shown >= minOf(item.size, threshold) }
             } else null
-        if (text == typed) previewOnSend()
         if (onQueue != null) onQueue(outgoing, visibleReview, replyTo, text == typed && dismissed, ::saved)
         else {
             onSend(outgoing)
@@ -581,20 +530,23 @@ fun ChatScreen(
             message?.sentAt?.atZone(ZoneId.systemDefault())?.toLocalDate()
         }
     }
-    if (previews != null && ready && online && !needsPosition && timeline.loadBefore == null) {
-        VisibleLinkPreviews(previews, listState, timeline.rows, headerHeightPx, threshold)
-    }
     LaunchedEffect(ready, unread, listState, marker, needsPosition, timeline.loadBefore, ids) {
         if (!ready || receipts == null || needsPosition || timeline.loadBefore != null) return@LaunchedEffect
         androidx.compose.runtime.snapshotFlow {
             val layout = listState.layoutInfo
+            // Reverse layout measures from the composer upwards. Ignore both floating overlays.
             val top = layout.viewportEndOffset - headerHeightPx
             if (listState.isScrollInProgress) return@snapshotFlow null
             val divider = layout.visibleItemsInfo.firstOrNull { it.key == marker?.key }
             val past = marker != null && (divider?.let { it.offset >= top }
                 ?: ((layout.visibleItemsInfo.lastOrNull()?.index ?: -1) < currentTimeline.index))
             val seq = layout.visibleItemsInfo.firstNotNullOfOrNull { item ->
-                item.readableBubble(currentTimeline.rows, top, threshold)?.takeIf { it.sender == Sender.Agent }?.seq
+                val bubble = currentTimeline.rows.getOrNull(item.index) as? ChatRow.Bubble
+                val shown = minOf(item.offset + item.size, top) - maxOf(item.offset, 0)
+                bubble?.message?.seq?.takeIf {
+                    item.key == bubble.key && bubble.message.sender == app.dotshermes.data.model.Sender.Agent &&
+                        shown >= minOf(item.size, threshold, top / 2) && shown > 0
+                }
             }
             seq to past
         }.collectLatest { position ->
@@ -646,7 +598,7 @@ fun ChatScreen(
                                     recovery = { agent?.let { DeliveryRecovery(row.message, it, activeChat) } },
                                     onMenu = { menu = it },
                                     nav = nav,
-                                    previews = previews,
+                                    previews = previews.takeIf { canRead },
                                     avoidJump = showJump,
                                     replySource = byReference[row.message.replyTo],
                                     agentName = state.agentName,
@@ -763,14 +715,13 @@ fun ChatScreen(
                 val file = photo
                 val composer: @Composable () -> Unit = {
                     if (previews != null && link != null && !dismissed) {
-                        DraftLinkCard(previews, link, edited && canRead && connection?.online == true) { dismissed = true }
+                        DraftLinkCard(previews, link, canRead) { dismissed = true }
                     }
                     Composer(
                         inputFocus = inputFocus,
                         draft = draft,
                         onDraftChange = {
                             if (it != draft && file == null) attention.typed()
-                            edited = true
                             draft = it
                         },
                         agentName = state.agentName,
@@ -819,7 +770,6 @@ fun ChatScreen(
                     val task = reminderQuote
                     attachmentsOpen = false
                     uploading = true
-                    previewOnSend()
                     val hidePreview = dismissed
                     scope.launch {
                         if (app.dotshermes.attach.sendAlbum(context, id, uris, caption, replyTo, hidePreview)) {

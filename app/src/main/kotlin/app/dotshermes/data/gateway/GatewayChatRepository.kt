@@ -118,9 +118,8 @@ class GatewayChatRepository(
     private val localAgent: String = app.dotshermes.data.AgentStore.PRIMARY_ID,
 ) : ChatRepository {
 
-    internal val previews = LinkPreviews(context.getSharedPreferences("link-previews-$localAgent", Context.MODE_PRIVATE), scope) { frame ->
-        !retired && shown && foreground && (_connection.value as? ConnectionState.Connected)?.online == true &&
-            socket?.send(frame) == true
+    internal val previews = LinkPreviews(context.getSharedPreferences("link-previews-$localAgent", Context.MODE_PRIVATE), scope) {
+        LocalLinkPreview.load(context, it)
     }
 
     private val _scheduled = MutableStateFlow<List<ScheduledReminder>?>(null)
@@ -948,8 +947,7 @@ class GatewayChatRepository(
             if (webSocket !== socket) return
             try {
                 val frame = JSONObject(text)
-                if (frame.optString("type") == "link_preview") previews.receive(frame)
-                else if (frame.optString("type") == "chat_search") chatSearch.receive(frame)
+                if (frame.optString("type") == "chat_search") chatSearch.receive(frame)
                 else if (frame.optString("type") == "device_request") deviceInfo(webSocket, frame)
                 else scope.launch(serial) {
                     if (webSocket !== socket || retired) return@launch
