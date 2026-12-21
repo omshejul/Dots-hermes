@@ -266,8 +266,11 @@ internal fun MessageRow(
                         } else if (content is MessageContent.File && attachments != null) {
                             val links = messagePreviewLinks(previews, message, content.caption)
                             val caption = if (fromUser) content.caption.previewCaption(links) else content.caption
-                            FileBubble(message.id, content, fromUser, attachments, footer, hold, excerpt, avoidJump, caption) {
-                                MessageLinkCards(previews, links, onHold = hold)
+                            val linkMenu = { url: String -> onMenu(MessageTarget(message, message.quote(), bounds, link = url)) }
+                            CompositionLocalProvider(LocalLinkMenu provides linkMenu) {
+                                FileBubble(message.id, content, fromUser, attachments, footer, hold, excerpt, avoidJump, caption) {
+                                    MessageLinkCards(previews, message.id, links, onHold = linkMenu)
+                                }
                             }
                         }
                     }
@@ -373,12 +376,13 @@ private fun TextBubble(
     var bounds by remember { mutableStateOf(Rect.Zero) }
     var copyCard by remember(message.id) { mutableStateOf<CardCopy?>(null) }
     val fullScreen = remember(message.id, html) { mutableStateOf(false) }
-    fun openMenu() {
+    fun openTarget(link: String?) {
         // A failed automatic preview must never silently copy its source for WhatsApp.
         val image = if (html) suspend { checkNotNull(copyCard).invoke() } else null
         val expand = if (html && copyCard != null) ({ fullScreen.value = true }) else null
-        onMenu(MessageTarget(message, text, bounds, image, expand))
+        onMenu(MessageTarget(message, text, bounds, image, expand, link))
     }
+    fun openMenu() = openTarget(null)
 
     // Overlap only the bubble's bottom padding. Reserve the rest of the badge's measured height.
     Column(
@@ -423,19 +427,21 @@ private fun TextBubble(
                 val collapsed = long && !expanded
                 val links = if (literal || collapsed) emptyList() else messagePreviewLinks(previews, message, body)
                 val caption = if (fromUser) body.previewCaption(links) else body
-                when {
-                    fromUser && caption.isEmpty() -> Unit
-                    literal -> Text(body, style = MaterialTheme.typography.bodyLarge, color = ink)
-                    blocks != null && html -> CompositionLocalProvider(
-                        LocalCardMenu provides CardMenu(::openMenu, fullScreen) { copyCard = it },
-                    ) { MarkdownText(blocks, colors, message.id) }
-                    blocks != null && !collapsed -> MarkdownText(blocks, colors, message.id)
-                    else -> {
-                        val value = remember(caption, blocks, ink, collapsed) {
-                            blocks?.preview() ?: linkedText(caption, ink).let { if (collapsed) it.shortPreview() else it }
+                CompositionLocalProvider(LocalLinkMenu provides ::openTarget) {
+                    when {
+                        fromUser && caption.isEmpty() -> Unit
+                        literal -> Text(body, style = MaterialTheme.typography.bodyLarge, color = ink)
+                        blocks != null && html -> CompositionLocalProvider(
+                            LocalCardMenu provides CardMenu(::openMenu, fullScreen) { copyCard = it },
+                        ) { MarkdownText(blocks, colors, message.id) }
+                        blocks != null && !collapsed -> MarkdownText(blocks, colors, message.id)
+                        else -> {
+                            val value = remember(caption, blocks, ink, collapsed) {
+                                blocks?.preview() ?: linkedText(caption, ink).let { if (collapsed) it.shortPreview() else it }
+                            }
+                            LinkText(value, style = MaterialTheme.typography.bodyLarge, color = ink,
+                                maxLines = if (collapsed) 8 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                         }
-                        Text(value, style = MaterialTheme.typography.bodyLarge, color = ink,
-                            maxLines = if (collapsed) 8 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 if (long) {
@@ -443,7 +449,7 @@ private fun TextBubble(
                         style = MaterialTheme.typography.labelLarge, color = if (fromUser) ink else palette.deep,
                         modifier = Modifier.clickable { pending = !expanded; expanded = !expanded }.padding(top = 10.dp, bottom = 4.dp, end = 12.dp))
                 }
-                MessageLinkCards(previews, links, above = caption.isNotEmpty(), labelInBody = !fromUser, onHold = ::openMenu)
+                MessageLinkCards(previews, message.id, links, above = caption.isNotEmpty(), onHold = ::openTarget)
                 if (html && copyCard != null) HtmlFooter(footer, avoidJump) { fullScreen.value = true }
                 else footer?.invoke()
             }

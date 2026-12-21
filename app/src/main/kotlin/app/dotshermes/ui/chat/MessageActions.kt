@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -57,6 +58,7 @@ import kotlinx.coroutines.launch
 data class MessageTarget(
     val message: ChatMessage, val text: String, val bounds: Rect,
     val copyCard: CardCopy? = null, val expandCard: (() -> Unit)? = null,
+    val link: String? = null,
 ) {
     val lift = Animatable(0f)
 }
@@ -200,6 +202,9 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
                                 .padding(horizontal = 14.dp, vertical = 9.dp))
                         Column(Modifier.reveal(0.35f, 0f).width(if (!outgoing || onReport != null) 254.dp else 202.dp)
                             .clip(RoundedCornerShape(22.dp)).background(Ink.Raised).padding(vertical = 4.dp)) {
+                            target.link?.let { url ->
+                                Action(stringResource(R.string.copy_link), Icons.Rounded.Link) { copy(url) }
+                            }
                             Action("Reply", Icons.AutoMirrored.Rounded.Reply) { close(onReply) }
                             target.expandCard?.let { expand ->
                                 Action(stringResource(R.string.html_fullscreen), Icons.Rounded.Fullscreen) { close(expand) }

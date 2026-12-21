@@ -176,7 +176,7 @@ fun FileBubble(
                     val caption = remember(displayCaption, fromUser, ink, palette.deep) {
                         linkedText(displayCaption, if (fromUser) ink else palette.deep)
                     }
-                    Text(caption, style = MaterialTheme.typography.bodyMedium, color = ink,
+                    LinkText(caption, style = MaterialTheme.typography.bodyMedium, color = ink,
                         modifier = Modifier.padding(top = 6.dp))
                 }
                 linkCards()

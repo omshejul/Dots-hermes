@@ -1,22 +1,31 @@
 package app.dotshermes.ui.chat
 
 import android.widget.Toast
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -25,7 +34,6 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,12 +52,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -58,6 +64,7 @@ import app.dotshermes.data.gateway.LinkMetadata
 import app.dotshermes.data.gateway.LinkPreviews
 import app.dotshermes.data.gateway.PreviewLink
 import app.dotshermes.data.gateway.previewLinks
+import app.dotshermes.data.gateway.isMapsLink
 import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.Sender
 import app.dotshermes.ui.theme.Ink
@@ -110,17 +117,23 @@ internal fun messagePreviewLinks(previews: LinkPreviews?, message: ChatMessage, 
 @Composable
 internal fun MessageLinkCards(
     previews: LinkPreviews?,
+    messageId: String,
     links: List<PreviewLink>,
     above: Boolean = true,
-    labelInBody: Boolean = false,
-    onHold: () -> Unit,
+    onHold: (String) -> Unit,
 ) {
     if (previews == null || links.isEmpty()) return
     val entries by previews.entries.collectAsStateWithLifecycle()
+    val active by previews.activeIds.collectAsStateWithLifecycle()
     for ((index, link) in links.withIndex()) key(link.url) {
-        val source = if (labelInBody && link.label.isNotEmpty()) link.copy(label = "") else link
-        LinkCard(source, entries[link.lookup], Modifier.padding(top = if (above || index > 0) 7.dp else 0.dp, bottom = 3.dp),
-            load = { previews.request(link, retry = true) }, onHold = onHold)
+        var visible by remember { mutableStateOf(false) }
+        if (visible && messageId in active && !link.isThreadLink) {
+            LaunchedEffect(previews, messageId, link.lookup) { previews.requestVisible(messageId, link) }
+        }
+        LinkCard(link, entries[link.lookup], Modifier
+            .padding(top = if (above || index > 0) 7.dp else 0.dp, bottom = 3.dp)
+            .onGloballyPositioned { visible = !it.boundsInRoot().isEmpty },
+            load = { previews.request(link, retry = true) }, onHold = { onHold(link.url) })
     }
 }
 
@@ -136,82 +149,127 @@ private fun LinkCard(
 ) {
     val uri = LocalUriHandler.current
     val context = LocalContext.current
-    val title = remember(metadata, link) { link.cardTitle(metadata) }
-    val description = metadata?.description.orEmpty().takeUnless {
-        it.equals(title, true) || (link.instagram && title.isNotBlank())
-    }.orEmpty()
+    val compact = dismiss != null
+    val hold = onHold ?: rememberCopyLinkMenu(link.url)
+    val surface = modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        .background(if (compact) Ink.Fill else Ink.Raised)
+        .combinedClickable(onClickLabel = stringResource(R.string.link_preview_open, link.domain),
+            onLongClickLabel = stringResource(R.string.copy_link), onLongClick = hold, onClick = {
+                runCatching { uri.openUri(link.url) }.onFailure {
+                    Toast.makeText(context, R.string.link_preview_open_failed, Toast.LENGTH_SHORT).show()
+                }
+            })
+    val maps = remember(link) { isMapsLink(link) }
+    if (maps && !compact) {
+        PlaceLinkCard(link, metadata, modifier = surface)
+        return
+    }
+    val title = remember(metadata, link) {
+        when {
+            maps -> placeText(link, metadata).title
+            else -> link.cardTitle(metadata)
+        }
+    }
     val image = metadata?.image.orEmpty()
-    val thumbnail = if (image.isEmpty()) null else key(image) {
+    val muted = Ink.Primary.copy(alpha = .72f)
+    val description = metadata?.description.orEmpty().takeUnless {
+        it.equals(title, true) || (title.isNotBlank() && (link.instagram || image.isNotEmpty() || compact))
+    }.orEmpty()
+    val retry = !compact && !link.isThreadLink && metadata?.empty == true && !metadata.loading && load != null
+    val picture = thumbnail(image)
+    val inset = picture != null && (compact || maxOf(picture.width, picture.height) < 220 ||
+        picture.width.toFloat() / picture.height < .8f)
+    Column(surface) {
+        if (picture != null && !inset) Cover(picture)
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 11.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (link.isThreadLink) {
+                Image(painterResource(R.drawable.t3_mark), null,
+                    Modifier.padding(end = 10.dp).size(38.dp).clip(RoundedCornerShape(8.dp)))
+            } else if (picture != null && inset) {
+                Image(picture, null, Modifier.padding(end = 10.dp, top = 7.dp, bottom = 7.dp)
+                    .size(if (compact) 42.dp else 59.dp).clip(RoundedCornerShape(7.dp)), contentScale = ContentScale.Crop)
+            }
+            Column(Modifier.weight(1f).padding(vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!link.isThreadLink) Icon(when {
+                        link.instagram -> Icons.Rounded.PhotoCamera
+                        maps -> Icons.Rounded.LocationOn
+                        else -> Icons.Rounded.Link
+                    }, null, Modifier.size(15.dp), tint = muted)
+                    val host = if (link.isThreadLink) "T3 Code" else link.hostLabel
+                    Text(if (host.length > 32) "…" + host.takeLast(31) else host,
+                        style = if (title.isBlank()) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                        color = if (title.isBlank()) Ink.Primary else muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (title.isNotBlank()) Text(title, style = MaterialTheme.typography.titleSmall, color = Ink.Primary,
+                    maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
+                if (description.isNotBlank()) Text(description, style = MaterialTheme.typography.bodySmall,
+                    color = muted, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
+            }
+            when {
+                dismiss != null -> IconButton(onClick = dismiss) {
+                    Icon(Icons.Rounded.Close, stringResource(R.string.link_preview_remove), tint = Ink.Primary)
+                }
+                retry -> IconButton(onClick = checkNotNull(load)) {
+                    Icon(Icons.Rounded.Refresh, stringResource(R.string.link_preview_retry, link.hostLabel), tint = muted)
+                }
+                else -> Icon(Icons.Rounded.NorthEast, null, Modifier.padding(horizontal = 10.dp).size(16.dp), tint = muted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun thumbnail(image: String): ImageBitmap? {
+    if (image.isEmpty()) return null
+    return key(image) {
         produceState<ImageBitmap?>(null) {
             value = withContext(Dispatchers.Default) { decodeThumbnail(image)?.asImageBitmap() }
         }.value
     }
-    val loading = metadata?.loading == true
-    val empty = metadata == null || metadata.empty
-    val compact = dismiss != null
-    val muted = Ink.Primary.copy(alpha = .74f)
-    val icon = when {
-        link.instagram -> Icons.Rounded.PhotoCamera
-        link.domain == "maps.google.com" || link.domain == "maps.app.goo.gl" -> Icons.Rounded.LocationOn
-        else -> Icons.Rounded.Link
+}
+
+@Composable
+internal fun LinkImage(image: String) {
+    thumbnail(image)?.let { Cover(it) }
+}
+
+@Composable
+private fun Cover(cover: ImageBitmap) {
+    val ratio = cover.width.toFloat() / cover.height
+    Image(cover, null, Modifier.fillMaxWidth().aspectRatio(ratio.coerceIn(1.2f, 2.15f)),
+        contentScale = if (ratio < .95f || ratio > 2.6f) ContentScale.Fit else ContentScale.Crop)
+}
+
+// Use the same public streets in both themes. The marker tip is the center of the verified tile crop.
+@Composable
+internal fun LinkMap(metadata: LinkMetadata) {
+    val tile = thumbnail(metadata.mapImage)
+    if (tile == null) {
+        LinkImage(metadata.image)
+        return
     }
-    BoxWithConstraints(modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-        .background(if (compact) Ink.Fill else Ink.Raised)) {
-        val small = maxWidth < 246.dp || LocalDensity.current.fontScale > 1.2f
-        val thumbWidth = when {
-            compact -> 52.dp
-            small -> 60.dp
-            else -> 86.dp
+    val night = remember {
+        ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
+            -.50f,-.36f,-.12f,0f,255f, -.24f,-.56f,-.15f,0f,255f, -.19f,-.36f,-.33f,0f,255f, 0f,0f,0f,1f,0f
+        )))
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(2f)) {
+        Image(tile, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop,
+            colorFilter = if (Ink.dark) night else null)
+        Box(Modifier.align(Alignment.Center).offset(y = (-16).dp), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.LocationOn, null, Modifier.size(44.dp), tint = Color.White)
+            Icon(Icons.Rounded.LocationOn, null, Modifier.size(38.dp), tint = Color(0xffeb4655))
         }
-        Row(
-            Modifier.fillMaxWidth().height(IntrinsicSize.Min)
-                .combinedClickable(onClickLabel = stringResource(R.string.link_preview_open, link.domain),
-                    onLongClick = onHold, onClick = {
-                        runCatching { uri.openUri(link.url) }.onFailure {
-                            Toast.makeText(context, R.string.link_preview_open_failed, Toast.LENGTH_SHORT).show()
-                        }
-                    }),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (thumbnail != null) Image(thumbnail, null, Modifier.width(thumbWidth).fillMaxHeight(),
-                contentScale = ContentScale.Crop)
-            Column(Modifier.weight(1f).heightIn(min = if (thumbnail != null && !compact) 80.dp else 48.dp)
-                .padding(start = 10.dp, end = if (empty || compact) 0.dp else 10.dp, top = 8.dp, bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    if (!small || !empty) Icon(icon, null, Modifier.size(15.dp), tint = muted)
-                    val host = link.hostLabel
-                    Text(if (host.length > 32) "…" + host.takeLast(31) else host, Modifier.weight(1f),
-                        style = if (!small && title.isBlank() && description.isBlank()) MaterialTheme.typography.bodyMedium
-                            else MaterialTheme.typography.labelMedium,
-                        color = if (title.isBlank()) Ink.Primary else muted)
-                    if (!compact && !empty) Icon(Icons.Rounded.NorthEast, null, Modifier.size(14.dp), tint = muted)
-                }
-                if (title.isNotBlank()) {
-                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-                        color = Ink.Primary, maxLines = if (compact) 1 else if (small) 3 else 2, overflow = TextOverflow.Ellipsis)
-                }
-                if (description.isNotBlank() && (title.isBlank() || (!compact && image.isEmpty()))) {
-                    Text(description, style = MaterialTheme.typography.bodySmall, color = muted,
-                        maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (loading) CircularProgressIndicator(Modifier.padding(14.dp).size(18.dp), color = Ink.Primary, strokeWidth = 2.dp)
-            if (dismiss != null) {
-                IconButton(onClick = dismiss) { Icon(Icons.Rounded.Close, stringResource(R.string.link_preview_remove), tint = Ink.Primary) }
-            } else if (empty && !loading && load != null) {
-                if (metadata != null) {
-                    IconButton(onClick = load) {
-                        Icon(Icons.Rounded.Refresh, stringResource(R.string.link_preview_retry, link.hostLabel), tint = Ink.Primary)
-                    }
-                } else {
-                    val label = stringResource(R.string.link_preview_load, link.domain)
-                    Text(stringResource(R.string.link_preview_show),
-                        Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = load)
-                            .semantics { contentDescription = label }.padding(horizontal = 10.dp, vertical = 14.dp),
-                        style = MaterialTheme.typography.labelMedium, color = Ink.Primary)
-                }
-            }
+        val room = maxWidth.value > 76f + 146f * LocalDensity.current.fontScale
+        if (room) thumbnail(metadata.image)?.let {
+            val shape = RoundedCornerShape(9.dp)
+            Image(it, null, Modifier.align(Alignment.BottomStart).padding(9.dp).size(50.dp)
+                .clip(shape).border(2.dp, Color.White, shape), contentScale = ContentScale.Crop)
         }
+        Text("© OpenStreetMap contributors", color = Color.White, fontSize = 10.sp, lineHeight = 12.sp,
+            modifier = Modifier.align(Alignment.BottomEnd).background(Color.Black.copy(alpha = .78f)).padding(3.dp))
     }
 }

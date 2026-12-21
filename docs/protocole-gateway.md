@@ -43,7 +43,7 @@ Toutes les trames sont du JSON avec un champ `type`. Les identifiants de message
 |---|---|---|
 | `hello` | `last_seq`, `foreground`, `push_token` (facultatif), `lang` (facultatif, `en` / `fr`) | `last_seq = 0` : la page la plus récente (120 événements) ; sinon ce qui a été manqué (600 max, au-delà la page récente avec `reset`) ; déclare la présence, le jeton FCM et la langue du téléphone (textes rédigés par le plugin : push, libellés d'outils, consignes des sous-dots ; anglais par défaut, mémorisée dans `~/.hermes/platforms/dots/app_language`) |
 | `history_page` | `before_seq`, `limit` (200 max) | Page d'historique plus ancienne (défilement vers le haut) |
-| `link_preview` | `ref`, `url` | Demande un aperçu HTTPS au gateway authentifié. Aucun message, historique ou appel à l’agent. |
+| `link_preview` | `ref`, `url`, options booléennes `large_image`, `include_map`, `retry` | Aperçu HTTPS public, sans cookies ni clé API. Une carte visible peut demander un plan pour des coordonnées explicites. `retry` ignore uniquement les échecs en cache. |
 | `message` | `client_id`, `text` | Message de l'utilisateur, transmis à `handle_message` |
 | `reaction` | `chat`, `message_id`, `emoji` (`null` = retirer), `client_id` | État souhaité de la réaction utilisateur. Conserver le même identifiant lors des nouvelles tentatives. |
 | `approval` | `approval_id`, `choice` (`once`, `session`, `always`, `deny`) | `resolve_gateway_approval` |
@@ -71,7 +71,7 @@ Toutes les trames sont du JSON avec un champ `type`. Les identifiants de message
 |---|---|---|
 | `welcome` | `agent` (nom), `seq`, `history[]`, `reset`, `has_more` | Réponse à `hello` ; `reset` : l'app remplace son fil au lieu de le compléter |
 | `history_page` | `before_seq`, `events[]`, `has_more` | Réponse à `history_page` |
-| `link_preview` | `ref`, `url`, `title`, `description`, `image` ou `ref`, `url`, `error="unavailable"` | Uniquement sur la socket d’origine. `image` contient un JPEG en URL de données base64 (256 × 256 px et 48 Kio maximum) ou une chaîne vide. |
+| `link_preview` | `ref`, `url`, `title`, `description`, `image`, éventuellement `resolved_url` et `map_image`, ou `ref`, `url`, `error="unavailable"` | Socket d’origine uniquement. JPEG base64 de 48 Kio maximum par image, côté maximal de 256 px ou 560 px avec `large_image`. Avec les deux options, le plan OpenStreetMap est centré sur le repère. Afficher le crédit © OpenStreetMap contributors. |
 | `ack` | `client_id`, `id`, `seq`, `ts` | Message utilisateur enregistré |
 | `read` | `id` | `on_processing_start` |
 | `activity` | `state` : `thinking`, `typing` ou `idle` | `send_typing` / `stop_typing` / streaming |

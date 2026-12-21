@@ -288,6 +288,7 @@ private fun MediaResult(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SearchResult(
     hit: ChatHit, query: String, agent: String, canOpen: Boolean, loading: Boolean, activate: () -> Unit, jump: () -> Unit,
@@ -311,7 +312,9 @@ private fun SearchResult(
             if (end < text.length) append("…")
         }
     }
-    Row(Modifier.fillMaxWidth().clickable(onClickLabel = if (canOpen) "Open" else "Show in chat", onClick = activate)
+    val hold = hit.url?.let { rememberCopyLinkMenu(it) }
+    Row(Modifier.fillMaxWidth().combinedClickable(onClickLabel = if (canOpen) "Open" else "Show in chat",
+        onLongClick = hold, onClick = activate)
         .padding(start = 6.dp, top = 9.dp, bottom = 9.dp), verticalAlignment = Alignment.CenterVertically) {
         if (canOpen) Icon(if (hit.url != null) Icons.Rounded.Link else Icons.AutoMirrored.Rounded.InsertDriveFile,
             null, Modifier.padding(end = 10.dp), tint = Ink.Primary)

@@ -94,7 +94,7 @@ class LinkCardsTest {
         assertEquals(listOf("$draft." to true, "$draft." to false), sent)
     }
 
-    @Test fun citationsWaitForGestureIgnoreOldResultsAndRespectCollapseAndStreaming() {
+    @Test fun visibleCitationsLoadAutomaticallyAndRespectCollapseAndStreaming() {
         val body = "[Source]($url) and [also]($url)"
         var text by mutableStateOf(body)
         var final by mutableStateOf(false)
@@ -109,8 +109,12 @@ class LinkCardsTest {
         ui.runOnIdle { final = true }
         ui.onNodeWithText("example.com").assertIsDisplayed()
         assertTrue(frames.isEmpty())
-        ui.onNodeWithContentDescription("Load preview for example.com").performClick()
+        ui.onNodeWithText("Preview").assertDoesNotExist()
+        ui.runOnIdle { previews.setActiveIds(setOf("msg")) }
+        ui.waitForIdle()
         ui.runOnIdle {
+            assertEquals(url, frames.single().getString("url"))
+            previews.setActiveIds(emptySet())
             text = "[Other](https://other.org/)"
             previews.receive(frames.single().put("title", "Report").put("description", "A short summary"))
         }
@@ -214,7 +218,7 @@ class LinkCardsTest {
         ui.onNodeWithText("Weekend lunch").assertIsDisplayed()
         ui.onNodeWithText("20 likes", substring = true).assertDoesNotExist()
         ui.onNodeWithText("instagram.com").performTouchInput { longClick() }
-        ui.runOnIdle { assertEquals(text, menu?.text) }
+        ui.runOnIdle { assertEquals(text, menu?.text); assertEquals(target, menu?.link) }
         ui.runOnIdle { previews.enable(false) }
         ui.onNodeWithText(target, substring = true).assertIsDisplayed()
     }
@@ -244,6 +248,59 @@ class LinkCardsTest {
         previews.enable(false)
         previews.onSend(link)
         assertEquals(2, frames.size)
+    }
+
+    @Test fun privateThreadAndPublicMapHaveSpecificNamesAndNeverNeedAPreviewButton() {
+        val maps = "https://maps.google.com/?q=18.65,73.76"
+        val data = "[Visit Riverside]($maps) and [Layout study](https://app.t3.codes/threads/example/test)"
+        previews.setActiveIds(setOf("map"))
+        ui.setContent {
+            DotsTheme(DotAppearance().palette) {
+                Column { MessageLinkCards(previews, "map", previewLinks(data), onHold = {}) }
+            }
+        }
+        ui.onNodeWithText("Layout study").assertIsDisplayed()
+        ui.onNodeWithText("T3 Code").assertIsDisplayed()
+        ui.onNodeWithText("Preview").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(maps, frames.single().getString("url"))
+            assertTrue(frames.single().getBoolean("include_map"))
+            previews.receive(frames.single().put("title", "Google Maps").put("description", "Find local businesses"))
+        }
+        ui.onNodeWithText("Visit Riverside").assertIsDisplayed()
+        ui.onNodeWithText("Find local businesses").assertDoesNotExist()
+    }
+
+    @Test fun longPressCopiesTheExactSecondLinkWithoutOpeningItEvenWithPreviewsOff() {
+        val destination = "https://two.example.org/p?q=A%2BB#detail"
+        val body = "[One]($url)   [Second]($destination)"
+        val message = ChatMessage("links", Sender.Agent, MessageContent.Text(body), Instant.EPOCH)
+        var menu by mutableStateOf<MessageTarget?>(null)
+        var opened: String? = null
+        val handler = object : UriHandler { override fun openUri(uri: String) { opened = uri } }
+        lateinit var clipboard: androidx.compose.ui.platform.ClipboardManager
+        previews.enable(false)
+        ui.setContent {
+            DotsTheme(DotAppearance().palette) {
+                clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                CompositionLocalProvider(LocalUriHandler provides handler) {
+                    val nav = remember { ChatNavigation(null, "owner") }
+                    MessageRow(0, ChatRow.Bubble(message, false, false, false, false), {}, {}, {},
+                        replySource = null, agentName = "Menaka", nav = nav,
+                        onMenu = { menu = it }, onReply = {}, timeReveal = remember { TimestampReveal(scope, 60f) },
+                        previews = previews)
+                    menu?.let { MessageActions(it, nav, { menu = null }, {}, onReply = {}) }
+                }
+            }
+        }
+        val line = ui.onNodeWithText("Second", substring = true, useUnmergedTree = true)
+        line.performTouchInput { longClick(centerRight - androidx.compose.ui.geometry.Offset(11f, 0f)) }
+        ui.runOnIdle { assertNull(opened); assertEquals(destination, menu?.link) }
+        ui.onNodeWithText("Copy link").performClick()
+        ui.waitForIdle()
+        ui.runOnIdle { assertEquals(destination, clipboard.getText()?.text) }
+        line.performTouchInput { click(centerLeft + androidx.compose.ui.geometry.Offset(7f, 0f)) }
+        ui.runOnIdle { assertEquals(url, opened) }
     }
 
     @Test fun trimOnlyLetterboxedVideoThumbnails() {

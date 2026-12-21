@@ -49,10 +49,23 @@ class PreviewLinksTest {
         assertEquals(listOf("https://actual.test/"), previewLinks(text).map { it.url })
     }
 
+    @Test fun skipQuotesAndRawHtmlButKeepLabeledThreadAndMapDestinations() {
+        val hidden = "https://hidden.test"
+        val text = listOf("  > [Reply]($hidden)", ">> $hidden", "<!-- $hidden -->",
+            "<a href=\"$hidden\">$hidden</a>", "<script>", "fetch('$hidden')", "</script>",
+            "<details>", "<summary>Secret</summary>", hidden, "</details>",
+            "[Review](https://APP.T3.CODES/any/path) [Park](https://maps.app.goo.gl/abc123)").joinToString("\n")
+        val links = previewLinks(text)
+        assertEquals(listOf("Review", "Park"), links.map { it.label })
+        assertTrue(links.first().isThreadLink)
+        assertFalse(links.last().isThreadLink)
+    }
+
     @Test fun rejectLocalCredentialedAndUnsupportedDestinationsBeforeQueueing() {
         val bad = listOf("https://10.0.0.1", "https://localhost/", "https://127.1", "https://[::1]/",
             "http://example.com", "https://host.local", "https://@host.com", "https://user:pw@host.com",
             "https://foo.com:9000/", "https://foo.com/?access_token=secret", "https://test.com/?%6bey=s",
+            "https://host.lan/", "https://test.com/?sessionId=abc", "https://test.com/?accessToken=abc",
             "javascript:https://x.com", "https://test.com/" + "a".repeat(2048))
         assertEquals("ok.com", previewLinks(bad.joinToString(" ") + " https://ok.com", 1).single().domain)
     }
@@ -72,7 +85,8 @@ class LinkPreviewsTest {
             val store = LinkPreviews(prefs, scope) { frames.add(JSONObject(it)) }
             repeat(2) { store.request(link) }
             val request = frames.single()
-            assertEquals(3, request.length())
+            assertEquals(4, request.length())
+            assertTrue(request.getBoolean("large_image"))
             assertEquals("link_preview", request.getString("type"))
             assertEquals(link.lookup, request.getString("url"))
             val ref = request.getString("ref")
@@ -84,12 +98,17 @@ class LinkPreviewsTest {
             assertEquals(1, frames.size)
             store.request(link, retry = true)
             assertEquals(2, frames.size)
+            assertTrue(frames.last().getBoolean("retry"))
             val reply = frames.last().put("title", "Story").put("image", "data:image/svg+xml;base64,abcd")
+                .put("resolved_url", "https://example.com/destination#private")
+                .put("map_image", "data:image/jpeg;base64," + "a".repeat(66_000))
             store.receive(reply)
             store.request(link)
             assertEquals(2, frames.size)
             assertEquals("Story", store.entries.value.getValue(link.lookup).title)
             assertEquals("", store.entries.value.getValue(link.lookup).image)
+            assertEquals("", store.entries.value.getValue(link.lookup).mapImage)
+            assertEquals("https://example.com/destination", store.entries.value.getValue(link.lookup).resolvedUrl)
             store.enable(false)
             store.receive(reply)
             store.request(link)
@@ -102,6 +121,72 @@ class LinkPreviewsTest {
                 store.receive(frames.last().put("title", "Article $i"))
             }
             assertEquals(32, store.entries.value.size)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun onlyStillVisibleCardsResumeWhenARequestSlotOpens() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val frames = mutableListOf<JSONObject>()
+            val store = LinkPreviews(app.getSharedPreferences("visible", 0), scope) { frames.add(JSONObject(it)) }
+            val stale = previewLinks("https://example.com/stale").single()
+            val thread = previewLinks("https://app.t3.codes/thread/private").single()
+            store.request(thread, retry = true)
+            store.onSend(thread)
+            store.requestVisible("visible", link)
+            assertTrue(frames.isEmpty())
+            store.setActiveIds(setOf("visible", "stale"))
+            store.requestVisible("visible", thread)
+            repeat(4) { store.requestVisible("visible", previewLinks("https://example.com/$it").single()) }
+            val left = launch(start = CoroutineStart.UNDISPATCHED) { store.requestVisible("stale", stale) }
+            val waiting = launch(start = CoroutineStart.UNDISPATCHED) { store.requestVisible("visible", link) }
+            assertEquals(4, frames.size)
+            store.setActiveIds(setOf("visible"))
+            store.receive(frames.first().put("error", "unavailable"))
+            withTimeout(1_000) { joinAll(left, waiting) }
+            assertEquals(5, frames.size)
+            assertEquals(link.lookup, frames.last().getString("url"))
+            assertFalse(frames.last().has("retry"))
+            assertFalse(frames.last().has("include_map"))
+            store.receive(frames.last().put("error", "unavailable"))
+            store.requestVisible("visible", link)
+            assertEquals(5, frames.size)
+            store.enable(false)
+            assertTrue(store.activeIds.value.isEmpty())
+            store.setActiveIds(setOf("visible"))
+            store.requestVisible("visible", link)
+            assertTrue(store.activeIds.value.isEmpty())
+            assertEquals(5, frames.size)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun mapImagesRequireAVisibleMessageAndNeverLoadFromTheComposer() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val frames = mutableListOf<JSONObject>()
+            val store = LinkPreviews(app.getSharedPreferences("maps", 0), scope) { frames.add(JSONObject(it)) }
+            val maps = previewLinks("https://maps.google.com/?q=28.65,77.24#local").single()
+            store.setActiveIds(setOf("pin"))
+            store.request(maps)
+            store.onSend(maps)
+            store.requestVisible("other", maps)
+            assertTrue(frames.isEmpty())
+            store.requestVisible("pin", maps)
+            val request = frames.single()
+            assertEquals(maps.lookup, request.getString("url"))
+            assertTrue(request.getBoolean("include_map"))
+            val thumbnail = "data:image/jpeg;base64,abcd"
+            store.receive(request.put("map_image", thumbnail).put("resolved_url", "https://example.com/" + "a".repeat(2048)))
+            val metadata = store.entries.value.getValue(maps.lookup)
+            assertEquals("", metadata.resolvedUrl)
+            assertEquals(thumbnail, metadata.mapImage)
+            assertFalse(metadata.empty)
+            store.requestVisible("pin", maps)
+            assertEquals(1, frames.size)
         } finally {
             scope.cancel()
         }

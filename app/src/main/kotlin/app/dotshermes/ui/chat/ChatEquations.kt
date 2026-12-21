@@ -7,7 +7,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -125,7 +124,7 @@ internal fun FormulaText(text: AnnotatedString, style: TextStyle, display: Boole
     val tag = if (display) DISPLAY_EQUATION else EQUATION
     val math = remember(text, tag) { text.getStringAnnotations(tag, 0, text.length) }
     if (math.isEmpty()) {
-        Text(text, style = style)
+        LinkText(text, style = style)
         return
     }
     val context = LocalContext.current.applicationContext
@@ -156,6 +155,6 @@ internal fun FormulaText(text: AnnotatedString, style: TextStyle, display: Boole
         }
         append(text.subSequence(from, text.length))
     }
-    Text(annotated, style = style, inlineContent = content,
+    LinkText(annotated, style = style, inlineContent = content,
         modifier = if (display) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
 }

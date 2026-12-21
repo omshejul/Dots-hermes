@@ -38,7 +38,7 @@ internal fun decodeThumbnail(data: String): Bitmap? = runCatching {
     val bytes = Base64.getDecoder().decode(data.substringAfter(','))
     val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, info)
-    if (info.outMimeType != "image/jpeg" || info.outWidth !in 1..256 || info.outHeight !in 1..256) return null
+    if (info.outMimeType != "image/jpeg" || info.outWidth !in 1..560 || info.outHeight !in 1..560) return null
     val image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
     image.withoutLetterbox()
 }.getOrNull()

@@ -1,17 +1,38 @@
 package app.dotshermes.data.gateway
 
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal data class PreviewLink(val url: String, val domain: String, val label: String) {
     // The fragment belongs to the browser. In particular, never send fragment tokens to the gateway.
     val lookup = url.substringBefore('#')
+    val isThreadLink get() = domain == "app.t3.codes"
+}
+
+private val mapsHosts = setOf("google.com", "www.google.com", "maps.google.com",
+    "google.co.in", "www.google.co.in", "maps.google.co.in")
+private val shortMapsPath = Regex("/[A-Za-z0-9_-]{5,80}/?")
+
+internal fun HttpUrl.mapsPage() = isHttps && port == 443 && username.isEmpty() && password.isEmpty() &&
+    host in mapsHosts && (pathSegments.first() == "maps" || (host.startsWith("maps.") && encodedPath == "/"))
+
+internal fun isMapsLink(link: PreviewLink): Boolean {
+    if (link.domain !in mapsHosts && link.domain != "maps.app.goo.gl" && link.domain != "goo.gl") return false
+    val url = link.lookup.toHttpUrlOrNull() ?: return false
+    return when (url.host) {
+        "maps.app.goo.gl" -> shortMapsPath.matches(url.encodedPath)
+        "goo.gl" -> url.encodedPath.startsWith("/maps/") && shortMapsPath.matches(url.encodedPath.removePrefix("/maps"))
+        else -> url.mapsPage()
+    }
 }
 
 private val domainName = Regex("""(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}""")
-private val secret = Regex("""(?:^|[-_])(token|key|apikey|password|passwd|secret|auth|authorization|signature|sig|code)$""", RegexOption.IGNORE_CASE)
+private val secret = Regex("""(?:^|[-_])((?:access|refresh|id|auth)?token|key|apikey|authkey|password|passwd|secret|clientsecret|auth|authorization|session|sessionid|credential|signature|sig|code)$""", RegexOption.IGNORE_CASE)
 private val linkStart = Regex("""\[([^\[\]]{0,512})]\(\s*""")
 private val linkEnd = Regex("""(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)""")
-private val excludedSuffixes = listOf(".local", ".localhost", ".internal", ".home.arpa", ".onion")
+private val excludedSuffixes = listOf(".local", ".localhost", ".internal", ".home.arpa", ".onion", ".lan", ".home")
+private val htmlStart = Regex("""<!--|<!doctype\s+html|<([a-z][a-z0-9-]*)(?=\s|/?>|$)""", RegexOption.IGNORE_CASE)
+private val voidTags = setOf("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr")
 
 private fun eligible(url: String, label: String): PreviewLink? {
     if (url.length !in 10..2048 || '\\' in url || '@' in url.substring(8).substringBefore('/')) return null
@@ -41,22 +62,21 @@ internal fun previewLinks(text: String, limit: Int = 3): List<PreviewLink> {
     val result = linkedMapOf<String, PreviewLink>()
     var fence: String? = null
     var inline: String? = null
-    var html = false
+    var htmlEnd: String? = null
     for (raw in text.take(64_000).lineSequence()) {
         val line = raw.trimStart()
-        val block = line.trimStart('>', ' ')
+        if (htmlEnd != null) {
+            if (line.contains(htmlEnd, true)) htmlEnd = null
+            continue
+        }
+        if (line.startsWith('>')) continue
         if (fence != null) {
-            if (block.startsWith(fence)) fence = null
+            if (line.startsWith(fence)) fence = null
             continue
         }
-        if (block.startsWith("```") || block.startsWith("~~~")) {
-            fence = block.takeWhile { it == block.first() }
+        if (line.startsWith("```") || line.startsWith("~~~")) {
+            fence = line.takeWhile { it == line.first() }
             inline = null
-            continue
-        }
-        if (block.startsWith("<!doctype html", true) || block.startsWith("<html", true)) html = true
-        if (html) {
-            if (block.contains("</html>", true)) html = false
             continue
         }
         if (raw.startsWith("    ") || raw.startsWith('\t')) continue
@@ -70,9 +90,21 @@ internal fun previewLinks(text: String, limit: Int = 3): List<PreviewLink> {
                 continue
             }
             if (inline != null) { i++; continue }
-            if (line[i] == '<' && line.getOrNull(i + 1)?.isLetter() == true &&
-                !line.startsWith("<https://", i, true)) {
-                i = line.indexOf('>', i).let { if (it < 0) line.length else it + 1 }
+            val tag = if (line[i] == '<') htmlStart.matchAt(line, i) else null
+            if (tag != null) {
+                val name = tag.groupValues[1].lowercase()
+                val end = when {
+                    tag.value == "<!--" -> "-->"
+                    name.isEmpty() -> "</html>"
+                    name in voidTags || line.getOrNull(line.indexOf('>', i) - 1) == '/' -> ">"
+                    else -> "</$name>"
+                }
+                val close = line.indexOf(end, i, ignoreCase = true)
+                if (close < 0) {
+                    htmlEnd = end
+                    break
+                }
+                i = close + end.length
                 continue
             }
             val markdown = if (line[i] == '[') linkStart.matchAt(line, i) else null
