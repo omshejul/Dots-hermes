@@ -286,6 +286,11 @@ class _History:
             CREATE TRIGGER IF NOT EXISTS phone_forget AFTER DELETE ON events BEGIN
                 DELETE FROM phone_edits WHERE seq=OLD.seq;
             END;
+            CREATE TABLE IF NOT EXISTS reaction_receipts(
+                seq INTEGER, client TEXT, PRIMARY KEY(seq,client));
+            CREATE TRIGGER IF NOT EXISTS forget_reactions AFTER DELETE ON events BEGIN
+                DELETE FROM reaction_receipts WHERE seq=OLD.seq;
+            END;
         """)
         # Set by the adapter: rewrites an event before it is stored (a room speaker's session -> its room).
         self.route: Any = lambda event: event
@@ -344,6 +349,29 @@ class _History:
         event.update(fields)
         self._db.execute("UPDATE events SET data = ? WHERE seq = ?", (json.dumps(event, ensure_ascii=False), event["seq"]))
         return event
+
+    def react(self, event, actor: str, emoji: Optional[str], client: Optional[str] = None) -> bool:
+        """Persist the desired state and its receipt together, including no-op requests.
+
+        A lost acknowledgement can be retried after a later change on another device.
+        In that case echo today's snapshot without reverting it or invoking the hook again.
+        """
+        with self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            if client and not self._db.execute(
+                    "INSERT OR IGNORE INTO reaction_receipts VALUES (?,?)", (event["seq"], client)).rowcount:
+                return False
+            reactions = dict(event.get("reactions", {}))
+            if reactions.get(actor) == emoji:
+                return False
+            if emoji:
+                reactions[actor] = emoji
+            else:
+                reactions.pop(actor, None)
+            event["reactions"] = reactions
+            self._db.execute("UPDATE events SET data=? WHERE seq=?",
+                             (json.dumps(event, ensure_ascii=False), event["seq"]))
+            return True
 
     def since(self, seq: int) -> tuple[list[dict[str, Any]], bool]:
         """Events after ``seq`` for a reconnecting app; (latest page, True) when the gap is too big."""
@@ -991,6 +1019,7 @@ class DotsAdapter(BasePlatformAdapter):
             self.places.receive(ws, frame)
             return
         if kind == "hello":
+            self._clients[ws]["reactions"] = frame.get("reactions") is True
             self._clients[ws]["device_info"] = frame.get("device_info") is True and self._clients[ws].get("web") is None
             self._clients[ws]["chat_consent"] = frame.get("chat_consent") is True and self._clients[ws].get("web") is None
             self._clients[ws]["one_time"] = frame.get("one_time") is True and self._clients[ws].get("web") is None
@@ -1019,6 +1048,7 @@ class DotsAdapter(BasePlatformAdapter):
                 "type": "welcome", "agent": self._agent_name, "agent_id": self._agent_id, "seq": self._history.seq, "activity": activities.get(OWNER, "idle"),
                 "activities": activities, "speakers": speakers, "history": history, "reset": reset, "has_more": has_more,
                 "patches": patches, "revision": self._history.revision, "reset_seq": self._history.reset_seq,
+                "reactions": True,
                 "next_ms": self.reminders.hint() if hasattr(self, "reminders") else 0,
                 "followup_until": self.reminders.followup_until() if hasattr(self, "reminders") else 0,
                 "dots": self._dots_payload(),
@@ -1072,6 +1102,8 @@ class DotsAdapter(BasePlatformAdapter):
             await self.places.message(frame, ws)
         elif kind in ("personal_check", "personal_send", "reminder_check", "reminder_edit", "reminder_action", "dictate", "album", "widget_tasks"):
             if self._clients[ws].get("web") is not None or not hasattr(self, "reminders"):
+                if kind == "album" and frame.get("client_id"):
+                    await self._push(dict(type="error", code="bad_file", client_id=frame["client_id"]), ws)
                 return
             if kind == "album" and frame.get("client_id"):
                 from .album import album
@@ -1080,7 +1112,7 @@ class DotsAdapter(BasePlatformAdapter):
                     return
                 try:
                     await album(self, frame, ws)
-                except (ValueError, TypeError, KeyError):
+                except (ValueError, TypeError, KeyError, OSError):
                     if not await self._is_duplicate(client, ws):
                         await self._push(dict(type="error", code="bad_file", client_id=client), ws)
                 return
@@ -1201,7 +1233,7 @@ class DotsAdapter(BasePlatformAdapter):
             if not await self._cancel_room(chat):  # a debate stops as a whole, its current speaker included
                 await self._stop_turn(chat)
         elif kind == "reaction":
-            await self._on_user_reaction(frame)
+            await self._on_user_reaction(frame, ws)
         elif kind == "approval":
             await self._on_approval(frame)
         elif kind == "clarify":
@@ -1333,9 +1365,12 @@ class DotsAdapter(BasePlatformAdapter):
     async def _on_user_message(self, frame: dict[str, Any], ws: "web.WebSocketResponse") -> None:
         client_id = str(frame.get("client_id") or uuid.uuid4())
         text = str(frame.get("text") or "").strip()
-        if not text or await self._is_duplicate(client_id, ws):
+        if await self._is_duplicate(client_id, ws):
             return
         chat = self._chat_of(frame)
+        if not text or chat != (frame.get("chat") or OWNER):
+            await self._push(dict(type="error", code="bad_message", client_id=client_id), ws)
+            return
         speakers = self._room_speakers(chat, frame.get("room"))
         decision = self.places.take_answer(ws, frame) if chat == OWNER and hasattr(self, "places") else None
         event = self._history.add({
@@ -1522,19 +1557,24 @@ class DotsAdapter(BasePlatformAdapter):
         so the gateway's own STT pipeline transcribes it before the agent sees it."""
         client_id = str(frame.get("client_id") or uuid.uuid4())
         mime = str(frame.get("mime") or "audio/mp4")
-        if await self._is_duplicate(client_id, ws) or mime not in VOICE_TYPES:
+        if await self._is_duplicate(client_id, ws):
             return
         try:
             data = base64.b64decode(str(frame.get("audio") or ""), validate=True)
         except (ValueError, TypeError):
             data = b""
-        if not data or len(data) > MAX_VOICE_BYTES:
+        chat = self._chat_of(frame)
+        if (mime not in VOICE_TYPES or not data or len(data) > MAX_VOICE_BYTES
+                or chat != (frame.get("chat") or OWNER)):
             await self._push({"type": "error", "code": "bad_voice", "client_id": client_id}, ws)
             return
-        chat = self._chat_of(frame)
         event_id = uuid.uuid4().hex
         path = self._voice_dir / f"{event_id}{VOICE_TYPES[mime]}"
-        path.write_bytes(data)
+        try:
+            path.write_bytes(data)
+        except OSError:
+            await self._push(dict(type="error", code="bad_voice", client_id=client_id), ws)
+            return
         waveform = [round(min(max(float(v), 0.0), 1.0), 3) for v in (frame.get("waveform") or [])[:64]]
         event = self._history.add({
             "client_id": client_id,
@@ -1588,18 +1628,29 @@ class DotsAdapter(BasePlatformAdapter):
         if not data or len(data) > MAX_FILE_BYTES:
             await self._push({"type": "error", "code": "bad_file", "client_id": client_id}, ws)
             return
-        cached = await asyncio.to_thread(cache_media_bytes, data, filename=name, mime_type=mime)
+        try:
+            cached = await asyncio.to_thread(cache_media_bytes, data, filename=name, mime_type=mime)
+        except (OSError, ValueError):
+            cached = None
         if cached is None:  # an image Hermes refuses (corrupt / unsupported)
             await self._push({"type": "error", "code": "bad_file", "client_id": client_id}, ws)
             return
         caption = str(frame.get("caption") or "").strip()
-        chat = self._chat_of(frame)
         event_id = uuid.uuid4().hex
         stored = self._files_dir / f"{event_id}{Path(name).suffix[:10]}"
-        await asyncio.to_thread(stored.write_bytes, data)
+        try:
+            await asyncio.to_thread(stored.write_bytes, data)
+        except (OSError, ValueError):
+            await self._push(dict(type="error", code="bad_file", client_id=client_id), ws)
+            return
         # Concurrent sockets can race while this upload yields to disk IO.
+        chat = self._chat_of(frame)
         if await self._is_duplicate(client_id, ws):
             stored.unlink(missing_ok=True)
+            return
+        if chat != (frame.get("chat") or OWNER):
+            stored.unlink(missing_ok=True)
+            await self._push(dict(type="error", code="bad_file", client_id=client_id), ws)
             return
         event = self._history.add({
             "client_id": client_id,
@@ -1919,15 +1970,33 @@ class DotsAdapter(BasePlatformAdapter):
         await self._push({"type": "transcript", "id": turn, "text": text})
         return True
 
-    async def _on_user_reaction(self, frame: dict[str, Any]) -> None:
-        message_id, emoji = str(frame.get("message_id", "")), frame.get("emoji")
-        if self._reaction_handler is None or not message_id:
+    async def _on_user_reaction(self, frame: dict[str, Any], ws: "web.WebSocketResponse") -> None:
+        message_id, emoji, client = frame.get("message_id"), frame.get("emoji"), frame.get("client_id")
+        event = self._history.get(message_id) if isinstance(message_id, str) and message_id else None
+        # Legacy clients send only the event id. Never redirect an explicit chat to owner.
+        chat = frame.get("chat", (event or {}).get("chat", OWNER))
+        valid = bool(event and event.get("type") == "message" and event.get("chat", OWNER) == chat
+                     and "emoji" in frame and (emoji is None or isinstance(emoji, str) and len(emoji) <= 64)
+                     and (client is None or isinstance(client, str) and 0 < len(client) <= 128))
+        emoji = emoji or None
+        changed = valid and self._history.react(event, "user", emoji, client)
+        snapshot = event.get("reactions", {}) if valid else {}
+        if client:
+            await self._push(dict(type="reaction_ack", client_id=client, message_id=message_id,
+                                  chat=chat, ok=valid, reactions=snapshot), ws)
+        if not changed:
             return
-        await self._reaction_handler({
-            "platform": "dots", "event_name": "reaction:added" if emoji else "reaction:removed",
-            "reaction": emoji or "", "user_id": OWNER, "item_user_id": "hermes", "channel_id": OWNER,
-            "message_ts": message_id, "event_ts": str(time.time()), "raw_event": frame,
-        })
+        # Old clients interpret every live reaction as the agent's reaction.
+        for peer, state in list(self._clients.items()):
+            if peer is not ws and state.get("reactions"):
+                await self._push(dict(type="reaction", actor="user", chat=chat, message_id=message_id,
+                                      emoji=emoji, reactions=snapshot), peer)
+        if self._reaction_handler is not None:
+            await self._reaction_handler({
+                "platform": "dots", "event_name": "reaction:added" if emoji else "reaction:removed",
+                "reaction": emoji or "", "user_id": OWNER, "item_user_id": "hermes", "channel_id": chat,
+                "message_ts": message_id, "event_ts": str(time.time()), "raw_event": frame,
+            })
 
     async def _on_approval(self, frame: dict[str, Any]) -> None:
         from tools.approval import resolve_gateway_approval
@@ -2087,10 +2156,20 @@ class DotsAdapter(BasePlatformAdapter):
     _FAIL_EMOJI = "⚠️"
 
     async def _add_reaction(self, chat_id: str, message_id: str, emoji: str) -> None:
-        await self._push({"type": "reaction", "message_id": message_id, "emoji": emoji})
+        await self._agent_reaction(chat_id, message_id, emoji)
 
     async def _remove_reaction(self, chat_id: str, message_id: str) -> None:
-        await self._push({"type": "reaction", "message_id": message_id, "emoji": None})
+        await self._agent_reaction(chat_id, message_id, None)
+
+    async def _agent_reaction(self, chat_id: str, message_id: str, emoji: Optional[str]) -> None:
+        event = self._history.get(message_id)
+        # A room speaker operates in a private session but reacts in the host's chat.
+        chat = chat_id.partition(ROOM_SEP)[2] if ROOM_SEP in chat_id else chat_id
+        if not event or event.get("type") != "message" or event.get("chat", OWNER) != chat:
+            return
+        if self._history.react(event, "agent", emoji or None):
+            await self._push(dict(type="reaction", actor="agent", message_id=message_id, chat=chat,
+                                  emoji=emoji, reactions=event["reactions"]))
 
     # -- Outbound --------------------------------------------------------------------------------
 

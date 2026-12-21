@@ -77,12 +77,14 @@ fun FileBubble(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }
-    var preview by remember(messageId) { mutableStateOf<ImageBitmap?>(null) }
+    var preview by remember(messageId, attachment.localPath) { mutableStateOf<ImageBitmap?>(null) }
+    var unavailable by remember(messageId, attachment.localPath) { mutableStateOf(false) }
 
     if (attachment.isImage) {
         LaunchedEffect(messageId, attachment.localPath) {
-            val file = controls.load(messageId) ?: return@LaunchedEffect
-            preview = withContext(Dispatchers.IO) { decodePreview(file)?.asImageBitmap() }
+            val file = controls.load(messageId)
+            preview = file?.let { withContext(Dispatchers.IO) { decodePreview(it)?.asImageBitmap() } }
+            unavailable = preview == null
         }
     }
 
@@ -107,7 +109,7 @@ fun FileBubble(
         Modifier.widthIn(max = if (attachment.isImage) 240.dp else 280.dp)
             .bubbleSurface(RoundedCornerShape(20.dp), container, fromUser).combinedClickable(onLongClick = onLongClick, onClick = ::open)
     ) {
-        if (attachment.isImage) {
+        if (attachment.isImage && !unavailable) {
             val image = preview
             Box(Modifier.background(Ink.Fill), contentAlignment = Alignment.Center) {
                 if (image != null) {

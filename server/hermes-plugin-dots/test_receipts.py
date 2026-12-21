@@ -3,12 +3,35 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from .adapter import DotsAdapter, _History
 
 
 class Receipts(IsolatedAsyncioTestCase):
+    async def test_rejections_identify_the_failed_send_without_redirect_or_receipt(self):
+        with TemporaryDirectory() as root:
+            history = _History(Path(root) / "events.db")
+            self.addCleanup(history._db.close)
+            ws = object()
+            a = SimpleNamespace(_history=history, _push=AsyncMock(), _chat_of=lambda f: "owner",
+                                _clients={ws: {}}, _files_dir=Path(root), handle_message=AsyncMock())
+            a._is_duplicate = lambda *args: DotsAdapter._is_duplicate(a, *args)
+            for fn, code, frame in (
+                (DotsAdapter._on_user_message, "bad_message", dict(text="hello", chat="deleted")),
+                (DotsAdapter._on_user_message, "bad_message", dict(text="   ")),
+                (DotsAdapter._on_user_voice, "bad_voice", dict(mime="unsupported", audio="YQ==")),
+                (DotsAdapter._on_user_file, "bad_file", dict(data="YQ==")),
+                (DotsAdapter._on_frame, "bad_file", dict(type="album")),
+            ):
+                a._push.reset_mock()
+                with patch("gateway.platforms.base.cache_media_bytes", side_effect=OSError):
+                    await fn(a, dict(frame, client_id="one"), ws)
+                a._push.assert_awaited_once_with(dict(type="error", client_id="one", code=code), ws)
+            self.assertIsNone(history.receipt("one"))
+            self.assertEqual(history.seq, 0)
+            a.handle_message.assert_not_awaited()
+
     async def test_processing_and_replay(self):
         with TemporaryDirectory() as folder:
             history = _History(Path(folder) / "events.db")

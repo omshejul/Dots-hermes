@@ -2,22 +2,35 @@ package app.dotshermes.data.gateway
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import app.dotshermes.data.gateway.ChatDatabase.Event
 import app.dotshermes.data.gateway.ChatDatabase.Pending
+import app.dotshermes.data.gateway.ChatDatabase.Reaction
+import app.dotshermes.attach.ImportedFile
 import app.dotshermes.data.model.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import java.util.UUID
 
 /** All database access runs on IO or the socket reader. A replacement pairing cannot inherit a queue. */
 internal class LocalChat(private val db: ChatDatabase, agent: String, config: GatewayConfig) {
     companion object {
         @Volatile private var instance: ChatDatabase? = null
+        val migrateDelivery = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE Pending ADD COLUMN failure TEXT")
+                db.execSQL("""CREATE TABLE Reaction(account TEXT NOT NULL, chat TEXT NOT NULL,
+                    target TEXT NOT NULL, client TEXT NOT NULL, emoji TEXT, PRIMARY KEY(account, chat, target))""")
+            }
+        }
 
         fun open(context: Context, agent: String, config: GatewayConfig): LocalChat {
             val database = instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, ChatDatabase::class.java, "chat.db")
+                    .addMigrations(migrateDelivery)
                     .build().also { instance = it }
             }
             return LocalChat(database, agent, config)
@@ -33,6 +46,7 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
     fun forget() = db.runInTransaction {
         dao.clearAll(key)
         dao.discardAll(key)
+        dao.discardAllReactions(key)
         dao.clearAllMedia(key)
     }
 
@@ -47,25 +61,110 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
                 .put("waveform",JSONArray(body.waveform)).put("path",body.localPath)
             else -> error("Unsupported outgoing content")
         }
-        if (album.isNotEmpty()) data.put("albumPaths", JSONArray(album.map { it.path }))
-        dao.enqueue(Pending(key, chat, item.id, data.toString()))
+        if (album.isNotEmpty() || item.album) data.put("albumPaths", JSONArray(album.map { it.path }))
+        dao.enqueue(Pending(key, chat, item.id, data.toString()).apply { failure = item.failure?.name })
     }
 
     fun mediaPath(seq: Long): String? = dao.mediaPath(key, seq)
     fun first(): Pending? = dao.first(key)
     fun pending() = dao.pending(key)
-    fun remove(client: String) = dao.remove(key, client)
+    fun reactions() = dao.reactions(key)
+    fun hasWork() = first() != null || reactions().isNotEmpty()
+
+    fun fail(client: String, reason: SendFailure): ChatMessage? = db.runInTransaction<ChatMessage?> {
+        val item = dao.find(key, client) ?: return@runInTransaction null
+        item.failure = reason.name
+        dao.update(item)
+        decode(item)
+    }
+
+    fun cancel(chat: String, client: String): Boolean = db.runInTransaction<Boolean> {
+        val item = dao.find(key, client) ?: return@runInTransaction false
+        if (item.chat != chat || item.failure == null) return@runInTransaction false
+        dao.remove(key, client)
+        true
+    }
+
+    // Keep the identity, caption, room and reply metadata, even if a new private copy is needed.
+    fun retry(chat: String, client: String, files: List<ImportedFile> = emptyList()): ChatMessage? =
+        db.runInTransaction<ChatMessage?> {
+            val item = dao.find(key, client) ?: return@runInTransaction null
+            if (item.chat != chat || item.failure == null) return@runInTransaction null
+            val data = JSONObject(item.json)
+            if (files.isNotEmpty()) {
+                if (data.optString("kind") != "file" || item.failure == SendFailure.Unconfirmed.name)
+                    return@runInTransaction null
+                val first = files.first()
+                if (data.has("albumPaths")) {
+                    require(files.size in 2..10)
+                    data.put("albumPaths", JSONArray(files.map { it.file.path }))
+                } else require(files.size == 1)
+                item.json = data.put("path", first.file.path).put("size", first.file.length())
+                    .put("name", first.name).put("mime", first.mime).toString()
+            } else if (!data.has("path") && data.has("kind")) return@runInTransaction null
+            item.failure = null
+            dao.update(item)
+            decode(item)
+        }
 
     // Only the locally created outbox may supply a local file path. Never trust paths in server JSON.
     fun decode(item: Pending): ChatMessage {
         val data = JSONObject(item.json)
         val message = requireNotNull(GatewayProtocol.toMessage(data))
         val body = when (val value = message.content) {
-            is MessageContent.File -> value.copy(localPath = data.getString("path"))
+            is MessageContent.File -> value.copy(localPath = data.opt("path") as? String)
             is MessageContent.Voice -> value.copy(localPath = data.getString("path"))
             else -> value
         }
-        return message.copy(content = body, remoteId = null, delivery = Delivery.Sending)
+        val failure = item.failure?.let(SendFailure::valueOf)
+        return message.copy(content = body, remoteId = null, failure = failure, album = data.has("albumPaths"),
+            delivery = if (failure != null) Delivery.Failed else Delivery.Sending)
+    }
+
+    // The desired reaction is written with its optimistic snapshot, never just to the UI.
+    fun react(chat: String, target: ChatMessage, emoji: String?) = db.runInTransaction {
+        val id = target.remoteId
+        if (id == null) {
+            val item = dao.find(key, target.id)?.takeIf { it.chat == chat } ?: return@runInTransaction
+            item.json = JSONObject(item.json).setUserReaction(emoji).toString()
+            dao.update(item)
+        } else {
+            val row = dao.get(key, id)?.takeIf { it.chat == chat } ?: return@runInTransaction
+            dao.react(Reaction(key, chat, id, UUID.randomUUID().toString(), emoji))
+            row.json = JSONObject(row.json).setUserReaction(emoji).toString()
+            dao.put(row)
+        }
+    }
+
+    private fun JSONObject.setUserReaction(emoji: String?): JSONObject =
+        put("reactions", (optJSONObject("reactions") ?: JSONObject()).put("user", emoji))
+
+    fun acknowledged(client: String) = dao.acknowledge(key, client)
+
+    fun reactionSnapshot(id: String) = dao.get(key, id)?.let { row ->
+        row.chat to GatewayProtocol.reactions(JSONObject(row.json))
+    }
+
+    private fun recordReaction(frame: JSONObject) {
+        val id = frame.optString("message_id")
+        val row = dao.get(key, id)
+        val chat = if (frame.has("chat")) GatewayProtocol.chatOf(frame) else row?.chat ?: return
+        if (frame.optString("type") == "reaction_ack") {
+            val client = frame.optString("client_id")
+            if (dao.reaction(key, chat, id)?.client != client || !frame.has("ok")) return
+            acknowledged(client)
+        }
+        if (row == null || row.chat != chat) return
+        val event = JSONObject(row.json)
+        val snapshot = frame.optJSONObject("reactions") ?: run {
+            // Before snapshots, the agent sent only its own emoji or null.
+            val actor = if (frame.optString("actor") == "user") "user" else "agent"
+            (event.optJSONObject("reactions") ?: JSONObject()).put(actor, frame.opt("emoji") as? String)
+        }
+        event.put("reactions", snapshot)
+        dao.reaction(key, chat, id)?.let { event.setUserReaction(it.emoji) }
+        row.json = event.toString()
+        dao.put(row)
     }
 
     fun restore(): JSONObject = meta()
@@ -81,10 +180,18 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
         val id = event.optString("id")
         if (seq <= 0 || id.isBlank()) return
         val chat = GatewayProtocol.chatOf(event)
+        val item = if (event.optString("role") == "user")
+            dao.find(key, event.optString("client_id"))?.takeIf { it.chat == chat } else null
+        val queued = item?.let { JSONObject(it.json) }
+        // A reaction to our own pending bubble gets its remote target only upon confirmation.
+        queued?.optJSONObject("reactions")?.optString("user")?.takeIf { it.isNotEmpty() }?.let {
+            dao.react(Reaction(key, chat, id, UUID.randomUUID().toString(), it))
+        }
+        if (event.optString("type") == "message") {
+            dao.reaction(key, chat, id)?.let { event.setUserReaction(it.emoji) }
+        }
         dao.put(Event(key, chat, seq, id, event.toString()))
-        if (event.optString("role") != "user") return
-        val item = dao.find(key, event.optString("client_id")) ?: return
-        val queued = JSONObject(item.json)
+        if (queued == null) return
         val album = queued.optJSONArray("albumPaths")
         if (album != null) {
             // The gateway commits every photo in one contiguous transaction.
@@ -98,8 +205,9 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
 
     private fun ack(frame: JSONObject) {
         val item = dao.find(key, frame.optString("client_id")) ?: return
+        if (frame.has("chat") && item.chat != GatewayProtocol.chatOf(frame)) return
         if (frame.optBoolean("cleared")) {
-            remove(item.client)
+            dao.remove(key, item.client)
             return
         }
         val event = JSONObject(item.json).put("id", frame.getString("id"))
@@ -120,6 +228,7 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
             dao.clear(key, old.id)
             dao.clearMedia(key, old.id, Long.MAX_VALUE)
             dao.discardChat(key, old.id)
+            dao.discardReactions(key, old.id)
         }
         info.put("dots", dots)
     }
@@ -158,15 +267,18 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
                 dao.clear(key, frame.getString("id"))
                 dao.clearMedia(key, frame.getString("id"), Long.MAX_VALUE)
                 dao.discardChat(key, frame.getString("id"))
+                dao.discardReactions(key, frame.getString("id"))
             }
             "main_cleared" -> if (frame.optString("result") == "ok") db.runInTransaction {
                 dao.clear(key, MAIN_CHAT)
+                dao.discardReactions(key, MAIN_CHAT)
                 dao.clearMedia(key, MAIN_CHAT, Long.MAX_VALUE)
                 val info = meta()
                 pageInfo(info, MAIN_CHAT, false)
                 storeMeta(info.put("seq", 0))
             }
             "ack" -> db.runInTransaction { ack(frame) }
+            "reaction", "reaction_ack" -> db.runInTransaction { recordReaction(frame) }
             "message", "tool", "approval", "clarify", "action" -> db.runInTransaction { store(frame) }
             "read", "transcript", "edit", "approval_resolved", "tool_update", "takeover_done" -> {
                 val id = frame.optString(if (kind == "approval_resolved") "approval_id" else "id")

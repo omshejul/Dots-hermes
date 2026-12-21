@@ -349,10 +349,6 @@ fun ChatScreen(
     fun sendPhoto(file: java.io.File) {
         if (photo != file) return
         photo = null
-        if (file.length() == 0L) {
-            Toast.makeText(context, R.string.photo_missing, Toast.LENGTH_SHORT).show()
-            return
-        }
         attach(context.cameraUri(file))
     }
 
@@ -525,6 +521,7 @@ fun ChatScreen(
                             is ChatRow.Day -> DaySeparator(dayLabel(row.date, today))
                             is ChatRow.Bubble -> MessageRow(
                                 headerHeightPx = headerHeightPx,
+                                recovery = { agent?.let { DeliveryRecovery(row.message, it, activeChat) } },
                                 row = row,
                                 onMenu = { menu = it },
                                 mediaMenu = onReport != null && row.message.speaker == null,

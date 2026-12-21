@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import app.dotshermes.R
+import app.dotshermes.attach.ImportedFile
+import app.dotshermes.attach.MAX_ATTACHMENT_BYTES
 import app.dotshermes.data.ChatRepository
 import app.dotshermes.data.toolLabel
 import app.dotshermes.data.model.ActivitySnapshot
@@ -21,6 +23,7 @@ import app.dotshermes.data.model.MessageContent
 import app.dotshermes.data.model.ScreenInput
 import app.dotshermes.data.model.ScreenState
 import app.dotshermes.data.model.Sender
+import app.dotshermes.data.model.SendFailure
 import app.dotshermes.data.model.SubDot
 import app.dotshermes.data.model.SubDotDraft
 import app.dotshermes.data.model.ToolCall
@@ -202,6 +205,9 @@ class GatewayChatRepository(
     private var handshake: Job? = null
     @Volatile private var sending: Pair<WebSocket, String>? = null
     private var receiptTimeout: Job? = null
+    private var reactionRetry: Job? = null
+    private var reactionReceipts = false
+    private val sentReactions = mutableSetOf<String>()
     @Volatile private var retired = false
 
     @Synchronized internal fun startSaved(link: GatewayConfig) {
@@ -225,7 +231,7 @@ class GatewayChatRepository(
                 onDots(dots)
                 val pending = disk.pending()
                 pending.forEach { item -> updateMessages(item.chat) { it + disk.decode(item) } }
-                if (pending.isNotEmpty()) scheduleDelivery(restoring = true)
+                if (disk.hasWork()) scheduleDelivery(restoring = true)
             } catch (e: Exception) {
                 Log.e(TAG, "Local restore unavailable", e)
                 lastSeq = 0
@@ -372,9 +378,16 @@ class GatewayChatRepository(
             saved, photos)
     }
 
+    internal fun failedImport(chat: String, name: String, caption: String, tooLarge: Boolean,
+                              album: Boolean = false, saved: (Boolean) -> Unit) =
+        enqueue(chat, MessageContent.File(name, "application/octet-stream", 0, caption = caption), saved,
+            failure = if (tooLarge) SendFailure.TooLarge else SendFailure.Unavailable, failedAlbum = album)
+
     private fun enqueue(chat: String, body: MessageContent, saved: (Boolean) -> Unit = {},
-                        album: List<File> = emptyList(), visibleReview: String? = null) {
-        val message = userMessage(body)
+                        album: List<File> = emptyList(), visibleReview: String? = null,
+                        failure: SendFailure? = null, failedAlbum: Boolean = false) {
+        val message = userMessage(body).copy(failure = failure, album = failedAlbum || album.isNotEmpty(),
+            delivery = if (failure == null) Delivery.Sending else Delivery.Failed)
         val room = chats.value[chat]?.room.orEmpty()
         val owner = config
         scope.launch(serial) {
@@ -399,9 +412,28 @@ class GatewayChatRepository(
             }
             if (chat == MAIN_CHAT) consent?.let { if (it.marker(message.id) == null) it.result.complete(false) }
             updateMessages(chat) { it + message }
-            scheduleDelivery()
+            if (failure == null) scheduleDelivery()
             scope.launch(Dispatchers.Main) { saved(true) }
             flush()
+        }
+    }
+
+    internal fun retryDelivery(chat: String, id: String, files: List<ImportedFile> = emptyList()) {
+        val disk = local ?: return
+        scope.launch(serial) {
+            if (retired || local !== disk) return@launch
+            val queued = disk.retry(chat, id, files) ?: return@launch
+            updateMessages(chat) { rows -> rows.map { if (it.id == id && it.remoteId == null) queued else it } }
+            scheduleDelivery()
+            flush()
+        }
+    }
+
+    internal fun cancelDelivery(chat: String, id: String) {
+        val disk = local ?: return
+        scope.launch(serial) {
+            if (retired || local !== disk || !disk.cancel(chat, id)) return@launch
+            updateMessages(chat) { rows -> rows.filterNot { it.id == id && it.remoteId == null } }
         }
     }
 
@@ -415,23 +447,29 @@ class GatewayChatRepository(
     internal fun flush() {
         scope.launch(serial) {
             val ws = socket ?: return@launch
-            if (retired || sending?.first === ws || (_connection.value as? ConnectionState.Connected)?.online != true) return@launch
+            if (retired || (_connection.value as? ConnectionState.Connected)?.online != true) return@launch
             val disk = local ?: return@launch
             val item = try {
+                flushReactions(ws, disk)
+                if (sending?.first === ws) return@launch
                 disk.first()
             } catch (e: android.database.sqlite.SQLiteException) {
                 Log.e(TAG, "Will retry outbox read", e)
                 scheduleDelivery()
                 return@launch
             } ?: return@launch
-            if (item.chat != MAIN_CHAT && _dots.value.none { it.id == item.chat }) return@launch
+            if (item.chat != MAIN_CHAT && _dots.value.none { it.id == item.chat }) {
+                disk.fail(item.client, SendFailure.Rejected)
+                flush()
+                return@launch
+            }
             val message = disk.decode(item)
             if (ws !== socket || retired) return@launch
             sending = ws to item.client
             receiptTimeout?.cancel()
-            receiptTimeout = scope.launch {
+            receiptTimeout = scope.launch(serial) {
                 delay(90_000)
-                if (sending == (ws to item.client) && socket === ws) ws.cancel()
+                if (sending == (ws to item.client) && socket === ws) reject(item.client, SendFailure.Unconfirmed)
             }
             try {
                 val sent = when (val body = message.content) {
@@ -441,15 +479,22 @@ class GatewayChatRepository(
                         consent?.marker(item.client)?.let { frame.put("review_id", it) }
                         ws.send(frame.toString())
                     }
-                    is MessageContent.Voice -> ws.send(GatewayProtocol.voice(item.client, File(body.localPath!!).readBytes(),
-                        body.durationMs, body.waveform, item.chat))
+                    is MessageContent.Voice -> {
+                        val voice = File(body.localPath!!)
+                        if (voice.length() > 6L * 1024 * 1024) return@launch reject(item.client, SendFailure.TooLarge)
+                        if (voice.length() == 0L) throw java.io.IOException("Recording missing")
+                        ws.send(GatewayProtocol.voice(item.client, voice.readBytes(), body.durationMs, body.waveform, item.chat))
+                    }
                     is MessageContent.File -> {
+                        if (body.size > MAX_ATTACHMENT_BYTES) return@launch reject(item.client, SendFailure.TooLarge)
                         val paths = JSONObject(item.json).optJSONArray("albumPaths")
                         if (paths == null) sendFileFrame(ws, item.chat, message)
                         else {
                             val photos = org.json.JSONArray()
                             for (i in 0 until paths.length()) {
-                                val data = File(paths.getString(i)).readBytes()
+                                val photo = File(paths.getString(i))
+                                if (photo.length() !in 1..1_000_000L) throw java.io.IOException("Photo missing or changed")
+                                val data = photo.readBytes()
                                 photos.put(java.util.Base64.getEncoder().encodeToString(data))
                             }
                             ws.send(JSONObject().put("type", "album").put("client_id", item.client)
@@ -458,9 +503,9 @@ class GatewayChatRepository(
                     }
                     else -> false
                 }
-                if (!sent) ws.cancel()
+                if (!sent && sending == (ws to item.client)) ws.cancel()
             } catch (e: java.io.IOException) {
-                if (socket === ws) reject(item.client)
+                if (socket === ws) reject(item.client, SendFailure.Unavailable)
             }
         }
     }
@@ -473,39 +518,33 @@ class GatewayChatRepository(
         flush()
     }
 
-    private fun reject(id: String) {
-        local?.remove(id)
-        failedFile(id)
+    private fun reject(id: String, reason: SendFailure) {
+        if (sending?.second != id) return
+        if (consent?.marker(id) != null) consent?.result?.complete(false)
+        local?.fail(id, reason)?.let { failed ->
+            updateWhere({ it.id == id && it.remoteId == null }) { failed }
+        }
         finishDelivery(id)
     }
 
     private suspend fun sendFileFrame(ws: WebSocket, chat: String, message: ChatMessage): Boolean {
         val attachment = message.content as MessageContent.File
         val file = File(attachment.localPath!!)
-        if (file.length() != attachment.size) throw java.io.IOException("Attachment changed")
+        if (attachment.size == 0L || file.length() != attachment.size) throw java.io.IOException("Attachment changed")
         val count = partCount(file.length())
         file.inputStream().buffered().use { input ->
             val stream = java.io.DataInputStream(input)
             repeat(count) { index ->
-                val bytes = ByteArray(minOf(PART_BYTES.toLong(), file.length() - index * PART_BYTES).toInt())
+                val bytes = ByteArray(minOf(PART_BYTES.toLong(), attachment.size - index * PART_BYTES).toInt())
                 stream.readFully(bytes)
                 val packet = GatewayProtocol.file(message.id, bytes, attachment.name, attachment.mime, attachment.caption, chat)
                 val wire = if (count == 1) packet else JSONObject(packet).put("type", "file_part")
                     .put("part", index).put("count", count).toString()
-                while (socket === ws && ws.queueSize() > 4_000_000) delay(100)
-                if (socket !== ws || !ws.send(wire)) return false
+                while (socket === ws && sending?.second == message.id && ws.queueSize() > 4_000_000) delay(100)
+                if (socket !== ws || sending?.second != message.id || !ws.send(wire)) return false
             }
         }
         return true
-    }
-
-    private fun failedFile(id: String) {
-        chats.update { all -> all.mapValues { (_, data) ->
-            data.copy(messages = data.messages.filterNot { it.id == id && it.remoteId == null })
-        } }
-        scope.launch(Dispatchers.Main) {
-            android.widget.Toast.makeText(context, "Couldn’t send that file. Please choose it again.", android.widget.Toast.LENGTH_LONG).show()
-        }
     }
 
     private fun userMessage(content: MessageContent) = ChatMessage(
@@ -600,12 +639,44 @@ class GatewayChatRepository(
     }
 
     override fun toggleReaction(messageId: String, emoji: String) {
-        val target = findMessage(messageId) ?: return
-        val next = if (target.reactions[Sender.User] == emoji) null else emoji
-        updateWhere({ it.id == messageId }) { m ->
-            m.copy(reactions = if (next == null) m.reactions - Sender.User else m.reactions + (Sender.User to next))
+        val chat = _activeChat.value
+        val disk = local ?: return
+        scope.launch(serial) {
+            if (retired || local !== disk) return@launch
+            val target = chats.value[chat]?.messages?.find { it.id == messageId } ?: return@launch
+            val next = emoji.takeUnless { target.reactions[Sender.User] == it }
+            disk.react(chat, target, next)
+            updateMessages(chat) { rows -> rows.map { m ->
+                if (m.id != messageId) m else m.copy(reactions =
+                    if (next == null) m.reactions - Sender.User else m.reactions + (Sender.User to next))
+            } }
+            scheduleDelivery()
+            flush()
         }
-        target.remoteId?.let { socket?.send(GatewayProtocol.reaction(it, next)) }
+    }
+
+    // A lost reaction receipt must never hold up messages or another target. Retry the
+    // same operation ID until the gateway confirms it or a newer tap supersedes it.
+    private fun flushReactions(ws: WebSocket, disk: LocalChat) {
+        val changes = disk.reactions()
+        for (change in changes) {
+            if (change.client in sentReactions) continue
+            if (!ws.send(GatewayProtocol.reaction(change))) {
+                ws.cancel()
+                return
+            }
+            if (reactionReceipts) sentReactions.add(change.client)
+            else disk.acknowledged(change.client) // Old gateways have a fire-and-forget hook only.
+        }
+        if (sentReactions.isNotEmpty() && reactionRetry?.isActive != true) {
+            reactionRetry = scope.launch(serial) {
+                delay(15_000)
+                if (socket === ws) {
+                    sentReactions.clear()
+                    flush()
+                }
+            }
+        }
     }
 
     override fun answerApproval(messageId: String, approved: Boolean) {
@@ -704,6 +775,7 @@ class GatewayChatRepository(
         reconnectJob = null
         handshake?.cancel()
         receiptTimeout?.cancel()
+        reactionRetry?.cancel()
         socket?.close(1000, null)
         socket = null
     }
@@ -779,6 +851,7 @@ class GatewayChatRepository(
         DraftReview.pending.value?.takeIf { it.agent == localAgent }?.cancel()
         socket = null
         receiptTimeout?.cancel()
+        reactionRetry?.cancel()
         sending = null
         if (firstOutcome?.complete(reason ?: context.getString(R.string.gateway_error_closed)) == true) return
         val current = config ?: return
@@ -894,6 +967,9 @@ class GatewayChatRepository(
             "ack" -> {
                 val remoteId = frame.optString("id")
                 val clientId = frame.optString("client_id")
+                if (frame.has("chat") && chats.value.any { (chat, data) ->
+                        chat != GatewayProtocol.chatOf(frame) && data.messages.any { it.id == clientId }
+                    }) return
                 if (frame.optBoolean("cleared")) {
                     chats.update { all -> all.mapValues { (_, data) ->
                         data.copy(messages = data.messages.filterNot { it.id == clientId })
@@ -902,7 +978,7 @@ class GatewayChatRepository(
                     return
                 }
                 updateWhere({ it.id == frame.optString("client_id") }) {
-                    it.copy(remoteId = remoteId, delivery = maxOf(it.delivery, Delivery.Sent),
+                    it.copy(remoteId = remoteId, delivery = maxOf(it.delivery, Delivery.Sent), failure = null,
                         sentAt = frame.optLong("ts").takeIf { ts -> ts > 0 }?.let(Instant::ofEpochMilli) ?: it.sentAt,
                         seq = frame.optLong("seq").takeIf { s -> s > 0 })
                 }
@@ -933,6 +1009,7 @@ class GatewayChatRepository(
                 }
                 GatewayProtocol.toMessage(frame)?.let { message ->
                     val chat = GatewayProtocol.chatOf(frame)
+                    if (message.sender == Sender.User) confirmed(listOf(frame))
                     if (chat == MAIN_CHAT) consent?.let {
                         if (message.remoteId != it.id) it.result.complete(false)
                     }
@@ -1047,11 +1124,13 @@ class GatewayChatRepository(
             "edit" -> updateWhere({ it.remoteId == frame.optString("id") }) {
                 it.copy(content = MessageContent.Text(frame.optString("text")))
             }
-            "reaction" -> {
-                val emoji = frame.optString("emoji").takeIf { !frame.isNull("emoji") && it.isNotEmpty() }
-                updateWhere({ it.remoteId == frame.optString("message_id") }) { m ->
-                    m.copy(reactions = if (emoji == null) m.reactions - Sender.Agent else m.reactions + (Sender.Agent to emoji))
-                }
+            "reaction", "reaction_ack" -> {
+                if (frame.optString("type") == "reaction_ack") sentReactions.remove(frame.optString("client_id"))
+                val id = frame.optString("message_id")
+                val (chat, snapshot) = local?.reactionSnapshot(id) ?: return
+                updateMessages(chat) { rows -> rows.map { m ->
+                    if (m.remoteId == id) m.copy(reactions = snapshot) else m
+                } }
             }
             "approval_resolved" -> updateWhere({ it.remoteId == frame.optString("approval_id") }) { m ->
                 onApprovalResolved(frame.optString("approval_id"))
@@ -1062,7 +1141,7 @@ class GatewayChatRepository(
             "web_token" -> onWebToken(frame)
             "web_sessions" -> _webSessions.value = GatewayProtocol.toWebSessions(frame)
             "error" -> {
-                if (frame.optString("code") in setOf("bad_file", "bad_voice")) reject(frame.optString("client_id"))
+                if (frame.has("client_id")) reject(frame.optString("client_id"), SendFailure.Rejected)
                 Log.w(TAG, "Erreur gateway : ${frame.optString("code")}")
                 // Plugin d'avant les sessions web : la trame est inconnue, l'erreur ne porte pas de `ref`.
                 // Seules nos demandes de jeton peuvent la provoquer ici : on les clôt sans attendre le délai.
@@ -1097,6 +1176,8 @@ class GatewayChatRepository(
         val current = config ?: return
         handshake?.cancel()
         revision = frame.optLong("revision")
+        reactionReceipts = frame.optBoolean("reactions")
+        sentReactions.clear()
         attempt = 0
         frame.optString("agent_id").takeIf { it.isNotEmpty() }?.let { _serverAgent.value = ServerAgent(it, frame.optString("agent")) }
         app.dotshermes.push.ReminderHints.sync(context, frame.optString("agent_id"), frame.optLong("next_ms"))
@@ -1107,10 +1188,7 @@ class GatewayChatRepository(
         val checkpoint = receipts.checkpoint(frame.optLong("seq"))
         replayed.filter { it.optLong("seq") > checkpoint }.forEach { incomingMessage(it, replay = true) }
         onDots(GatewayProtocol.toDots(frame.optJSONArray("dots")))
-        val confirmed = replayed.filter { it.optString("role") == "user" }.mapNotNull { it.optString("client_id").ifBlank { null } }.toSet()
-        if (confirmed.isNotEmpty()) chats.update { all -> all.mapValues { (_, data) ->
-            data.copy(messages = data.messages.filterNot { it.remoteId == null && it.id in confirmed })
-        } }
+        confirmed(replayed)
         if (frame.optBoolean("reset")) {
             // Nouvelle fenêtre (première connexion ou trop de retard) : le dot principal repart de sa page
             // la plus récente, les sous-dots rechargeront la leur à l'ouverture. On garde le non-envoyé.
@@ -1156,6 +1234,21 @@ class GatewayChatRepository(
         flush()
     }
 
+    // A late receipt may first arrive as an echo in a dot's history page after a reset.
+    private fun confirmed(events: List<JSONObject>) {
+        val clients = events.filter { it.optString("role") == "user" && it.optString("client_id").isNotBlank() }
+            .associate { it.optString("client_id") to GatewayProtocol.chatOf(it) }
+        if (clients.isEmpty()) return
+        val active = sending?.second?.takeIf { id ->
+            val chat = clients[id] ?: return@takeIf false
+            chats.value[chat]?.messages?.any { it.id == id && it.remoteId == null } == true
+        }
+        chats.update { all -> all.mapValues { (chat, data) ->
+            data.copy(messages = data.messages.filterNot { it.remoteId == null && clients[it.id] == chat })
+        } }
+        active?.let(::finishDelivery)
+    }
+
     /** Insère ou remplace par identifiant distant, en gardant la clé locale des messages déjà affichés. */
     private fun upsert(chat: String, incoming: List<ChatMessage>) {
         if (incoming.isEmpty()) return
@@ -1172,7 +1265,6 @@ class GatewayChatRepository(
                     result[index] = message.copy(
                         id = existing.id,
                         delivery = maxOf(existing.delivery, message.delivery),
-                        reactions = existing.reactions + message.reactions,
                         content = keepLocalAudio(existing.content, message.content),
                     )
                 }
@@ -1186,14 +1278,18 @@ class GatewayChatRepository(
         val chat = GatewayProtocol.chatOf(frame)
         val events = frame.optJSONArray("events")
         val page = if (events == null) emptyList() else List(events.length()) { events.getJSONObject(it) }
+        confirmed(page)
         val older = GatewayProtocol.toMessages(page)
         val olderTools = page.filter { it.optString("type") == "tool" }.mapNotNull(::tool)
         updateChat(chat) { data ->
             val knownMessages = data.messages.mapNotNullTo(HashSet()) { it.remoteId }
+            val snapshots = older.associateBy { it.remoteId }
             val knownTools = data.tools.mapTo(HashSet()) { it.id }
             val pageOldest = page.minOfOrNull { it.optLong("seq") }
             data.copy(
-                messages = older.filter { it.remoteId !in knownMessages } + data.messages,
+                messages = older.filter { it.remoteId !in knownMessages } + data.messages.map { row ->
+                    snapshots[row.remoteId]?.let { row.copy(reactions = it.reactions) } ?: row
+                },
                 tools = olderTools.filter { it.id !in knownTools } + data.tools,
                 oldestSeq = when {
                     pageOldest == null -> data.oldestSeq

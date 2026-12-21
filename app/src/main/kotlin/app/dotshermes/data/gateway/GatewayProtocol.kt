@@ -32,6 +32,7 @@ internal object GatewayProtocol {
     /** [lang] : langue de l'app (celle du téléphone), pour les textes que le plugin rédige lui-même (push, outils). */
     fun hello(lastSeq: Long, foreground: Boolean, pushToken: String?, lang: String = Locale.getDefault().language): String = JSONObject()
         .put("type", "hello").put("last_seq", lastSeq).put("foreground", foreground).put("lang", lang)
+        .put("reactions", true)
         .apply { if (pushToken != null) put("push_token", pushToken) }
         .toString()
 
@@ -183,8 +184,15 @@ internal object GatewayProtocol {
     fun speakerOf(frame: JSONObject?, key: String = "speaker"): String? =
         frame?.optString(key)?.takeIf { !frame.isNull(key) && it.isNotEmpty() }
 
-    fun reaction(remoteId: String, emoji: String?): String =
-        JSONObject().put("type", "reaction").put("message_id", remoteId).put("emoji", emoji ?: JSONObject.NULL).toString()
+    fun reaction(change: ChatDatabase.Reaction): String =
+        JSONObject().put("type", "reaction").put("message_id", change.target).put("chat", change.chat)
+            .put("client_id", change.client).put("emoji", change.emoji ?: JSONObject.NULL).toString()
+
+    fun reactions(event: JSONObject): Map<Sender, String> = buildMap {
+        val values = event.optJSONObject("reactions") ?: return@buildMap
+        (values.opt("user") as? String)?.takeIf { it.isNotBlank() }?.let { put(Sender.User, it) }
+        (values.opt("agent") as? String)?.takeIf { it.isNotBlank() }?.let { put(Sender.Agent, it) }
+    }
 
     fun approval(approvalId: String, approved: Boolean): String =
         JSONObject().put("type", "approval").put("approval_id", approvalId).put("choice", if (approved) "once" else "deny").toString()
@@ -263,6 +271,7 @@ internal object GatewayProtocol {
         }
         return ChatMessage(
             id = id, remoteId = id, sender = sender, content = content, sentAt = sentAt,
+            reactions = reactions(event),
             delivery = if (sender == Sender.User && !event.optBoolean("read")) Delivery.Sent else Delivery.Read,
             turn = event.optString("turn").takeIf { !event.isNull("turn") && it.isNotEmpty() },
             seq = event.optLong("seq", 0).takeIf { it > 0 },
