@@ -14,6 +14,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.automirrored.rounded.ShortText
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
@@ -52,14 +55,15 @@ data class MessageTarget(val message: ChatMessage, val text: String, val bounds:
 private val quickReactions = listOf("❤️", "👍", "👎", "😂", "😮", "😢")
 
 @Composable
-fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (String) -> Unit,
-                   onDelete: (() -> Unit)? = null, onReport: (() -> Unit)? = null, onReply: () -> Unit) {
+internal fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (String) -> Unit,
+                   onDelete: (() -> Unit)? = null, onReport: (() -> Unit)? = null,
+                   onFollowUp: ((FollowUp) -> Unit)? = null, onReply: () -> Unit) {
     var confirming by remember(target) { mutableStateOf(false) }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val palette = LocalDotPalette.current
     val outgoing = target.message.sender == Sender.User
-    val export = remember(target) { if (outgoing) target.text else whatsAppText(target.text) }
+    val original = (target.message.content as? MessageContent.Text)?.text
     val scope = rememberCoroutineScope()
     val progress = target.lift
     var closing by remember { mutableStateOf(false) }
@@ -106,7 +110,7 @@ fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (Strin
         ) { selection ->
             if (selection) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    SelectMessageText(export, Modifier.graphicsLayer { alpha = progress.value },
+                    SelectMessageText(original.orEmpty(), Modifier.graphicsLayer { alpha = progress.value },
                         onCopy = ::copy, onBack = { selecting = false })
                 }
             } else {
@@ -171,18 +175,25 @@ fun MessageActions(target: MessageTarget, onDismiss: () -> Unit, onReact: (Strin
                                 alpha = (progress.value * 3f).coerceAtMost(1f)
                             }.background(if (outgoing) palette.base else Ink.AgentBubble, RoundedCornerShape(20.dp))
                                 .padding(horizontal = 14.dp, vertical = 9.dp))
-                        Column(Modifier.reveal(0.35f, 0f).width(if (onReport != null) 228.dp else 202.dp)
+                        Column(Modifier.reveal(0.35f, 0f).width(if (!outgoing || onReport != null) 254.dp else 202.dp)
                             .clip(RoundedCornerShape(22.dp)).background(Ink.Raised).padding(vertical = 4.dp)) {
-                            if (target.message.content is MessageContent.Text) {
+                            if (original != null) {
                                 Action("Reply", Icons.AutoMirrored.Rounded.Reply) { close(onReply) }
-                                Action("Copy", Icons.Rounded.ContentCopy) { copy(export) }
+                                Action("Copy", Icons.Rounded.ContentCopy) { copy(original) }
+                                if (!outgoing) Action("Copy for WhatsApp", Icons.Rounded.Forum) {
+                                    copy(whatsAppText(original))
+                                }
                                 Action("Select text", Icons.Rounded.SelectAll) { selecting = true }
                                 Action("Share", Icons.Rounded.Share) {
                                     close {
                                         val share = Intent(Intent.ACTION_SEND).setType("text/plain")
-                                            .putExtra(Intent.EXTRA_TEXT, export)
+                                            .putExtra(Intent.EXTRA_TEXT, original)
                                         context.startActivity(Intent.createChooser(share, null))
                                     }
+                                }
+                                if (onFollowUp != null && target.message.canFollowUp()) {
+                                    Action("Regenerate", Icons.Rounded.Refresh) { close { onFollowUp(FollowUp.Regenerate) } }
+                                    Action("Continue", Icons.AutoMirrored.Rounded.ShortText) { close { onFollowUp(FollowUp.Continue) } }
                                 }
                             }
                             if (onReport != null) Action("Report a problem", Icons.Rounded.Flag) { close(onReport) }
