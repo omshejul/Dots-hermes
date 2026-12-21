@@ -67,7 +67,7 @@ class Delegation(IsolatedAsyncioTestCase):
     def test_only_exact_request_and_final_run_are_accepted(self):
         data = self.response("job")
         self.assertEqual(self.inspect(data), ("ready", self.finding))
-        self.command.assert_called_once_with("show", "scratch-thread", "--messages", "8")
+        self.command.assert_called_once_with("show", "scratch-thread", "--messages", "32")
         self.assertEqual(self.inspect(data, "other"), ("failed", ""))
         # The CLI can return before assigning a run. The marker must still match exactly.
         data["messages"][0]["runId"] = None
@@ -175,3 +175,22 @@ class Delegation(IsolatedAsyncioTestCase):
             with patch.object(d, "asyncio", NS(to_thread=finish)):
                 self.assertEqual(await d.work(self.r, self.args), {"status": "stale"})
             self.assertEqual(self.db.execute("SELECT COUNT(*) FROM work_jobs").fetchone(), (0,))
+
+    async def test_superseded_owner_does_not_consume_the_result(self):
+        self.places.private_turn.side_effect = [True, False]
+        with patch.object(d, "start", return_value=("thread", "run")), \
+             patch.object(d, "inspect", return_value=("ready",self.finding)):
+            self.assertEqual(await d.work(self.r,self.args), {"status":"stale"})
+            self.assertEqual(self.db.execute("SELECT state FROM work_jobs").fetchone(), ("pending",))
+            ready = await d.ready_jobs(self.db, int(time.time()))
+            self.assertEqual(next(iter(ready.values()))["findings"], self.finding)
+
+    async def test_heartbeat_rotates_past_unresolved_lookups(self):
+        now = int(time.time())
+        for i in range(3):
+            self.db.execute("INSERT INTO work_jobs (id,turn,kind,created,state) VALUES (?,?,?,?,'pending')",
+                            (str(i),str(i),"review",now-10+i))
+        with patch.object(d,"inspect",return_value=("pending","")) as inspect:
+            await d.ready_jobs(self.db,now)
+            await d.ready_jobs(self.db,now+60)
+        self.assertEqual({c.args[0] for c in inspect.call_args_list},{"0","1","2"})

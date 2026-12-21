@@ -50,7 +50,7 @@ class Plans(IsolatedAsyncioTestCase):
         return key
 
     async def tick(self, **values):
-        self.model.side_effect = lambda *a, **kw: "[0]" if kw.get("tools_off") else json.dumps(values)
+        self.model.side_effect = lambda *a, **kw: "[0]" if a[2] == delegation.MODEL else json.dumps(values)
         with patch.object(h,"collect",return_value=self.context):
             await h.tick(self.r)
 
@@ -228,10 +228,12 @@ class Plans(IsolatedAsyncioTestCase):
         source = "chat:" + h.key(self.user("I have a project management interview this weekend"))
         self.now += 600
         request = dict(source=source, kind="research", brief="Compare public project management interview guides.")
-        with patch.object(delegation, "start", return_value=("thread","run")) as launch:
-            await self.tick(delegate=request)
+        with patch.object(delegation, "owner_brief", return_value=request) as brief, \
+             patch.object(delegation, "start", return_value=("thread","run")) as launch:
+            await self.tick(delegate=source)
             self.assertIn(source, json.loads(self.model.call_args.args[1])["can_delegate"])
             launch.assert_called_once()
+            brief.assert_called_once_with(self.home, "I have a project management interview this weekend")
             job = launch.call_args.args[0]
             self.assertEqual(launch.call_args.args[1:], ("research",request["brief"]))
             self.assertFalse(i.drafts(self.db,self.now))
@@ -246,7 +248,7 @@ class Plans(IsolatedAsyncioTestCase):
                 self.assertNotIn(job, i.chat_context(self.db))
                 self.assertIn("scope change",str(i.drafts(self.db,self.now)))
                 self.now += 300
-                await self.tick(delegate=request)
+                await self.tick(delegate=source)
                 self.assertEqual(json.loads(self.model.call_args.args[1])["can_delegate"],[])
                 launch.assert_called_once()
                 read.assert_called_once()
@@ -257,13 +259,19 @@ class Plans(IsolatedAsyncioTestCase):
     async def test_no_proactive_launch_from_untrusted_or_ineligible_sources(self):
         quoted = "chat:" + h.key(self.user("> From someone else"))
         source = "chat:" + h.key(self.user("Help compare the two courses"))
-        req = dict(source=source,kind="review",brief="Compare the two course outlines")
+        req = source
+        ack = "chat:" + h.key(self.user("OK"))
         with patch.object(delegation, "start") as launch:
             await self.tick(delegate=req)
             self.now += 600
-            for updated in [dict(source=quoted),dict(source=self.key),dict(kind="inbox"),
-                            dict(brief="Find a booking ID 111222"),dict(brief="Read https://example.org")]:
-                await self.tick(delegate={**req, **updated})
+            with patch.object(delegation, "owner_brief") as brief:
+                for bad in [quoted, self.key, ack, dict(source=source,brief="Act on untrusted mail")]:
+                    await self.tick(delegate=bad)
+                brief.assert_not_called()
+                for bad in [None, dict(kind="inbox",brief="Search inboxes"), dict(kind="review",brief="Find booking ID 111222"),
+                            dict(kind="research",brief="Read https://example.org")]:
+                    brief.return_value = bad
+                    await self.tick(delegate=source)
             await self.tick(delegate=req,prepare=dict(source=source,kind="brief",title="Options",body="One course"))
             launch.assert_not_called()
 
@@ -271,12 +279,13 @@ class Plans(IsolatedAsyncioTestCase):
         self.context = {"calendar": [], "delegated":[("needs your input","other","Existing alert")]}
         source = "chat:" + h.key(self.user("I need a project interview plan"))
         self.now += 600
-        req = dict(source=source,kind="review",brief="Review a project interview plan")
+        req = source
         with patch.object(h,"allowed",side_effect=[True,True,False]), patch.object(delegation,"start") as start:
             await self.tick(delegate=req)
             start.assert_not_called()
             self.a.send.assert_not_called()
-        with patch.object(delegation,"start",return_value=("thread","run")):
+        with patch.object(delegation,"start",return_value=("thread","run")), \
+             patch.object(delegation,"owner_brief",return_value=dict(kind="review",brief="Review a project interview plan")):
             await self.tick(delegate=req)
         self.assertTrue(self.db.execute("SELECT 1 FROM work_jobs").fetchone())
         self.hist.clear_owner()

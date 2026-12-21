@@ -268,7 +268,7 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
                               calendar=results.get("calendar", [])), ensure_ascii=False)
     seq = r.hist.seq
     model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
-    raw = await asyncio.to_thread(isolated_reply, prompt, payload, model, r.home / "codex/auth.json", max_chars=3200, timeout=45)
+    raw = await asyncio.to_thread(isolated_reply, prompt, payload, model, r.home / "codex/auth.json", max_chars=3200, timeout=45, tools_off=True)
     items = json.loads(raw)
     if r.busy() or r.hist.seq != seq:
         return
@@ -293,7 +293,7 @@ async def plan(r, results, recent, now, seen=(), *, catchup_only=False, wake_rea
             if db.execute("SELECT 1 FROM preparations WHERE source=?", (ref,)).fetchone():
                 db.execute("UPDATE work_jobs SET state='answered' WHERE id=?", (ref.partition(":")[2],))
         if not saved and not items.get("decision") and options:
-            if await delegation.prepare(r, items, options, seq) and schedule:
+            if await delegation.prepare(r, items, options, candidates, seq) and schedule:
                 schedule.decide(10)
             if r.busy() or seq != r.hist.seq:
                 return
