@@ -1,14 +1,17 @@
 package app.dotshermes.device
 
+import android.Manifest
 import android.app.Application
 import android.app.AppOpsManager
 import android.app.usage.UsageEvents.Event
 import android.graphics.Bitmap
+import android.provider.CallLog.Calls
 import android.util.Base64
 import app.dotshermes.BuildConfig
 import app.dotshermes.data.AgentLink
 import app.dotshermes.data.AgentStore
 import kotlinx.coroutines.*
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,6 +19,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.fakes.RoboCursor
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
@@ -39,6 +43,8 @@ class DeviceAccessTest {
     @Test fun setupRespectsPreviousChoicesAndStartsOverOnlyForANewPairing() {
         assertTrue(access.needsSetup())
         access.set("status", false)
+        assertEquals(setOf("calls"), access.setupOptions())
+        access.finishSetup(emptySet())
         assertFalse(access.needsSetup())
         access.finishSetup(DeviceAccess.options)
         assertFalse(DeviceAccess.options.any(access::enabled))
@@ -49,6 +55,69 @@ class DeviceAccessTest {
         assertFalse(access.enabled("background"))
         assertFalse(access.needsSetup())
         assertTrue(DeviceAccess(app, "other").needsSetup())
+    }
+
+    @Test fun callChecksRequireSeparateAndroidAndBackgroundGrants() = runBlocking {
+        val args = JSONObject().put("call_number", "+12025550101").put("call_since_ms", System.currentTimeMillis()-1000)
+        val cursor = RoboCursor()
+        shadowOf(app.contentResolver).setCursor(Calls.CONTENT_URI, cursor)
+        suspend fun checkCall(front: Boolean = true) =
+            access.snapshot(app, setOf("calls"), { front }, { true }, args).getJSONObject("calls")
+        access.set("calls", true)
+        val denied = checkCall()
+        assertEquals("unknown", denied.getString("status"))
+        assertEquals("android_permission_required", denied.getString("error"))
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CALL_LOG)
+        assertEquals("open_menaka", checkCall(false).getString("error"))
+        access.set("calls", false)
+        assertEquals("sharing_off", checkCall().getString("error"))
+        assertNull(cursor.uri)
+        assertEquals(0L, access.lastShared("calls"))
+        access.set("calls", true)
+        access.set("background", true)
+        assertEquals("no_match", checkCall(false).getString("status"))
+        assertTrue(access.lastShared("calls") > 0)
+        access.set("calls", false)
+        assertFalse(access.enabled("background"))
+    }
+
+    @Test fun callChecksOnlyReadBoundedOutgoingRowsAndReturnStatus() {
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CALL_LOG)
+        val since = System.currentTimeMillis() - 120_000
+        val number = "+12025550101"
+        val args = JSONObject().put("call_number", number).put("call_since_ms", since)
+        fun query(expected: String, vararg rows: Array<Any>) {
+            val cursor = RoboCursor().apply { setResults(rows) }
+            shadowOf(app.contentResolver).setCursor(Calls.CONTENT_URI, cursor)
+            val result = app.callSnapshot(args)
+            assertEquals(setOf("status"), result.keys().asSequence().toSet())
+            assertEquals(expected, result.getString("status"))
+            assertEquals(listOf(Calls.NUMBER, Calls.DURATION, Calls.COUNTRY_ISO), cursor.projection.toList())
+            assertEquals("${Calls.TYPE} = ? AND ${Calls.DATE} BETWEEN ? AND ?", cursor.selection)
+            assertEquals(Calls.OUTGOING_TYPE.toString(), cursor.selectionArgs[0])
+            assertEquals(since.toString(), cursor.selectionArgs[1])
+            assertTrue(cursor.selectionArgs[2].toLong() in since..System.currentTimeMillis())
+            assertTrue(cursor.closeWasCalled)
+        }
+        query("no_match", arrayOf("+442025550101", 20L, "GB"), arrayOf("5550101", 5L, "US"))
+        query("attempted", arrayOf("(202) 555-0101", 0L, "us"))
+        query("positive_duration", arrayOf(number, 0L, "US"), arrayOf("+1 202-555-0101", 3L, "US"))
+        assertNull(loggedNumber("2025550101", ""))
+        assertNull(loggedNumber("+12025550101,23", "US"))
+    }
+
+    @Test fun invalidTargetsAndStaleOrFutureTimesNeverQueryCalls() {
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CALL_LOG)
+        val cursor = RoboCursor()
+        shadowOf(app.contentResolver).setCursor(Calls.CONTENT_URI, cursor)
+        val now = System.currentTimeMillis()
+        val valid = "+12025550101"
+        for ((number, since) in listOf("5550101" to now, "A name" to now, "+1*" to now,
+                valid to now-86_500_000, valid to now+60_000)) {
+            val args = JSONObject().put("call_number", number).put("call_since_ms", since)
+            assertEquals("invalid_call_check", app.callSnapshot(args).getString("error"))
+        }
+        assertNull(cursor.uri)
     }
 
     @Test fun deniedByDefaultAndSeparateFromExistingLocationGrants() = runBlocking {

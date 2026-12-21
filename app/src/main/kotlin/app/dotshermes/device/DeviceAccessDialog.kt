@@ -7,6 +7,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -28,8 +29,11 @@ import java.util.Date
 internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: () -> Unit) {
     val context = LocalContext.current
     val access = remember(agent) { DeviceAccess(context, agent) }
+    val callsOnly = remember(agent, setup) { setup && access.setupOptions() == setOf("calls") }
     var revision by remember { mutableIntStateOf(0) }
-    var selected by rememberSaveable(agent) { mutableStateOf(DeviceAccess.options.toList()) }
+    var selected by rememberSaveable(agent) {
+        mutableStateOf(if (callsOnly) listOf("calls") else DeviceAccess.options.toList() - "calls")
+    }
     var requesting by rememberSaveable(agent) { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun set(key: String, value: Boolean) {
@@ -48,6 +52,10 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
         if ("usage" in granted && !context.hasUsageAccess()) {
             granted.remove("usage")
             missing.add("App usage")
+        }
+        if ("calls" in granted && !context.hasCallAccess()) {
+            granted.remove("calls")
+            missing.add("Call checks")
         }
         access.finishSetup(granted)
         PhoneHistory.observe(context, agent)
@@ -77,8 +85,24 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
             if (setup) finishSetup() else error = "Open Android settings and allow Usage access for Menaka."
         }
     }
-    fun afterLocation() {
+    fun afterPermissions() {
         if ("usage" in selected && !context.hasUsageAccess()) requestUsage() else finishSetup()
+    }
+    fun callsResult() {
+        requesting = false
+        if (setup) afterPermissions() else {
+            val allowed = context.hasCallAccess()
+            set("calls", allowed)
+            if (!allowed) error = "Call checks are off. Android may restrict call log access on this phone."
+        }
+    }
+    val callsPermission = rememberLauncherForActivityResult(RequestPermission()) { callsResult() }
+    fun requestCalls() {
+        requesting = true
+        runCatching { callsPermission.launch(Manifest.permission.READ_CALL_LOG) }.onFailure { callsResult() }
+    }
+    fun afterLocation() {
+        if ("calls" in selected && !context.hasCallAccess()) requestCalls() else afterPermissions()
     }
     val permissions = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
         requesting = false
@@ -107,6 +131,7 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
             !value -> set(key, false)
             key == "location" && !context.hasLocation() -> requestLocation()
             key == "usage" && !context.hasUsageAccess() -> requestUsage()
+            key == "calls" && !context.hasCallAccess() -> requestCalls()
             else -> set(key, true)
         }
     }
@@ -116,6 +141,15 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
         close()
     }
 
+    val callInfo = "For call reminders, Menaka can check your call log on this phone for an outgoing call to the known number in the last 24 hours. Only the result is shared with her server and AI model."
+    if (callsOnly) {
+        AlertDialog(onDismissRequest = ::dismiss, title = { Text("Allow call checks?") },
+            text = { Text(callInfo + if (access.enabled("background"))
+                " Your background setting allows checks even when locked." else " Checks run only while Menaka is open.") },
+            dismissButton = { TextButton(enabled = !requesting, onClick = ::dismiss) { Text("Keep off") } },
+            confirmButton = { Button(enabled = !requesting, onClick = ::afterLocation) { Text("Allow") } })
+        return
+    }
     AlertDialog(onDismissRequest = ::dismiss, title = { Text("Device access") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -137,6 +171,7 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
                             Text(title, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleSmall)
                             Text(detail, style = MaterialTheme.typography.bodySmall)
                             if (!setup && checked && ((key == "usage" && !context.hasUsageAccess()) ||
+                                    (key == "calls" && !context.hasCallAccess()) ||
                                     (key == "location" && !context.hasLocation()))) {
                                 Text("Android access missing. Switch off and back on to request it.",
                                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -149,8 +184,9 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
                 }
                 option("status", "Phone status", "Battery, network, sound, lock, last unlock, device and reminder settings.")
                 option("usage", "App usage", "Current and recent apps and screen time per app. Allow Menaka in Usage access.")
+                option("calls", "Call checks", callInfo)
                 if (enabled.any { it in DeviceAccess.backgroundSections }) {
-                    option("background", "While using other apps", "Allow status and app usage checks in the background, even when locked.")
+                    option("background", "While using other apps", "Allow selected status, app usage and call checks in the background, even when locked.")
                 }
                 option("location", "Current location", "Approximate or precise, only while Menaka is open.")
                 option("places", "Saved places", "Saved place names and details of location reminders.")

@@ -405,12 +405,12 @@ class GatewayChatRepository(
             saved, photos, replyTo = replyTo, dismissPreview = dismissPreview)
     }
 
-    // Sharesheet confirmation targets the displayed private pairing, even if a room is open.
+    // Shares and reminder replies target the displayed private pairing, even if a room is open.
     // It cannot supply a review marker or use the typed-composer consent path.
-    internal fun sendShared(link: GatewayConfig, body: MessageContent, saved: (Boolean) -> Unit) {
+    internal fun sendShared(link: GatewayConfig, body: MessageContent, replyTo: String? = null, saved: (Boolean) -> Unit) {
         require(body is MessageContent.Text || body is MessageContent.File)
         startSaved(link)
-        enqueue(MAIN_CHAT, body, saved, privateTo = link)
+        enqueue(MAIN_CHAT, body, saved, privateTo = link, replyTo = replyTo)
     }
 
     internal fun failedImport(chat: String, name: String, caption: String, tooLarge: Boolean,
@@ -1054,10 +1054,12 @@ class GatewayChatRepository(
                 .put("ref", ref).put("result", result).toString())
         }
         fun connected() = socket === origin && config == link && shown && _activeChat.value == MAIN_CHAT &&
+            chats.value[MAIN_CHAT]?.room?.isEmpty() == true &&
             app.dotshermes.AppContainer.agents.activeId.value == localAgent &&
             app.dotshermes.AppContainer.agents.store.get(localAgent)?.config == link
         if (!connected()) return reply(issue("open_main_chat"))
-        val sections = frame.optJSONObject("args")?.optJSONArray("sections")
+        val args = frame.optJSONObject("args")
+        val sections = args?.optJSONArray("sections")
         if (sections == null || sections.length() !in 1..DeviceAccess.sections.size) return reply(issue("invalid_sections"))
         val requested = (0 until sections.length()).map { sections.optString(it) }.toSet()
         if (!DeviceAccess.sections.containsAll(requested)) return reply(issue("invalid_sections"))
@@ -1065,7 +1067,7 @@ class GatewayChatRepository(
             if (!deviceRequest.tryLock()) return@launch reply(issue("busy"))
             try {
                 val access = DeviceAccess(context, localAgent)
-                val result = access.snapshot(context, requested, { foreground && context.inUse() }, ::connected)
+                val result = access.snapshot(context, requested, { foreground && context.inUse() }, ::connected, args)
                 reply(if (connected()) result else issue("session_changed"))
             } finally {
                 deviceRequest.unlock()
@@ -1112,10 +1114,11 @@ class GatewayChatRepository(
                     app.dotshermes.push.Alarms.deliver(context, app.dotshermes.push.Ring(frame.getString("id"),
                         localAgent,frame.getString("text"),frame.optString("description"),frame.getLong("at"),checkin=frame.optString("checkin"),period=frame.optInt("period")))
                 } else if (frame.has("reminder_group") && frame.optString("role") == "agent" &&
-                    app.dotshermes.AppContainer.inForeground && config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
+                    config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                     app.dotshermes.AppContainer.agents.store.forPush(_serverAgent.value?.id)?.let { link ->
-                        app.dotshermes.push.DueReminders.show(app.dotshermes.push.DueReminder(
-                            frame.optString("id"), frame.optString("text"), link.id, frame.optBoolean("reminder_group")
+                        app.dotshermes.push.DueReminders.deliver(context, app.dotshermes.push.DueReminder(
+                            frame.optString("id"), frame.optString("text"), link.id, frame.optBoolean("reminder_group"),
+                            at = frame.optLong("ts", System.currentTimeMillis()), checkin = frame.optString("checkin")
                         ))
                     }
                 }

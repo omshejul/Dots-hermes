@@ -117,11 +117,19 @@ class MainActivity : ComponentActivity() {
             android.widget.Toast.makeText(this, "Couldn’t start unlock detection. Reopen Menaka to retry.", android.widget.Toast.LENGTH_LONG).show()
         }
         val battery = getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
-        prompt = missingAccess(alerts, enabled, battery).firstOrNull { it !in asked }
+        val offerOverlay = !Settings.canDrawOverlays(this) &&
+            !getSharedPreferences("reminders", 0).getBoolean("overlayOffered", false)
+        prompt = missingAccess(alerts, enabled, battery, offerOverlay).firstOrNull { it !in asked }
         prompt?.let { asked.add(it) }
     }
 
+    private fun rememberOffer(access: Access) {
+        if (access == Access.OVERLAY)
+            getSharedPreferences("reminders", 0).edit().putBoolean("overlayOffered", true).apply()
+    }
+
     private fun grant(access: Access) {
+        rememberOffer(access)
         prompt = null
         if (access == Access.DETECTION) {
             PresenceService.enable(this, true)
@@ -138,6 +146,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val target = when {
+            access == Access.OVERLAY -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName"))
             access == Access.BATTERY -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
             getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled() ->
                 Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_CHANNEL_ID, ChatSound.channel(this))
@@ -169,12 +178,13 @@ class MainActivity : ComponentActivity() {
                 val (title, detail, button) = when (access) {
                     Access.ALERTS -> Triple("Allow reminders?", "Turn on notifications so Menaka can remind you when a task is due.", "Continue")
                     Access.DETECTION -> Triple("Remind you on unlock?", "Menaka checks for due tasks when you unlock or use your phone. A quiet notification lets you pause checks. You control app usage sharing separately in Device access.", "Turn on")
+                    Access.OVERLAY -> Triple("Show reminders over other apps?", "To see full-screen reminders while using your unlocked phone, choose Menaka and allow Display over other apps. You can keep using notifications instead.", "Open settings")
                     Access.BATTERY -> Triple("Keep reminders running?", "For more reliable unlock checks, choose All apps, then Menaka, then Don’t optimize. This may use more battery.", "Open settings")
                 }
-                AlertDialog(onDismissRequest = { prompt = null },
+                AlertDialog(onDismissRequest = { rememberOffer(access); prompt = null },
                     title = { Text(title) }, text = { Text(detail) },
                     confirmButton = { TextButton(onClick = { grant(access) }) { Text(button) } },
-                    dismissButton = { TextButton(onClick = { checkAccess() }) { Text("Later") } })
+                    dismissButton = { TextButton(onClick = { rememberOffer(access); checkAccess() }) { Text(if (access == Access.OVERLAY) "No thanks" else "Later") } })
             }
         }
         openChatFrom(intent)

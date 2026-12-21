@@ -4,6 +4,10 @@ import android.content.*
 import androidx.core.content.ContextCompat
 import androidx.work.*
 import app.dotshermes.AppContainer
+import app.dotshermes.data.model.MessageContent
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 object ReminderHints {
@@ -75,8 +79,48 @@ class ReminderReceiver : BroadcastReceiver() {
         val id = intent.getStringExtra("batch") ?: return
         val agent = intent.getStringExtra("agent") ?: return
         ReminderWorker.enqueue(context, agent, id, intent.action ?: return)
-        context.getSystemService(android.app.NotificationManager::class.java).cancel(id, 4)
+        context.getSystemService(android.app.NotificationManager::class.java).cancel("$agent/$id", 4)
     }
+}
+
+// A reply is a private chat message, including when another room is selected.
+// Keep the quote for Menaka even if a location event is still syncing.
+internal fun DueReminder.quotedReply(text: String): String {
+    val title = body.lineSequence().first().take(240).trimEnd { it.isHighSurrogate() }
+    val question = parseCheckin(checkin)?.first
+    val quote = if (question == null || title.contains(question, true)) title else "$title $question"
+    return "> ${quote.replace('\n', ' ')}\n\n${text.trim()}"
+}
+
+internal suspend fun DueReminder.reply(text: String): Boolean {
+    if (group || text.isBlank() || id.isBlank()) return false
+    val link = AppContainer.agents.store.get(agent) ?: return false
+    val saved = CompletableDeferred<Boolean>()
+    AppContainer.agents.repo(agent).sendShared(link.config, MessageContent.Text(quotedReply(text)), replyTo = id) {
+        saved.complete(it)
+    }
+    return saved.await()
+}
+
+internal suspend fun DueReminder.snooze(context: Context, until: Long, label: String): Boolean {
+    val link = AppContainer.agents.store.get(agent) ?: return false
+    if (group || id.isBlank() || until <= System.currentTimeMillis() || label.isBlank()) return false
+    val app = context.applicationContext
+    // A retry must use the original absolute deadline, never add another delay.
+    withContext(Dispatchers.IO) {
+        ReminderWorker.enqueue(app, agent, id, "snooze", until, label, link.remoteId).result.get()
+    }
+    val time = android.text.format.DateFormat.getTimeFormat(app).format(java.util.Date(until))
+    android.widget.Toast.makeText(app, "Snooze queued for $time", android.widget.Toast.LENGTH_SHORT).show()
+    return true
+}
+
+internal fun Data.reminderFrame(batch: String): JSONObject {
+    val action = getString("action")
+    val frame = JSONObject().put("type", if (batch.isEmpty()) "reminder_check" else "reminder_action")
+        .put("batch", batch).put("action", action)
+    if (action == "snooze") frame.put("until", getLong("until", 0)).put("label", getString("label"))
+    return frame
 }
 
 class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -92,22 +136,25 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 return Result.success()
             }
         }
-        val frame = JSONObject().put("type", if (batch.isEmpty()) "reminder_check" else "reminder_action")
-            .put("batch", batch).put("action", inputData.getString("action"))
-        val result = QuickReply.request(agent, frame, 15000)
-        if (result == null && batch.isNotEmpty() && runAttemptCount < 4) return Result.retry()
+        val link = AppContainer.agents.store.get(agent) ?: return Result.success()
+        if (inputData.getString("action") == "snooze" && link.remoteId != inputData.getString("remote"))
+            return Result.success()
+        val result = QuickReply.request(agent, inputData.reminderFrame(batch), 15000, expected = link.config)
+        if ((result == null || result.optBoolean("retry")) && batch.isNotEmpty() && runAttemptCount < 4) return Result.retry()
         if (batch.isNotEmpty() && result?.optBoolean("ok") != true) Notifications.showAgentMessage(applicationContext, agent,
             "message", "I couldn’t update that reminder. Please check it in chat.")
         return Result.success()
     }
 
     companion object {
-        fun enqueue(context: Context, agent: String, batch: String, action: String) {
+        fun enqueue(context: Context, agent: String, batch: String, action: String,
+                    until: Long = 0, label: String = "", remote: String? = null): Operation {
             val work = OneTimeWorkRequestBuilder<ReminderWorker>()
-                .setInputData(workDataOf("agent" to agent, "batch" to batch, "action" to action))
+                .setInputData(workDataOf("agent" to agent, "batch" to batch, "action" to action,
+                    "until" to until, "label" to label, "remote" to remote))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork("reminder-$agent-$batch", ExistingWorkPolicy.KEEP, work)
+            return WorkManager.getInstance(context).enqueueUniqueWork("reminder-$agent-$batch", ExistingWorkPolicy.KEEP, work)
         }
     }
 }

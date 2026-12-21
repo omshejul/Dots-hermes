@@ -25,7 +25,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.UUID
 
-internal fun Ring.prompt(): Pair<String,List<String>> = runCatching {
+internal fun parseCheckin(checkin: String): Pair<String,List<String>>? = runCatching {
     val data = JSONObject(checkin)
     val question = data.getString("question").trim()
     val choices = data.getJSONArray("options")
@@ -33,7 +33,10 @@ internal fun Ring.prompt(): Pair<String,List<String>> = runCatching {
     val replies = List(choices.length()) { choices.getString(it).trim() }.distinct()
     require(replies.size >= 2 && replies.all { it.length in 1..60 })
     question to replies
-}.getOrElse { "How’s it going with “$title”?" to listOf("Done", "Working on it", "Not yet") }
+}.getOrNull()
+
+internal fun Ring.prompt(): Pair<String,List<String>> = parseCheckin(checkin)
+    ?: ("How’s it going with “$title”?" to listOf("Done", "Working on it", "Not yet"))
 
 @Composable internal fun AlarmReply(r: Ring, palette: DotPalette = DotPalettes.Sky, close: () -> Unit) {
     val (question, options) = remember(r) { r.prompt() }

@@ -1,0 +1,140 @@
+package app.dotshermes.push
+
+import android.app.Application
+import android.app.TimePickerDialog
+import android.content.DialogInterface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.Density
+import app.dotshermes.ui.DotAppearance
+import app.dotshermes.ui.theme.DotPalettes
+import app.dotshermes.ui.theme.DotsTheme
+import kotlinx.coroutines.CompletableDeferred
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+import java.time.LocalDate
+import java.time.ZoneId
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, qualifiers = "w360dp-h742dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ReminderScreenTest {
+    @get:Rule val rule = createComposeRule()
+    private val item = DueReminder("one", "Reminder: Call the university\nThe office closes in 40 minutes.\nCan you call now?", "demo",
+        checkin = """{"question":"Can you call now?","options":["I’ll do it","Already called"]}""")
+    private val replies = mutableListOf<String>()
+    private val delays = mutableListOf<Pair<Long, String>>()
+    private val actions = mutableListOf<String>()
+
+    private fun show(reminder: DueReminder = item, fontScale: Float = 1f, save: suspend () -> Boolean = { true }) {
+        val look = DotAppearance(palette = DotPalettes.Bubblegum)
+        rule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, fontScale)) {
+                DotsTheme(look.palette, dark = true) {
+                    ReminderChat(reminder, look, { replies.add(it); save() },
+                        { until, text -> delays.add(until to text); save() }) { actions.add(it) }
+                }
+            }
+        }
+    }
+
+    @Test fun quickReplySendsTheChoiceOnceAndWaitsForSave() {
+        val saved = CompletableDeferred<Boolean>()
+        show { saved.await() }
+        rule.onNodeWithText("Call the university").assertIsDisplayed()
+        rule.onNodeWithText("The office closes in 40 minutes. Can you call now?").assertIsDisplayed()
+        rule.onNodeWithText("I’ll do it").assertIsDisplayed()
+        rule.onNodeWithText("Already called").performTouchInput { doubleClick() }
+        rule.onNodeWithText("I’ll do it").assertIsNotEnabled()
+        rule.runOnIdle {
+            assertEquals(listOf("Already called"), replies)
+            assertTrue(actions.isEmpty())
+            assertTrue(delays.isEmpty())
+            saved.complete(true)
+        }
+        rule.runOnIdle { assertEquals(listOf("close"), actions) }
+    }
+
+    @Test fun failedSaveRetainsDraftForRetry() {
+        show(item.copy(body = "Call the university", checkin = "invalid")) { replies.size > 1 }
+        rule.onNodeWithText("Reply").performClick()
+        val input = rule.onNode(hasSetTextAction())
+        input.assertIsFocused().performTextInput("  ")
+        rule.onNodeWithContentDescription("Send").assertIsNotEnabled()
+        input.performTextReplacement("Call after the meeting")
+        rule.onNodeWithContentDescription("Send").performClick()
+        rule.onNodeWithText("Couldn’t save. Try again.").assertIsDisplayed()
+        assertTrue(actions.isEmpty())
+        input.assertTextContains("Call after the meeting").performImeAction()
+        rule.runOnIdle {
+            assertEquals(listOf("Call after the meeting", "Call after the meeting"), replies)
+            assertEquals(listOf("close"), actions)
+        }
+    }
+
+    @Test fun cancelSnoozeThenCloseSendsNothing() {
+        show()
+        rule.onNode(hasSetTextAction()).performTextInput("Draft")
+        rule.onNodeWithText("Remind me in…").performClick()
+        rule.onNodeWithContentDescription("Cancel").performClick()
+        rule.onNode(hasSetTextAction()).assertTextContains("Draft")
+        rule.onNodeWithContentDescription("Close").performClick()
+        rule.runOnIdle {
+            assertEquals(listOf("close"), actions)
+            assertTrue(replies.isEmpty() && delays.isEmpty())
+        }
+    }
+
+    @Test fun presetUsesTapTimeAndQueuesOneSnooze() {
+        show()
+        rule.onNodeWithText("Remind me in…").performClick()
+        for (label in listOf("5 minutes", "15 minutes", "30 minutes", "1 hour", "Custom time")) {
+            rule.onNodeWithText(label).assertIsDisplayed()
+        }
+        val earliest = System.currentTimeMillis() + 900_000
+        rule.onNodeWithText("15 minutes").performClick()
+        rule.runOnIdle {
+            val (until, text) = delays.single()
+            assertTrue(until in earliest..(System.currentTimeMillis() + 900_000))
+            assertEquals("Remind me in 15 minutes.", text)
+            assertEquals(listOf("close"), actions)
+            assertTrue(replies.isEmpty())
+        }
+    }
+
+    @Test fun customMidnightMeansTomorrow() {
+        show()
+        rule.onNodeWithText("Remind me in…").performClick()
+        rule.onNodeWithText("Custom time").performClick()
+        rule.runOnIdle {
+            val picker = ShadowDialog.getLatestDialog() as TimePickerDialog
+            picker.updateTime(0, 0)
+            picker.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        }
+        rule.runOnIdle {
+            val midnight = LocalDate.now().plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant()
+            assertEquals(midnight.toEpochMilli() to "Remind me tomorrow at 12:00 am.", delays.single())
+            assertEquals(listOf("close"), actions)
+        }
+    }
+
+    @Test @Config(qualifiers = "w320dp-h568dp-mdpi")
+    fun longReminderAndFourChoicesScrollAboveComposer() {
+        show(item.copy(body = "Call the university\n" + "Ask for the application form. ".repeat(25),
+            checkin = """{"question":"Can you call now?","options":["Yes","No","Already called","I’ll ask my colleague"]}"""),
+            fontScale = 1.5f)
+        rule.onNodeWithText("Call the university").assertIsDisplayed()
+        rule.onNodeWithText("I’ll ask my colleague").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Remind me in…").performScrollTo().assertIsDisplayed()
+        rule.onNode(hasSetTextAction()).assertIsDisplayed()
+        rule.onNodeWithContentDescription("Close").assertIsDisplayed()
+    }
+}

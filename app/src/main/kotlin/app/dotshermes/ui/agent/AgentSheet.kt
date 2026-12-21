@@ -346,6 +346,9 @@ private fun AlarmAccess() {
             runCatching { context.startActivity(android.content.Intent(action, android.net.Uri.parse("package:" + context.packageName))) }
                 .onFailure { android.widget.Toast.makeText(context,"Open Menaka in Android settings",android.widget.Toast.LENGTH_SHORT).show() }
         }
+        TextButton(onClick = { open(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION) }) {
+            Text(if (android.provider.Settings.canDrawOverlays(context)) "Manage full-screen reminders" else "Allow full-screen reminders")
+        }
         if (!Alarms.exact(context)) TextButton(onClick={ open("android.settings.REQUEST_SCHEDULE_EXACT_ALARM") }) { Text("Allow exact alarms") }
         if (android.os.Build.VERSION.SDK_INT >= 34 && !context.getSystemService(android.app.NotificationManager::class.java).canUseFullScreenIntent())
             TextButton(onClick={ open("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT") }) { Text("Allow full-screen alarms") }

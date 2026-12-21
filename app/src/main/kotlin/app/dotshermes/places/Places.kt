@@ -6,7 +6,6 @@ import android.app.*
 import android.content.*
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.core.app.NotificationCompat
 import app.dotshermes.AppContainer
 import app.dotshermes.device.PhoneHistory
 import app.dotshermes.device.PhoneSend
@@ -14,8 +13,6 @@ import app.dotshermes.device.MessageDraft
 import kotlinx.coroutines.CompletableDeferred
 import app.dotshermes.push.DueReminder
 import app.dotshermes.push.DueReminders
-import app.dotshermes.R
-import app.dotshermes.push.ChatSound
 import app.dotshermes.push.reminderAlertsEnabled
 import com.google.android.gms.location.*
 import org.json.JSONObject
@@ -221,22 +218,20 @@ internal class Places(private val context: Context) {
         val agent = if (isMenaka) AppContainer.agents.store.agents.value.singleOrNull {
             it.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL
         }?.id.orEmpty() else ""
-        val due = DueReminder("$id-$now", c.task.orEmpty(), agent, place = c.label(), at = now)
+        // A repeated arrival has its own ID. Retrying the chat echo reuses that ID.
+        val occurrence = UUID.randomUUID()
+        val text = c.task.orEmpty()
+        val question = app.dotshermes.push.parseCheckin(c.checkin)?.first
+        val body = if (question == null || text.contains(question, ignoreCase = true)) text else "$text\n$question"
         if (c.urgent) {
-            app.dotshermes.push.Alarms.deliver(context,app.dotshermes.push.Ring(due.id,agent,due.body,
-                c.description.ifBlank { c.label() },now,local=true,checkin=c.checkin))
+            app.dotshermes.push.Alarms.deliver(context, app.dotshermes.push.Ring("$id-$now", agent, text,
+                c.description.ifBlank { c.label() }, now, local = true, checkin = c.checkin))
         } else {
-        val open = due.open(context)
-        val notification = NotificationCompat.Builder(context, ChatSound.channel(context))
-            .setSmallIcon(R.drawable.ic_stat_hermes).setContentTitle("Menaka")
-            .setContentText(c.task).setStyle(NotificationCompat.BigTextStyle().bigText(c.task))
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setAutoCancel(true).setContentIntent(open).build()
-        if (isMenaka && AppContainer.inForeground) DueReminders.show(due)
-        else context.getSystemService(NotificationManager::class.java).notify(id, 412, notification)
+            DueReminders.deliver(context, DueReminder("place-" + occurrence.toString().replace("-", ""),
+                body, agent, place = c.label(), at = now, checkin = c.checkin))
         }
-        if (context.applicationContext is app.dotshermes.HermesApplication) {
-            runCatching { PlaceMessage.send(context, c.task.orEmpty(), now) }
+        if (isMenaka) {
+            runCatching { PlaceMessage.send(context, text, now, occurrence, c.checkin, c.urgent) }
                 .onFailure { android.util.Log.w("Menaka", "Could not queue location message", it) }
         }
         if (c.repeat) store.edit().putLong("fired:$id", now).commit() else remove(id)

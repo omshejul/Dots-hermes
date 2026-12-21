@@ -50,7 +50,8 @@ class PresencePolicyTest {
         assertTrue(canRunCheck(100, 101, true, true, false))
     }
     @Test fun requestOnlyMissingAccess() {
-        assertEquals(Access.entries.toList(), missingAccess(false, false, false))
+        assertEquals(listOf(Access.ALERTS, Access.DETECTION, Access.BATTERY), missingAccess(false, false, false, true))
+        assertEquals(listOf(Access.OVERLAY), missingAccess(true, true, true, true))
         assertEquals(listOf(Access.BATTERY), missingAccess(true, true, false))
         assertEquals(listOf(Access.ALERTS), missingAccess(false, true, true))
         assertTrue(missingAccess(true, true, true).isEmpty())

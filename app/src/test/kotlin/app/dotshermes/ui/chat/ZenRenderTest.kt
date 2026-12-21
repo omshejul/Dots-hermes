@@ -187,24 +187,35 @@ class ZenRenderTest {
             }
         }
         rule.mainClock.advanceTimeBy(500)
-        rule.onNodeWithText("Mark as done").assertIsDisplayed()
+        rule.onNodeWithText("Reply").assertIsDisplayed()
+        rule.onNodeWithText("Remind me in…").assertIsDisplayed()
+        rule.onNodeWithText("Mark as done").assertDoesNotExist()
         captureView(view, "due-time")
+        rule.runOnIdle {
+            item = item.copy(body = "Reminder: Call the university\nThe office closes in 40 minutes.\nCan you call now?",
+                checkin = """{"question":"Can you call now?","options":["I’ll do it","Already called"]}""")
+        }
+        rule.onNodeWithText("Already called").assertIsDisplayed()
+        captureView(view, "due-chat")
+        rule.runOnIdle { item = item.copy(group = true) }
+        rule.onNode(hasSetTextAction()).assertDoesNotExist()
         rule.onNodeWithText("In 2 hours").performClick()
         Assert.assertEquals("later", selected)
-        rule.runOnIdle { item = item.copy(group = true) }
         rule.onNodeWithText("Mark all done").performClick()
         Assert.assertEquals("done", selected)
         rule.onNodeWithText("Tomorrow").performClick()
         Assert.assertEquals("tomorrow", selected)
+        rule.onNodeWithText("Open chat").performClick()
+        Assert.assertEquals("chat", selected)
         rule.runOnIdle { item = DueReminder("second", "Pick up the drawings on your way out.", "demo", place = "Leaving Work") }
         rule.mainClock.advanceTimeBy(650)
         rule.onNodeWithText("Tomorrow").assertDoesNotExist()
         rule.onNodeWithText("Leaving Work", substring = true).assertIsDisplayed()
         captureView(view, "due-place")
-        rule.onNodeWithText("Got it").performClick()
+        rule.onNodeWithText("Reply").performClick()
+        rule.onNode(hasSetTextAction()).assertIsFocused()
+        rule.onNodeWithContentDescription("Close").performClick()
         Assert.assertEquals("close", selected)
-        rule.onNodeWithText("Open chat").performClick()
-        Assert.assertEquals("chat", selected)
     }
 
     @Test @Config(qualifiers="w320dp-h568dp-mdpi")

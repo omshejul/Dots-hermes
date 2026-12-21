@@ -11,12 +11,13 @@ internal fun nextCheck(due: Long, previous: Long, now: Long): Long? {
 internal fun canRunCheck(due: Long, now: Long, inUse: Boolean, foreground: Boolean, backgroundAllowed: Boolean) =
     inUse && (foreground || backgroundAllowed) && nextCheck(due, 0, now) == 0L
 
-internal enum class Access { ALERTS, DETECTION, BATTERY }
+internal enum class Access { ALERTS, DETECTION, BATTERY, OVERLAY }
 
-internal fun missingAccess(alerts: Boolean, enabled: Boolean, battery: Boolean) = buildList {
+internal fun missingAccess(alerts: Boolean, enabled: Boolean, battery: Boolean, offerOverlay: Boolean = false) = buildList {
     if (!alerts) add(Access.ALERTS)
     if (!enabled) add(Access.DETECTION)
     if (!battery) add(Access.BATTERY)
+    if (alerts && offerOverlay) add(Access.OVERLAY)
 }
 
 // A notification lighting up the lock screen never starts this timer.

@@ -13,14 +13,20 @@ internal fun issue(reason: String) = JSONObject().put("error", reason)
 
 internal class DeviceAccess(context: Context, private val agent: String) {
     private val prefs = context.getSharedPreferences("device-access-$agent", Context.MODE_PRIVATE)
-    // A saved false is a choice too, including settings made before first-open setup existed.
-    fun needsSetup() = options.none { prefs.contains(it) }
+    // A saved false is a choice too. On upgrade offer just the new permission.
+    fun setupOptions() = when {
+        options.none { prefs.contains(it) } -> options
+        !prefs.contains("calls") -> setOf("calls")
+        else -> emptySet()
+    }
+    fun needsSetup() = setupOptions().isNotEmpty()
 
     fun finishSetup(selected: Set<String>) {
-        if (!needsSetup()) return
+        val pending = setupOptions()
+        if (pending.isEmpty()) return
         val allowBackground = selected.any { it in backgroundSections }
         prefs.edit().apply {
-            for (key in options) putBoolean(key, key in selected && (key != "background" || allowBackground))
+            for (key in pending) putBoolean(key, key in selected && (key != "background" || allowBackground))
         }.apply()
     }
 
@@ -31,7 +37,7 @@ internal class DeviceAccess(context: Context, private val agent: String) {
         if (!enabled) {
             if (key == "status") unlocks.remove(agent)
             if (key == "screen") cancelPrompt()
-            if (!enabled("status") && !enabled("usage")) prefs.edit().remove("background").apply()
+            if (backgroundSections.none(::enabled)) prefs.edit().remove("background").apply()
         }
     }
 
@@ -59,6 +65,7 @@ internal class DeviceAccess(context: Context, private val agent: String) {
 
     suspend fun snapshot(
         app: Context, requested: Set<String>, foreground: () -> Boolean, connected: () -> Boolean,
+        args: JSONObject? = null,
     ): JSONObject {
         val out = JSONObject()
         // A picker can take time. Read the other values after the user returns.
@@ -75,6 +82,7 @@ internal class DeviceAccess(context: Context, private val agent: String) {
                         unlocks[agent]?.let { put("last_observed_unlock", it.toString()) }
                     }
                     "usage" -> app.usageSnapshot()
+                    "calls" -> app.callSnapshot(args)
                     "location" -> location ?: issue("retry_in_foreground")
                     "places" -> Places(app).summary()
                     "screen" -> if (image == null) issue("not_shared") else JSONObject().put("source", "user_selected_image")
@@ -89,6 +97,10 @@ internal class DeviceAccess(context: Context, private val agent: String) {
             if (denied != null) out.put(section, issue(denied))
             else if (section == "location" && !app.hasLocation()) out.put(section, issue("android_permission_required"))
             else if (section == "usage" && !app.hasUsageAccess()) out.put(section, issue("android_usage_access_required"))
+            else if (section == "calls" && !app.hasCallAccess()) out.put(section, issue("android_permission_required"))
+            if (section == "calls" && out.getJSONObject(section).has("error")) {
+                out.getJSONObject(section).put("status", "unknown")
+            }
             if (!out.getJSONObject(section).has("error")) {
                 if (section == "screen" && image != null) out.put("screenshot_jpeg", image)
                 prefs.edit().putLong("last-$section", System.currentTimeMillis()).apply()
@@ -111,8 +123,8 @@ internal class DeviceAccess(context: Context, private val agent: String) {
     }
 
     companion object {
-        val sections = setOf("status", "usage", "location", "places", "screen")
-        val backgroundSections = setOf("status", "usage")
+        val sections = setOf("status", "usage", "calls", "location", "places", "screen")
+        val backgroundSections = setOf("status", "usage", "calls")
         val options = sections + "background"
         private val unlocks = ConcurrentHashMap<String, Instant>()
     }

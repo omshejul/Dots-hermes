@@ -13,6 +13,7 @@ import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -47,6 +48,9 @@ class DeviceAccessUiTest {
                 Assert.assertEquals(setOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
                     (input as Array<*>).toSet())
                 launches += "location"
+            } else if (contract is RequestPermission) {
+                Assert.assertEquals(Manifest.permission.READ_CALL_LOG, input)
+                launches += "calls"
             } else {
                 val intent = contract.createIntent(app, input)
                 Assert.assertEquals(Settings.ACTION_USAGE_ACCESS_SETTINGS, intent.action)
@@ -96,7 +100,7 @@ class DeviceAccessUiTest {
             registry.dispatchResult(pending, Activity.RESULT_CANCELED, null)
         }
         rule.onNodeWithText("Device access").assertDoesNotExist()
-        Assert.assertTrue(DeviceAccess.options.all(access::enabled))
+        Assert.assertEquals(listOf("calls"), DeviceAccess.options.filterNot(access::enabled))
         Assert.assertFalse(access.needsSetup())
         Assert.assertEquals(2, launches.size)
     }
@@ -111,10 +115,52 @@ class DeviceAccessUiTest {
     }
 
     @Test fun existingAndroidGrantsNeedOnlyConfirmation() {
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CALL_LOG)
         setup(granted = true)
         rule.onNodeWithText("Allow selected").performClick()
         Assert.assertTrue(launches.isEmpty())
-        Assert.assertTrue(DeviceAccess.options.all(access::enabled))
+        Assert.assertEquals(listOf("calls"), DeviceAccess.options.filterNot(access::enabled))
+    }
+
+    @Test fun callChecksNeedExplicitSelectionAndAndroidGrant() {
+        setup(granted = true)
+        rule.onNodeWithText("Call checks").performScrollTo().performClick()
+        rule.onNodeWithText("Allow selected").performClick()
+        Assert.assertEquals(listOf("calls"), launches)
+        Assert.assertFalse(access.enabled("calls"))
+        rule.runOnIdle {
+            shadowOf(app).grantPermissions(Manifest.permission.READ_CALL_LOG)
+            registry.dispatchResult(pending, true)
+        }
+        Assert.assertTrue(access.enabled("calls"))
+        Assert.assertFalse(access.needsSetup())
+    }
+
+    @Test fun upgradeOffersOnlyCallChecksOnceAndKeepsExistingGrantsOnDenial() {
+        access.set("status", true)
+        access.set("background", true)
+        val restoration = setup()
+        rule.onNodeWithText("Phone status").assertDoesNotExist()
+        rule.onNodeWithText("even when locked", substring = true).assertExists()
+        Assert.assertTrue(launches.isEmpty())
+        rule.onNodeWithText("Allow").performClick()
+        Assert.assertEquals(listOf("calls"), launches)
+        rule.runOnIdle { registry.dispatchResult(pending, false) }
+        restoration.emulateSavedInstanceStateRestore()
+        rule.onNodeWithText("Allow call checks?").assertDoesNotExist()
+        Assert.assertEquals(setOf("status", "background"), DeviceAccess.options.filter(access::enabled).toSet())
+        Assert.assertFalse(access.needsSetup())
+    }
+
+    @Test fun callChecksCanBeEnabledInSettingsAfterDecliningSetup() {
+        access.finishSetup(emptySet())
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CALL_LOG)
+        rule.setContent { DotsTheme(DotPalettes.Sky) { DeviceAccessDialog("demo") {} } }
+        rule.onNodeWithText("Call checks").performScrollTo().performClick()
+        Assert.assertTrue(access.enabled("calls"))
+        Assert.assertFalse(access.enabled("background"))
+        rule.onNodeWithText("Call checks").performScrollTo().performClick()
+        Assert.assertFalse(access.enabled("calls"))
     }
 
     @Test fun uncheckedOptionsStayOffAndDoNotRequestPermissions() {
@@ -133,7 +179,7 @@ class DeviceAccessUiTest {
         rule.runOnIdle { registry.dispatchResult(pending, emptyMap<String, Boolean>()) }
         rule.runOnIdle { registry.dispatchResult(pending, Activity.RESULT_OK, null) }
         rule.onNodeWithText("Device access").assertDoesNotExist()
-        Assert.assertEquals(setOf("usage", "location"), DeviceAccess.options.filterNot(access::enabled).toSet())
+        Assert.assertEquals(setOf("usage", "location", "calls"), DeviceAccess.options.filterNot(access::enabled).toSet())
         Assert.assertFalse(access.needsSetup())
     }
 
