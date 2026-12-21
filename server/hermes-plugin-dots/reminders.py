@@ -632,13 +632,18 @@ class Reminders:
         await self.sync()
         return {"ok": True}
 
-    def _record(self, ident, title, body, now, explicit):
+    def _record(self, ident, title, body, now, explicit, *, battery=False):
         batch = uuid.uuid4().hex
         description, prompt = self.db.execute("SELECT description,checkin FROM tasks WHERE id=?", (ident,)).fetchone()
-        commitments.handed_off(self.db, ident, title, now, True)
-        self.db.execute("UPDATE tasks SET batch=?,last=?,next=NULL,tries=tries+1,explicit=0 WHERE id=?",
-                        (batch, now, ident))
-        self.db.execute("INSERT INTO nudges VALUES(?,?,?)", (batch, now, int(not explicit)))
+        if battery:
+            # Keep the daily receipt. A later snooze belongs to the owner.
+            self.db.execute("UPDATE planned SET task=NULL WHERE source GLOB 'battery:*' AND task=?", (ident,))
+        else:
+            commitments.handed_off(self.db, ident, title, now, True)
+        # Preserve exact on battery checks so startup cannot turn them into open commitments.
+        self.db.execute("UPDATE tasks SET batch=?,last=?,next=NULL,tries=tries+1,explicit=? WHERE id=?",
+                        (batch, now, int(battery), ident))
+        self.db.execute("INSERT INTO nudges VALUES(?,?,?)", (batch, now, int(battery or not explicit)))
         self.db.execute("DELETE FROM nudges WHERE sent<?", (now - 7 * 86400,))
         return self.hist.add(dict(type="message", id=batch, reminder=True, role="agent", chat="owner",
                                   text=reminder_text(body, description, prompt), checkin=prompt, ts=now*1000, final=True))
@@ -663,9 +668,16 @@ class Reminders:
     async def tick(self, opportunity):
         now = int(time.time())
         rollover(self.db, now)
+        pending = self._battery_plans()
+        for ident, sent in pending.items():
+            if not 0 <= now - sent <= 900:
+                with self._transaction():
+                    self._discard_battery(ident)
         for ident, title, desc, due, q, period in self.db.execute(
             "SELECT id,title,description,due,checkin,period FROM tasks WHERE urgent=1 AND batch IS NULL AND due<=?", (now,)
         ).fetchall():
+            if ident in pending:
+                continue
             batch = f"alarm-{ident}-{due}"
             with self._transaction():
                 if not self.db.execute("UPDATE tasks SET batch=?,last=? WHERE id=? AND due=? AND urgent=1 AND batch IS NULL",
@@ -688,14 +700,19 @@ class Reminders:
         # One notification and one action target per reminder. Prefer exact times, then priority.
         task = min(ready, key=lambda r: (not r[4], r[1], r[0]))
         _, _, ident, title, explicit, _ = task
+        battery = ident in pending
         recent = self.hist.page("owner", None, 20)[0]
         messages = [m for m in recent if m.get("type") == "message"]
         if messages and now - messages[-1].get("ts", 0) / 1000 < (
-            15 if explicit else 180
+            15 if explicit and not battery else 180
         ):
             return
         body = "Reminder: " + title
-        if not explicit:
+        if battery:
+            version = self.hist.seq
+            valid = await self._battery_low()
+            now = int(time.time())
+        elif not explicit:
             from .heartbeat import allowed
 
             version = self.hist.seq
@@ -716,11 +733,19 @@ class Reminders:
         with self._transaction():
             if task not in schedule(self.db, now) or task[0] > now:
                 return
+            if battery:
+                if self._battery_plans().get(ident) != pending[ident]:
+                    return
+                if not valid or not 0 <= now - pending[ident] <= 900:
+                    self._discard_battery(ident)
+                    return
+                if self.busy() or version != self.hist.seq:
+                    return
             if body.strip().upper() == "SKIP":
                 commitments.handed_off(self.db, ident, title, now, False)
                 self.db.execute("UPDATE tasks SET next=NULL WHERE id=?", (ident,))
                 return
-            event = self._record(ident, title, body, now, explicit)
+            event = self._record(ident, title, body, now, explicit, battery=battery)
         await self._deliver(event)
 
 
