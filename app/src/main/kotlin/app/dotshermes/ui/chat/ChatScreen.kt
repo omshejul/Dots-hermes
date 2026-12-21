@@ -792,7 +792,11 @@ fun ChatScreen(
                 }
             },
         )
-        ChatBrowser(nav, messages, state.agentName, attachments, cursor, more, online, onLoadOlder)
+        val search = repo?.chatSearch?.takeIf {
+            activeChat == MAIN_CHAT && state.room.isEmpty() &&
+                agent?.let(AppContainer.agents.store::get)?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL
+        }
+        key(nav) { ChatBrowser(nav, messages, state.agentName, attachments, cursor, more, online, onLoadOlder, search) }
         menu?.let { target ->
             val owner = agent
             val seq = target.message.seq

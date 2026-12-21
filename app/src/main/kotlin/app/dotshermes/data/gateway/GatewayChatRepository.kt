@@ -150,6 +150,11 @@ class GatewayChatRepository(
     internal val replyExpressions = _replyExpressions.asSharedFlow()
 
     internal val receipts = app.dotshermes.push.ChatReceipts(context, localAgent, scope)
+    internal val chatSearch = ChatSearch(receipts.hidden) { frame ->
+        !retired && shown && foreground && _activeChat.value == MAIN_CHAT &&
+            config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL &&
+            (_connection.value as? ConnectionState.Connected)?.online == true && socket?.send(frame) == true
+    }
     override val messages: StateFlow<List<ChatMessage>> =
         combine(chats, _activeChat, receipts.hidden) { all, chat, hidden ->
             val rows = all[chat]?.messages.orEmpty()
@@ -275,6 +280,7 @@ class GatewayChatRepository(
 
     internal fun forget(link: GatewayConfig) {
         retired = true
+        chatSearch.reset()
         previews.forget()
         scope.launch(serial) {
             expireTickets(clear = true)
@@ -322,6 +328,7 @@ class GatewayChatRepository(
 
     private fun resetChats() {
         previews.reset()
+        chatSearch.reset()
         chats.value = mapOf(MAIN_CHAT to ChatData())
         _activeChat.value = MAIN_CHAT
         _dots.value = emptyList()
@@ -942,6 +949,7 @@ class GatewayChatRepository(
             try {
                 val frame = JSONObject(text)
                 if (frame.optString("type") == "link_preview") previews.receive(frame)
+                else if (frame.optString("type") == "chat_search") chatSearch.receive(frame)
                 else if (frame.optString("type") == "device_request") deviceInfo(webSocket, frame)
                 else scope.launch(serial) {
                     if (webSocket !== socket || retired) return@launch
@@ -981,6 +989,7 @@ class GatewayChatRepository(
 
     /** Coupure : échec de la première connexion, ou reconnexion avec backoff sans quitter le chat. */
     private fun onDropped(reason: String?, tokenRefused: Boolean = false) {
+        chatSearch.reset()
         consent?.result?.complete(false)
         DraftReview.pending.value?.takeIf { it.agent == localAgent }?.cancel()
         socket = null
@@ -1265,6 +1274,7 @@ class GatewayChatRepository(
             "main_cleared" -> {
                 val result = frame.optString("result")
                 if (result == "ok") {
+                    chatSearch.reset()
                     liveReplyId = null
                     expireTickets(clear = true)
                     lastSeq = maxOf(lastSeq, frame.getLong("seq"))
@@ -1386,6 +1396,7 @@ class GatewayChatRepository(
         onDots(GatewayProtocol.toDots(frame.optJSONArray("dots")))
         confirmed(replayed)
         if (frame.optBoolean("reset")) {
+            chatSearch.reset()
             expireTickets(clearedThrough = frame.optLong("reset_seq"))
             // Nouvelle fenêtre (première connexion ou trop de retard) : le dot principal repart de sa page
             // la plus récente, les sous-dots rechargeront la leur à l'ouverture. On garde le non-envoyé.

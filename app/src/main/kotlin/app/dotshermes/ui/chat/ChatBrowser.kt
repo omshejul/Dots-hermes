@@ -6,6 +6,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import app.dotshermes.data.gateway.ChatSearch
+import app.dotshermes.data.gateway.Refinement
+import app.dotshermes.data.gateway.SearchResults
+import app.dotshermes.ui.theme.readableAccent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
@@ -51,6 +59,7 @@ import java.time.LocalDate
 internal fun ChatBrowser(
     nav: ChatNavigation, messages: List<ChatMessage>, agent: String, attachments: AttachmentControls?,
     cursor: Long?, more: Boolean, online: Boolean, onLoadOlder: () -> Unit,
+    search: ChatSearch? = null,
 ) {
     val filter = nav.browser ?: return
     val context = LocalContext.current
@@ -68,7 +77,25 @@ internal fun ChatBrowser(
     val media = filter == ChatFilter.Media
     val dayFilter = date
     val needle = query
-    val results = key(filter, needle, dayFilter, pins, stars) {
+    val ai = search?.takeIf { filter == ChatFilter.All }
+    val hidden = ai?.hidden?.collectAsState()?.value
+    val revision = ai?.revision?.collectAsState()?.value
+    val session = remember(ai, hidden, revision, date, online) { SearchSession() }
+    val canSubmit = ai != null && online && query.isNotBlank() && query.length <= 500
+    fun edit(value: String) {
+        session.clearResult()
+        query = value
+    }
+    val submitted = session.submitted
+    LaunchedEffect(session, submitted) {
+        if (submitted != null && ai != null) {
+            session.complete(ai.find(submitted, dayFilter, session.previous))
+        }
+    }
+    val ranked = session.ranked
+    val results = if (ranked != null) {
+        remember(ranked) { ranked.messages.map { ChatHit(it) } }
+    } else key(filter, needle, dayFilter, pins, stars) {
         val hits by produceState<List<ChatHit>?>(null, messages) {
             value = withContext(Dispatchers.Default) { messages.searchChat(filter, needle, dayFilter, pins, stars) }
         }
@@ -78,7 +105,7 @@ internal fun ChatBrowser(
             hits?.filter { current[it.message.id] == it.message }
         }
     }
-    val remaining = more && when (filter) {
+    val remaining = ranked == null && !session.busy && more && when (filter) {
         ChatFilter.Pinned -> !messages.mapTo(hashSetOf()) { it.reference }.containsAll(pins)
         ChatFilter.Starred -> !messages.mapTo(hashSetOf()) { it.reference }.containsAll(stars)
         else -> true
@@ -103,21 +130,28 @@ internal fun ChatBrowser(
 
     fun close() { nav.browser = null }
     Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val keyboard = LocalSoftwareKeyboardController.current
+        fun submit() {
+            keyboard?.hide()
+            if (canSubmit && !session.busy && session.ranked == null) session.submit(query.trim())
+        }
         Column(Modifier.fillMaxSize().background(Ink.Surface).systemBarsPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(::close) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Close search", tint = Ink.Primary) }
-                BasicTextField(query, { query = it }, singleLine = true,
+                BasicTextField(query, ::edit, singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { submit() }),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink.Primary),
                     cursorBrush = SolidColor(Ink.Primary),
                     modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Search messages" }
                         .background(Ink.Fill, RoundedCornerShape(16.dp)).padding(horizontal = 14.dp, vertical = 12.dp),
                     decorationBox = { field ->
                         Box {
-                            if (query.isEmpty()) Text("Search messages", color = Ink.Secondary, maxLines = 1)
+                            if (query.isEmpty()) Text(if (session.previous.queries.isNotEmpty()) "Refine search" else "Search messages", color = Ink.Secondary, maxLines = 1)
                             field()
                         }
                     })
-                if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Rounded.Close, "Clear search", tint = Ink.Primary) }
+                if (query.isNotEmpty()) IconButton({ edit(""); session.previous = Refinement() }) { Icon(Icons.Rounded.Close, "Clear search", tint = Ink.Primary) }
                 IconButton({ picking = true }) { Icon(Icons.Rounded.DateRange, "Filter by date", tint = Ink.Primary) }
             }
             LaunchedEffect(Unit) { if (filter == ChatFilter.All) focus.requestFocus() }
@@ -150,12 +184,31 @@ internal fun ChatBrowser(
                             .padding(horizontal = 10.dp, vertical = 10.dp))
                 }
             }
-            val grid = key(filter, query, date) { rememberLazyGridState() }
+            if (ai != null) {
+                SearchOptions(session, query, online, ::submit, refine = {
+                    session.previous = Refinement((session.previous.queries + query.trim()).takeLast(3),
+                        ranked?.messages?.firstOrNull()?.seq)
+                    edit("")
+                    focus.requestFocus()
+                    keyboard?.show()
+                })
+            }
+            val grid = key(filter, query, date, ranked) { rememberLazyGridState() }
             LazyVerticalGrid(if (media) GridCells.Adaptive(130.dp) else GridCells.Fixed(1),
                 state = grid, contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
+                if (ranked != null && ranked.answer.isNotBlank()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                            .background(Ink.Fill).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(ranked.answer, color = Ink.Primary, style = MaterialTheme.typography.bodyLarge)
+                            Text(if (ranked.sources == 1) "AI answer from 1 message" else "AI answer from ${ranked.sources} messages",
+                                style = MaterialTheme.typography.labelMedium, color = Ink.Secondary)
+                        }
+                    }
+                }
                 if (results != null) {
-                    items(results, key = { it.key }) { hit ->
+                    itemsIndexed(results, key = { _, hit -> hit.key }) { index, hit ->
                         val message = hit.message
                         val jump = { nav.jump(message.reference) }
                         val canOpen = hit.url != null || (media || filter == ChatFilter.Files) && attachments != null
@@ -163,7 +216,8 @@ internal fun ChatBrowser(
                         if (media) {
                             MediaResult(message, attachments, thumbnails, loading == message.id, activate, jump)
                         } else {
-                            SearchResult(hit, query, agent, canOpen, loading == message.id, activate, jump)
+                            SearchResult(hit, query, agent, canOpen, loading == message.id, activate, jump,
+                                source = ranked != null && index < ranked.sources)
                         }
                     }
                     if (remaining) item(span = { GridItemSpan(maxLineSpan) }) {
@@ -179,8 +233,8 @@ internal fun ChatBrowser(
                         }
                         if (stalled) TextButton({ stalled = false }) { Text("Retry older messages") }
                         else Text("Looking through older messages…", Modifier.padding(14.dp), color = Ink.Secondary)
-                    } else if (results.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text("No matching messages", Modifier.padding(14.dp), color = Ink.Primary)
+                    } else if (results.isEmpty() && !session.busy) item(span = { GridItemSpan(maxLineSpan) }) {
+                        Text(if (ranked != null) "No close matches. Try another detail." else "No matching messages", Modifier.padding(14.dp), color = Ink.Primary)
                     }
                 }
             }
@@ -237,8 +291,10 @@ private fun MediaResult(
 @Composable
 private fun SearchResult(
     hit: ChatHit, query: String, agent: String, canOpen: Boolean, loading: Boolean, activate: () -> Unit, jump: () -> Unit,
+    source: Boolean,
 ) {
     val message = hit.message
+    val label = if (source) "Source · " else ""
     val who = if (message.sender == Sender.User) "You" else message.speakerName ?: agent
     val text = hit.url ?: message.summary().orEmpty()
     val snippet = remember(text, query) {
@@ -260,11 +316,85 @@ private fun SearchResult(
         if (canOpen) Icon(if (hit.url != null) Icons.Rounded.Link else Icons.AutoMirrored.Rounded.InsertDriveFile,
             null, Modifier.padding(end = 10.dp), tint = Ink.Primary)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("$who · ${formatDate(message.sentAt, "dMMMyjm")}", color = Ink.Secondary, maxLines = 1,
+            Text("$label$who · ${formatDate(message.sentAt, "dMMMyjm")}",
+                color = if (source) LocalDotPalette.current.base.readableAccent(Ink.dark) else Ink.Secondary, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
             Text(snippet, color = Ink.Primary, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
         if (loading) CircularProgressIndicator(Modifier.size(20.dp))
         if (canOpen) JumpButton(jump)
+    }
+}
+
+private class SearchSession {
+    var previous by mutableStateOf(Refinement())
+    var submitted by mutableStateOf<String?>(null)
+    var ranked by mutableStateOf<SearchResults?>(null)
+    var failed by mutableStateOf(false)
+    val busy get() = submitted != null && ranked == null && !failed
+
+    fun clearResult() {
+        submitted = null
+        ranked = null
+        failed = false
+    }
+
+    fun submit(query: String) {
+        clearResult()
+        submitted = query
+    }
+
+    fun complete(result: SearchResults?) {
+        ranked = result
+        failed = result == null
+        if (failed) submitted = null
+    }
+}
+
+@Composable
+private fun SearchOptions(
+    session: SearchSession, query: String, online: Boolean, submit: () -> Unit, refine: () -> Unit,
+) {
+    val previous = session.previous.queries.lastOrNull()
+    val accent = LocalDotPalette.current.base.readableAccent(Ink.dark)
+    if (previous != null) {
+        InputChip(selected = true, label = { Text(previous, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            onClick = { session.clearResult(); session.previous = Refinement() },
+            modifier = Modifier.padding(horizontal = 14.dp),
+            trailingIcon = { Icon(Icons.Rounded.Close, "Clear previous search", Modifier.size(17.dp)) })
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 44.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        when {
+            session.busy -> {
+                CircularProgressIndicator(Modifier.size(16.dp), color = accent, strokeWidth = 2.dp)
+                Text("Searching by meaning…", color = Ink.Primary, modifier = Modifier.weight(1f))
+                TextButton(onClick = session::clearResult) { Text("Cancel", color = accent) }
+            }
+            session.ranked != null -> {
+                TextButton(onClick = refine) { Text("Refine search", color = accent) }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = session::clearResult) { Text("Exact matches", color = Ink.Primary) }
+            }
+            !online || query.isBlank() || query.length > 500 -> {
+                Text(when {
+                    !online -> "Offline · Searching saved messages"
+                    query.length > 500 -> "Shorten your search to use AI"
+                    previous != null -> "Try “the one before that”"
+                    else -> "Type a keyword or ask a question"
+                }, style = MaterialTheme.typography.bodySmall, color = Ink.Secondary)
+            }
+            else -> {
+                if (session.failed) {
+                    Text("AI unavailable. Showing exact matches.", color = Ink.Primary,
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                }
+                TextButton(onClick = submit) {
+                    Icon(Icons.Rounded.Search, null, tint = accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (session.failed) "Retry" else "Search with AI", color = accent)
+                }
+            }
+        }
     }
 }
