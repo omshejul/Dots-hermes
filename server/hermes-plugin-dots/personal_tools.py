@@ -285,8 +285,9 @@ def phone_reminder(action: Literal["list", "add", "later", "done", "cancel", "fo
                    mode: Literal["phone_use", "time", "both", "review", "none"] | None = None,
                    state: Literal["pending", "in_progress", "postponed", "waiting", "completed", "no_longer_relevant"] | None = None,
                    second: str = "", requested_check: bool = False, call_number: str = "",
-                   wake_up: bool = False, sleep_from: str = "", priority: int = 1) -> dict:
+                   wake_up: bool = False, sleep_from: str = "", priority: int = 1, voice_call: bool = False) -> dict:
     """Use add with a short title and optional description. Use ISO datetime in IST for add/later, or at="now" for an immediate non-ringing add. The reminder appears in chat, so don't send it again. Use returned id for changes. Verify scheduled, explicit, at, urgent and repeat. Treat ordinary times as targets. Use priority 2 for time-sensitive adds, 1 normally, 0 for flexible ones. Allow at least five minutes after waking and between reminders. Check postponed_until. List only to find items or resolve uncertainty.
+    Set voice_call=true on one-off add to call her in Menaka when requested or when an important ignored reminder merits interrupting her. Never for third parties, alarms or routine nudges. A missed call leaves one private chat message.
     When useful include a question and 2-4 short reply options in her language. These are ordinary replies. Dismissal, Stop and “I’ll do it” do not establish completion. Decide whether to track or follow up from her reply.
     Use urgent=true only for explicitly urgent or ringing alarms. Supply a task-specific question and options for after Stop. For recurring alarms use repeat=daily or weekly and the next future IST occurrence. Stop ends one occurrence, cancel removes the series and later shifts the series.
     For “wake me” add urgent=true and wake_up=true. Earlier reminders wait until a few minutes after wake-up. Check sleep_from and at. Optional sleep_from is an explicit bedtime (ISO or now, within 12 hours before waking). If she says she's up early use action awake to release held reminders without cancelling her alarm. Mention postponed_until if an alert will wait.
@@ -300,10 +301,10 @@ def phone_reminder(action: Literal["list", "add", "later", "done", "cancel", "fo
     if action == "add" and at == "now":
         if urgent or repeat != "once" or wake_up or sleep_from:
             raise ValueError("An alarm needs a future time")
-        return _request(dict(tool="remind_now", title=title, description=description, question=question, options=options))
+        return _request(dict(tool="remind_now", **({"voice_call": True} if voice_call else {}), title=title, description=description, question=question, options=options))
     if action in ("add", "later") and len(at) <= 10:
         raise ValueError("A reminder needs a time")
-    args = dict(action=action, title=title, at=at, id=id, explicit=True, urgent=urgent, description=description, question=question, options=options, repeat=repeat, mode=mode, state=state, second=second, requested_check=requested_check, call_number=call_number, wake_up=wake_up, sleep_from=sleep_from, priority=priority)
+    args = dict(action=action, title=title, at=at, id=id, explicit=True, urgent=urgent, description=description, question=question, options=options, repeat=repeat, mode=mode, state=state, second=second, requested_check=requested_check, call_number=call_number, wake_up=wake_up, sleep_from=sleep_from, priority=priority, voice_call=voice_call)
     return json.loads(command(args, HOME / ".hermes"))
 
 

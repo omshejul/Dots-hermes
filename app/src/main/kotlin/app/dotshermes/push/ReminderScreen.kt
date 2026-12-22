@@ -49,6 +49,10 @@ import java.util.Locale
 internal fun ReminderScreen(item: DueReminder, look: DotAppearance, action: (String) -> Unit) {
     val context = LocalContext.current
     key(item.agent, item.id) {
+        if (item.voiceCall) {
+            IncomingReminder(item, look, action)
+            return@key
+        }
         ReminderChat(item, look, { item.reply(it) },
             { until, label -> item.snooze(context, until, label) },
             record = { kind ->
@@ -294,6 +298,50 @@ private fun SnoozeRow(label: String, time: String?, color: Color, click: () -> U
                 fontWeight = FontWeight.Medium, color = color)
             if (time == null) Icon(Icons.Outlined.ChevronRight, null, tint = color)
             else Text(time, color = Ink.Primary.copy(alpha = .72f), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun IncomingReminder(item: DueReminder, look: DotAppearance, action: (String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(item) {
+        delay(item.ringRemaining())
+        action("close")
+    }
+    BackHandler { action("decline") }
+    Column(Modifier.fillMaxSize().background(Brush.radialGradient(
+        listOf(look.palette.base.copy(alpha = .45f).compositeOver(Color.Black), Color(0xff110e14))))
+        .safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.weight(1f))
+        Text("Incoming voice call", color = Color.White.copy(alpha = .74f))
+        Spacer(Modifier.height(30.dp))
+        MenakaAvatar(look.palette, Modifier.size(136.dp))
+        Text(look.displayName, Modifier.padding(top = 20.dp), fontSize = 34.sp, color = Color.White)
+        Spacer(Modifier.weight(1f))
+        TextButton(enabled = !busy, onClick = {
+            busy = true
+            scope.launch {
+                if (runCatching { item.snooze(context, System.currentTimeMillis() + 600_000, "Call me in 10 minutes") }
+                        .getOrDefault(false)) action("close") else busy = false
+            }
+        }) { Text("Snooze 10 min", color = Color.White) }
+        Row(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalArrangement = Arrangement.SpaceAround) {
+            for (answer in listOf(false, true)) {
+                val label = if (answer) "Answer" else "Decline"
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    FilledIconButton(onClick = { action(if (answer) "answer" else "decline") },
+                        enabled = !busy, modifier = Modifier.size(68.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = if (answer) Color(0xff168755) else Color(0xffd93449))) {
+                        Icon(if (answer) Icons.Outlined.Call else Icons.Outlined.CallEnd, label, tint = Color.White)
+                    }
+                    Text(label, Modifier.padding(top = 10.dp), color = Color.White)
+                }
+            }
         }
     }
 }

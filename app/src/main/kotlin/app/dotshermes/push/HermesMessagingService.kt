@@ -45,7 +45,7 @@ class HermesMessagingService : FirebaseMessagingService() {
             }
             DueReminders.deliver(this, DueReminder(id, body, agent, kind == "reminder_group",
                 at = message.data["ts"]?.toLongOrNull() ?: System.currentTimeMillis(),
-                checkin = message.data["checkin"].orEmpty()))
+                checkin = if (kind == "reminder_call") "voice_call" else message.data["checkin"].orEmpty()))
             return
         }
         val seq = message.data["seq"]?.toLongOrNull()

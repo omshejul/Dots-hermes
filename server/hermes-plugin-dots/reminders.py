@@ -39,6 +39,7 @@ SCHEMA = {
             "call_number": {"type": "string", "description": "For follow_up or track on a call, a verified E.164 number to check before asking."},
             "mode": {"type": "string", "enum": ["phone_use","time","both","review","none"],
                      "description": "For track or follow_up. Use at for the timed check, or optional expiry for phone_use. Both allows an earlier phone check at least 15 minutes before at."},
+            "voice_call": {"type": "boolean", "description": "One-off in-app voice call to the owner only, using add without urgent."},
             "urgent": {"type": "boolean", "default": False},
             "wake_up": {"type": "boolean", "description": "Only for a requested wake-up alarm. Holds ordinary reminders during sleep. Use action awake when she says she's up early."},
             "sleep_from": {"type": "string", "description": "Optional explicit bedtime for wake_up, ISO datetime or now, up to 12 hours before the alarm."},
@@ -69,6 +70,8 @@ def init(db):
         from . import initiative
         initiative.init(db)
     columns = {r[1] for r in db.execute("PRAGMA table_info(tasks)")}
+    if "voice_call" not in columns:
+        db.execute("ALTER TABLE tasks ADD COLUMN voice_call INTEGER NOT NULL DEFAULT 0")
     if "period" not in columns:
         db.execute("ALTER TABLE tasks ADD COLUMN period INTEGER NOT NULL DEFAULT 0")
     if "urgent" not in columns:
@@ -352,6 +355,9 @@ def manage(db, args):
         if not 0 < len(title) <= 120:
             raise ValueError("Use a short title")
         urgent = args.get("urgent") is True
+        call = args.get("voice_call") is True
+        if call and (urgent or not explicit):
+            raise ValueError("Voice calls require an explicit one-off time without an alarm")
         if urgent and (len(args["at"]) <= 10 or due <= now):
             raise ValueError("An alarm needs a future time")
         period = PERIOD.get(args.get("repeat","once"))
@@ -390,6 +396,8 @@ def manage(db, args):
             if wake and existing_due == due:
                 saved |= db.execute("""UPDATE tasks SET wake_span=? WHERE id=? AND urgent=1
                                        AND wake_span IS NULL AND batch IS NULL""", (span, ident)).rowcount
+        if call:
+            db.execute("UPDATE tasks SET voice_call=1 WHERE id=? AND urgent=0 AND next IS NOT NULL", (ident,))
         if saved:
             _task_outcome(db, ident, action, previous)
         rollover(db, now)
@@ -398,7 +406,10 @@ def manage(db, args):
             (ident,),
         ).fetchone()
         times = {row[2]: row[0] for row in schedule(db, now)} if scheduled and not urgent else {}
-        return dict(_task(*item, times=times),
+        if call:
+            if not db.execute("SELECT 1 FROM tasks WHERE id=? AND voice_call=1 AND next IS NOT NULL", (ident,)).fetchone():
+                raise ValueError("Existing reminder cannot be converted into a call")
+        return dict(_task(*item, times=times), **({"voice_call": True} if call else {}),
                     status="saved" if saved else "matched", scheduled=bool(scheduled))
     previous = _before(db, args.get("id"))
     if action == "done":
@@ -698,6 +709,7 @@ class Reminders:
     async def run(self):
         while True:
             try:
+                await self.expire_calls()
                 await self.flush_actions()
                 await self.sync()
                 try:
@@ -743,7 +755,10 @@ class Reminders:
             if not now < until < 253402300800000:
                 return {"ok": False}
             due = until // 1000
-            source = self.hist.get(batch)
+            if self.db.execute("UPDATE tasks SET voice_call=1 WHERE batch=? AND voice_call=2", (batch,)).rowcount:
+                source = dict(type="message", role="agent", chat="owner", reminder=True)
+            else:
+                source = self.hist.get(batch)
             if not source and batch.startswith("place-"):
                 return {"ok": False, "retry": True}
             if (not source or source.get("type") != "message" or source.get("role") != "agent"
@@ -784,10 +799,39 @@ class Reminders:
                         (batch, now, int(battery), ident))
         self.db.execute("INSERT INTO nudges VALUES(?,?,?)", (batch, now, int(battery or not explicit)))
         self.db.execute("DELETE FROM nudges WHERE sent<?", (now - 7 * 86400,))
+        if self.db.execute("UPDATE tasks SET voice_call=2 WHERE id=? AND voice_call=1", (ident,)).rowcount:
+            return dict(type="voice_call", id=batch, text=reminder_text(title, description, ""), ts=now*1000)
         return self.hist.add(dict(type="message", id=batch, reminder=True, role="agent", chat="owner",
                                   text=reminder_text(body, description, prompt), checkin=prompt, ts=now*1000, final=True))
 
+    async def expire_calls(self):
+        # The same task row survives gateway restarts. Only the winning transition posts a message.
+        for batch, in self.db.execute("SELECT batch FROM tasks WHERE voice_call=2 AND last<=?", (int(time.time())-50,)).fetchall():
+            await self.call_result(dict(batch=batch, action="missed"))
+
+    async def call_result(self, frame):
+        batch = frame.get("batch")
+        if not isinstance(batch, str) or not re.fullmatch("[a-f0-9]{32}", batch):
+            return False
+        with self._transaction():
+            row = self.db.execute("SELECT title,description FROM tasks WHERE batch=? AND voice_call=2", (batch,)).fetchone()
+            if not row:
+                return True
+            self.db.execute("UPDATE tasks SET voice_call=0 WHERE batch=?", (batch,))
+            if frame["action"] == "answered":
+                return True
+            message = self.hist.add(dict(type="message", id=batch, role="agent", chat="owner",
+                text="I called to remind you about this: " + reminder_text(*row, ""),
+                ts=int(time.time()*1000), final=True))
+        await self.a._push(message)
+        self.a._notify("message", batch, message["text"])
+        return True
+
     async def _deliver(self, event):
+        if event["type"] == "voice_call":
+            await self.a._push(event)
+            self.a._notify("reminder_call", event["id"], event["text"])
+            return
         # The live frame alone may open the reminder UI. Replays only restore the chat.
         await self.a._push(dict(event, reminder_group=False))
         self.a._notify("reminder", event["id"], event["text"])
@@ -800,8 +844,12 @@ class Reminders:
         with self._transaction():
             ident = _one_shot(self.db, title, now, args.get("description", "").strip()[:500],
                               checkin(args.get("question"), args.get("options")))
+            if args.get("voice_call") is True:
+                self.db.execute("UPDATE tasks SET voice_call=1 WHERE id=?", (ident,))
             event = self._record(ident, title, "Reminder: " + title, now, True)
         await self._deliver(event)
+        if event["type"] == "voice_call":
+            return {"status": "calling", "id": ident}
         return {"status": "sent", "id": ident, "instruction": "Already posted in chat. Do not repeat it."}
 
     async def tick(self, opportunity):

@@ -30,6 +30,8 @@ internal data class DueReminder(
     val id: String, val body: String, val agent: String, val group: Boolean = false,
     val place: String = "", val at: Long = System.currentTimeMillis(), val checkin: String = ""
 ) {
+    val voiceCall get() = checkin == "voice_call" && !group && place.isEmpty()
+    fun ringRemaining() = (at + 35_000 - System.currentTimeMillis()).coerceIn(0, 35_000)
     val tag get() = "$agent/$id"
 
     fun intent(context: Context) = Intent(context, ReminderActivity::class.java)
@@ -43,6 +45,13 @@ internal data class DueReminder(
     fun act(context: Context, action: String) {
         DueReminders.clear(this)
         context.getSystemService(NotificationManager::class.java).cancel(tag, 4)
+        if (voiceCall) {
+            if (ringRemaining() == 0L) return
+            if (action == "answer") {
+                context.startActivity(app.dotshermes.voice.VoiceCallActivity.intent(context, body, agent).putExtra("batch", id))
+            } else if (action == "decline") ReminderWorker.enqueue(context, agent, id, "declined")
+            return
+        }
         if (action == "chat") {
             context.startActivity(Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -66,6 +75,8 @@ internal object DueReminders {
             QuietReminders.released(context, item)
             return
         }
+        if (item.voiceCall && (item.ringRemaining() == 0L || Alarms.current.value != null ||
+            context.getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL)) return
         if (QuietReminders.hold(context, item, retryAt)) return
         val old = seen.all
         seen.edit().apply {

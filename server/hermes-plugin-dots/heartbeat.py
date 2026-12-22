@@ -521,6 +521,9 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
                 continue
             db.execute("INSERT INTO tasks(id,title,due,priority,explicit,next,checkin) VALUES(?,?,?,1,1,?,?)",
                        (ident,title,due,due,checkin(item.get("question"), item.get("options"))))
+            if (item.get("voice_call") is True and source.startswith(("task:", "event:"))
+                    and 9 <= datetime.fromtimestamp(due, IST).hour < 20 and due <= now + 3600):
+                db.execute("UPDATE tasks SET voice_call=1 WHERE id=?", (ident,))
             if source.startswith("delegated:"):
                 db.execute("INSERT OR IGNORE INTO heartbeat_seen VALUES (?,?)", (source.split(":",1)[1], now))
         except Exception:

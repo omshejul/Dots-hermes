@@ -18,6 +18,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Messages vocaux : demandée au premier appui sur le micro. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- QR scanner and optional camera attachments. Requested only on use. -->
@@ -69,6 +70,8 @@
         <meta-data android:name="google_analytics_default_allow_ad_personalization_signals" android:value="false" />
         <meta-data android:name="google_analytics_automatic_screen_reporting_enabled" android:value="false" />
 
+        <activity android:name=".voice.VoiceCallActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".widget.TaskConfirmationActivity"
             android:theme="@style/Theme.DotsHermes.Widget" android:exported="false"
             android:excludeFromRecents="true" android:taskAffinity="com.omshejul.dots.widget" />

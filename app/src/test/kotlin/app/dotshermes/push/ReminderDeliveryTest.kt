@@ -36,6 +36,19 @@ class ReminderDeliveryTest {
         shadowOf(app.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(false)
     }
 
+    @Test fun voiceCallIsPrivateAndExpiresWithoutOpeningTheMicrophone() {
+        val item = due.copy(checkin = "voice_call", at = System.currentTimeMillis())
+        assertTrue(item.intent(app).dueReminder().voiceCall)
+        assertFalse(item.copy(group = true).voiceCall)
+        assertEquals(0L, item.copy(at = item.at - 36_000).ringRemaining())
+        assertTrue(item.ringRemaining() in 1L..35_000L)
+        Notifications.reminder(app, item)
+        val call = manager.activeNotifications.single { it.tag == item.tag }.notification
+        assertEquals(Notification.CATEGORY_CALL, call.category)
+        assertEquals(Notification.VISIBILITY_PRIVATE, call.visibility)
+        assertFalse(call.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("office"))
+    }
+
     @Test fun permittedUnlockedDeliveryOpensOnceAndCarriesContext() {
         ShadowSettings.setCanDrawOverlays(true)
         DueReminders.deliver(app, due)

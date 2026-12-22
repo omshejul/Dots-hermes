@@ -108,6 +108,7 @@ import app.dotshermes.ui.ChatUiState
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.components.CircleIconButton
 import app.dotshermes.ui.dot.ClayDot
+import androidx.compose.material.icons.rounded.Call
 import app.dotshermes.ui.dot.DotMood
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
@@ -637,6 +638,9 @@ fun ChatScreen(
             if (selecting) SelectionBar(nav, selection, receipts != null, Modifier.onSizeChanged { headerHeightPx = it.height })
             else ChatHeader(
                 state.agentName, state.activity, connection, appearance, onOpenAgent,
+                onCall = if (activeChat == MAIN_CHAT && connection?.demo == false && voice.recording.value == null) ({
+                    context.startActivity(app.dotshermes.voice.VoiceCallActivity.intent(context, agentId = agent))
+                }) else null,
                 animatePortrait = headerVisible && (canRead || connection?.demo == true),
                 cue = when {
                     phase == DictationPhase.Recording -> DotMood.Listening
@@ -850,6 +854,7 @@ private fun ChatHeader(
     connection: ConnectionState.Connected?,
     appearance: DotAppearance,
     onOpenAgent: () -> Unit,
+    onCall: (() -> Unit)?,
     animatePortrait: Boolean,
     cue: DotMood?,
     portraitTop: Dp,
@@ -876,6 +881,12 @@ private fun ChatHeader(
         (updateState is UpdateState.Failed && updateState.release != null)
     Box(modifier.fillMaxWidth().padding(top = portraitTop, start = 14.dp, end = 14.dp)) {
         // Keep the activity and profile controls accessible above the pill outside Zen mode.
+        if (onCall != null) {
+            val offset = if (appearance.zenMode) 7.dp else 52.dp
+            Box(Modifier.align(Alignment.TopEnd).padding(top = offset + if (showCorner) 48.dp else 0.dp)) {
+                CircleIconButton(Icons.Rounded.Call, "Call Menaka", onCall, Modifier.shadow(2.dp, CircleShape))
+            }
+        }
         if (showCorner) {
             UpdateCorner(updateState, onUpdate, Modifier.align(Alignment.TopEnd)
                 .padding(top = if (appearance.zenMode) 7.dp else 50.dp)

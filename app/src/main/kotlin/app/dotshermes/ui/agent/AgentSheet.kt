@@ -120,6 +120,10 @@ fun AgentSettings(
                     if (deviceOpen) app.dotshermes.device.DeviceAccessDialog(agentId) { deviceOpen = false }
                 }
                 Hairline()
+                if (connected?.demo != true) {
+                    VoiceStylePicker()
+                    Hairline()
+                }
                 SoundPicker()
                 Hairline()
                 SoundPicker(true)
@@ -273,6 +277,31 @@ private fun ThemePicker(selected: ThemeMode, onSelect: (ThemeMode) -> Unit) {
             )
         }
     }
+}
+
+@Composable
+private fun VoiceStylePicker() {
+    val prefs = LocalContext.current.getSharedPreferences("voice", 0)
+    val styles = mapOf("warm" to "Warm and clear", "calm" to "Soft and calm", "bright" to "Bright and lively")
+    var choice by remember { mutableStateOf(prefs.getString("style", "warm")) }
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().clickable { open = true }.padding(horizontal = 16.dp, vertical = 13.dp)) {
+        Text("Voice style", Modifier.weight(1f), color = Ink.Primary)
+        Text(styles[choice].orEmpty(), color = LocalDotPalette.current.deep)
+    }
+    if (open) AlertDialog(onDismissRequest = { open = false }, title = { Text("Voice style") },
+        text = { Column {
+            styles.forEach { (id, label) ->
+                Row(Modifier.fillMaxWidth().clickable {
+                    choice = id
+                    prefs.edit().putString("style", id).apply()
+                    open = false
+                }.padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.RadioButton(selected = id == choice, onClick = null)
+                    Text(label, Modifier.padding(start = 12.dp))
+                }
+            }
+        } }, confirmButton = {})
 }
 
 @Composable

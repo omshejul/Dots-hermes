@@ -1163,6 +1163,13 @@ class GatewayChatRepository(
 
     private fun handleFrame(frame: JSONObject) {
         when (frame.optString("type")) {
+            "voice_call" -> if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
+                app.dotshermes.AppContainer.agents.store.forPush(_serverAgent.value?.id)?.let { link ->
+                    app.dotshermes.push.DueReminders.deliver(context, app.dotshermes.push.DueReminder(
+                        frame.optString("id"), frame.optString("text"), link.id,
+                        at = frame.optLong("ts"), checkin = "voice_call"))
+                }
+            }
             "welcome" -> onWelcome(frame)
             "ack" -> {
                 val remoteId = frame.optString("id")

@@ -131,6 +131,16 @@ object Notifications {
             .setContentIntent(item.open(context)).setOnlyAlertOnce(true)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body)).setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setTimeoutAfter(2 * 3600000L)
+        if (item.voiceCall) {
+            val channel = android.app.NotificationChannel("voice-calls", "Voice calls", NotificationManager.IMPORTANCE_HIGH)
+            channel.setSound(android.provider.Settings.System.DEFAULT_RINGTONE_URI, android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
+            context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+            builder.setChannelId(channel.id).setCategory(NotificationCompat.CATEGORY_CALL)
+                .setContentText("Incoming voice call").setStyle(null)
+                .setTimeoutAfter(item.ringRemaining().coerceAtLeast(1L))
+                .addAction(0, "View call", item.open(context))
+        }
         if (group) for ((action, label) in listOf("done" to "Done", "later" to "Later", "tomorrow" to "Tomorrow")) {
             val intent = Intent(context, ReminderReceiver::class.java).setAction(action)
                 .setData(android.net.Uri.parse("menaka://reminder/$batch/$action"))

@@ -38,6 +38,34 @@ class Tests(IsolatedAsyncioTestCase):
         self.compose = comp.start()
         self.addCleanup(comp.stop)
 
+    async def test_call_fallback_only_once(self):
+        await self.s.immediate(dict(title="Collect tickets", voice_call=True))
+        frame = self.a._push.await_args.args[0]
+        self.assertEqual(frame["type"], "voice_call")
+        self.now += 49
+        await self.s.expire_calls()
+        self.a._push.assert_awaited_once()
+        self.now += 2
+        await self.s.expire_calls()
+        await self.s.expire_calls()
+        self.assertEqual(self.a._push.await_count, 2)
+        note = self.a._push.await_args.args[0]
+        self.assertEqual(note["chat"], "owner")
+        self.assertIn("Collect tickets", note["text"])
+
+    async def test_answer_cancels_call_fallback(self):
+        result = r.manage(self.db, dict(action="add", title="Tickets", at="2030-02-01T09:10",
+                                        explicit=True, voice_call=True))
+        self.assertTrue(result["voice_call"])
+        self.now += 610
+        await self.s.tick(True)
+        event = self.a._push.await_args.args[0]
+        self.assertEqual(event["type"], "voice_call")
+        await self.s.call_result(dict(action="answered", batch=event["id"]))
+        self.now += 90
+        await self.s.expire_calls()
+        self.a._push.assert_awaited_once()
+
     def test_profile_edit(self):
         self.add()
         old = self.s.profile()["items"][0]
@@ -406,6 +434,14 @@ class Tests(IsolatedAsyncioTestCase):
             rows[0]["status"]="completed"
             await h.plan(self.s, {"tasks": rows}, [], self.now)
             self.assertFalse(self.s.profile()["items"])
+
+    async def test_call_planner(self):
+        rows = [dict(id="a", title="Collect keys", status="needsAction", due="2030-02-01")]
+        source = "task:" + heartbeat.key("a", "2030-02-01", "Collect keys", None)
+        reply = json.dumps([dict(source=source, title="Keys", at="2030-02-01T09:30", voice_call=True)])
+        with patch.object(reminder_voice, "isolated_reply", return_value=reply):
+            await heartbeat.plan(self.s, {"tasks": rows}, [], self.now)
+        self.assertEqual(self.db.execute("SELECT voice_call FROM tasks").fetchone(), (1,))
 
     async def test_schedule_without_reminders(self):
         from . import heartbeat as h
