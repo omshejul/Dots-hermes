@@ -5,6 +5,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicSecureTextField
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.semantics.editableText
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.clearText
@@ -114,9 +121,23 @@ internal fun SecretsDialog(
                     item == null -> {
                         Text("Saved values stay encrypted on your server. Only names appear here. Server administrators can access them.",
                             style = MaterialTheme.typography.bodyMedium)
-                        OutlinedTextField(name, { name = it.trim().uppercase().take(56) }, singleLine = true,
-                            label = { Text("Name only") }, placeholder = { Text("ACME_API_KEY") },
-                            supportingText = { Text("End with _KEY, _TOKEN, _PASSWORD or _SECRET. Enter the value on the next screen.") })
+                        Text("Name only", style = MaterialTheme.typography.labelLarge)
+                        BasicTextField(
+                            name, { name = it.trim().uppercase().take(56) }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant,
+                                RoundedCornerShape(12.dp)).padding(16.dp).semantics { contentDescription = "Name only" },
+                            decorationBox = { field ->
+                                Box {
+                                    if (name.isEmpty()) Text("ACME_API_KEY", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    field()
+                                }
+                            },
+                        )
+                        Text("End with _KEY, _TOKEN, _PASSWORD or _SECRET. Enter the value on the next screen.",
+                            style = MaterialTheme.typography.bodySmall)
                         if (name.isEmpty()) {
                             listOf("GitHub token" to "GITHUB_TOKEN", "OpenAI key" to "OPENAI_API_KEY").forEach { (title, label) ->
                                 if (label !in names.orEmpty()) TextButton(onClick = { submit("inspect", SecretInfo(label)) }) {
@@ -140,10 +161,17 @@ internal fun SecretsDialog(
                         Text(if (item.saved) "New value" else "Private value", style = MaterialTheme.typography.labelLarge)
                         BasicSecureTextField(
                             state = input, textObfuscationMode = TextObfuscationMode.Hidden,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false, imeAction = ImeAction.Done),
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant,
-                                RoundedCornerShape(12.dp)).padding(16.dp).semantics { contentDescription = "Secret value" },
+                                RoundedCornerShape(12.dp)).padding(16.dp).semantics {
+                                // Compose 1.7 masks pixels but exposes the raw EditableText to inspection.
+                                contentDescription = "Secret value"
+                                password()
+                                editableText = AnnotatedString("•".repeat(input.text.length))
+                            },
                         )
                         Text("This field stays out of chat. Saving keeps an encrypted copy on your server. Server administrators can access it. Never enter an OTP, payment PIN or recovery phrase.",
                             style = MaterialTheme.typography.bodySmall)
