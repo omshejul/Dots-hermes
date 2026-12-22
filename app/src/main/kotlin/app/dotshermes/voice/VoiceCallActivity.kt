@@ -13,7 +13,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
+import androidx.compose.foundation.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import app.dotshermes.ui.DotAppearance
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -69,30 +76,14 @@ class VoiceCallActivity : ComponentActivity() {
                     }
                 }
             }
-            Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
-                Color(0xFF48182F), Color(0xFF190F19), Color(0xFF100D14)
-            ))).safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Spacer(Modifier.weight(1f))
-                Text(look.displayName, color = Color.White, fontSize = 34.sp)
-                Spacer(Modifier.height(8.dp))
-                Text(state ?: "%02d:%02d".format(elapsed / 60, elapsed % 60), color = Color(0xFFEACDDC), fontSize = 17.sp)
-                Spacer(Modifier.weight(.65f))
-                Box(Modifier.weight(3f).fillMaxWidth().background(Brush.radialGradient(
-                    listOf(Color(0x999A245F), Color.Transparent))), contentAlignment = Alignment.Center) {
-                    ClayDot(look.palette, Modifier.fillMaxHeight(.74f).sizeIn(maxWidth = 192.dp, maxHeight = 192.dp)
-                        .aspectRatio(1f), if (state == null) DotMood.Listening else DotMood.Idle,
-                        look.accessory, species = look.species, animatePortrait = true)
+            CallSurface(look, state ?: "%02d:%02d".format(elapsed / 60, elapsed % 60),
+                connected = state == null) {
+                CallControl(if (muted) "Unmute" else "Mute", if (muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                    muted, state == null) { muted = !muted; call?.muted = muted }
+                CallControl("End", Icons.Rounded.CallEnd, danger = true) { call?.close(); finish() }
+                CallControl("Speaker", Icons.Rounded.VolumeUp, speaker, state == null) {
+                    if (call?.speaker(!speaker) == true) speaker = !speaker
                 }
-                Spacer(Modifier.weight(1f))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    Control(if (muted) "Unmute" else "Mute", if (muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                        muted, state == null) { muted = !muted; call?.muted = muted }
-                    Control("End", Icons.Rounded.CallEnd, end = true) { call?.close(); finish() }
-                    Control("Speaker", Icons.Rounded.VolumeUp, speaker, state == null) {
-                        if (call?.speaker(!speaker) == true) speaker = !speaker
-                    }
-                }
-                Spacer(Modifier.height(32.dp))
             }
         }
     }
@@ -142,21 +133,66 @@ class VoiceCallActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Control(label: String, icon: ImageVector, active: Boolean = false, enabled: Boolean = true,
-                    end: Boolean = false, press: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        IconButton(press, Modifier.size(64.dp).background(when {
-            end -> Color(0xFFEA4053)
+internal fun CallSurface(
+    look: DotAppearance, status: String, incoming: Boolean = false, connected: Boolean = false,
+    controls: @Composable RowScope.() -> Unit,
+) {
+    val accent = look.palette.base
+    val dark = Color(0xFF100E14)
+    val muted = Color.White.copy(alpha = .78f)
+    BoxWithConstraints(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
+        accent.copy(alpha = .19f).compositeOver(dark), dark
+    ))).safeDrawingPadding().padding(horizontal = 12.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center) {
+        val compact = maxHeight < 480.dp
+        val contentHeight = (maxHeight - 140.dp).coerceAtLeast(0.dp)
+        val diameter = minOf(maxWidth, maxHeight * .49f, 320.dp)
+        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                .heightIn(min = contentHeight),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Text(look.displayName, color = Color.White, fontSize = if (compact) 26.sp else 34.sp,
+                    lineHeight = 39.sp, textAlign = TextAlign.Center)
+                Text(status, Modifier.padding(top = 5.dp), color = muted, fontSize = 17.sp,
+                    textAlign = TextAlign.Center)
+                Box(Modifier.padding(vertical = if (compact) 4.dp else 16.dp).size(diameter)
+                    .background(Brush.radialGradient(listOf(accent.copy(alpha = .24f), Color.Transparent))),
+                    contentAlignment = Alignment.Center) {
+                    for (fraction in listOf(.98f, .86f, .75f)) {
+                        Box(Modifier.fillMaxSize(fraction).background(Color.White.copy(alpha = .034f), CircleShape))
+                    }
+                    ClayDot(look.palette, Modifier.fillMaxSize(.65f),
+                        if (connected) DotMood.Listening else DotMood.Idle, look.accessory,
+                        species = look.species, animatePortrait = android.animation.ValueAnimator.areAnimatorsEnabled())
+                }
+                if (incoming) Text("Reminder", color = muted, fontSize = 16.sp)
+            }
+            val dock = RoundedCornerShape(38.dp)
+            Row(Modifier.fillMaxWidth().background(Color.White.copy(alpha = .065f), dock)
+                .border(1.dp, Color.White.copy(alpha = .1f), dock).padding(vertical = 12.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.Top, content = controls)
+        }
+    }
+}
+
+@Composable
+internal fun RowScope.CallControl(label: String, icon: ImageVector, active: Boolean = false, enabled: Boolean = true,
+                                  danger: Boolean = false, answer: Boolean = false, press: () -> Unit) {
+    Column(Modifier.weight(1f).clickable(enabled = enabled, role = Role.Button, onClick = press)
+        .semantics { if (active) selected = true }, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(62.dp).background(when {
+            danger -> Color(0xFFD93449)
+            answer -> Color(0xFF10875A)
             active -> Color.White
-            else -> Color(0x30FFFFFF)
-        }, CircleShape), enabled) {
-            Icon(icon, label, Modifier.size(28.dp), tint = when {
-                !enabled -> Color.Gray
+            else -> Color(0x24FFFFFF)
+        }, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(28.dp), tint = when {
+                !enabled -> Color.LightGray
                 active -> Color.Black
                 else -> Color.White
             })
         }
-        Spacer(Modifier.height(10.dp))
-        Text(label, color = Color.White, fontSize = 14.sp)
+        Text(label, Modifier.padding(top = 8.dp), color = Color.White, textAlign = TextAlign.Center,
+            fontSize = 14.sp, lineHeight = 18.sp)
     }
 }

@@ -37,6 +37,8 @@ import app.dotshermes.ui.displayName
 import app.dotshermes.ui.dot.MenakaAvatar
 import app.dotshermes.ui.theme.*
 import app.dotshermes.widget.TaskWidget
+import app.dotshermes.voice.CallSurface
+import app.dotshermes.voice.CallControl
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalTime
@@ -51,9 +53,7 @@ internal fun ReminderScreen(item: DueReminder, look: DotAppearance, action: (Str
     key(item.agent, item.id) {
         if (item.voiceCall) {
             IncomingReminder(item, look, action)
-            return@key
-        }
-        ReminderChat(item, look, { item.reply(it) },
+        } else ReminderChat(item, look, { item.reply(it) },
             { until, label -> item.snooze(context, until, label) },
             record = { kind ->
                 if (RoutineLog.enabled(context) && TaskWidget.owner()?.id == item.agent)
@@ -312,36 +312,15 @@ private fun IncomingReminder(item: DueReminder, look: DotAppearance, action: (St
         action("close")
     }
     BackHandler { action("decline") }
-    Column(Modifier.fillMaxSize().background(Brush.radialGradient(
-        listOf(look.palette.base.copy(alpha = .45f).compositeOver(Color.Black), Color(0xff110e14))))
-        .safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.weight(1f))
-        Text("Incoming voice call", color = Color.White.copy(alpha = .74f))
-        Spacer(Modifier.height(30.dp))
-        MenakaAvatar(look.palette, Modifier.size(136.dp))
-        Text(look.displayName, Modifier.padding(top = 20.dp), fontSize = 34.sp, color = Color.White)
-        Spacer(Modifier.weight(1f))
-        TextButton(enabled = !busy, onClick = {
+    CallSurface(look, "Incoming voice call", incoming = true) {
+        CallControl("Decline", Icons.Outlined.CallEnd, enabled = !busy, danger = true) { action("decline") }
+        CallControl("Snooze 10 min", Icons.Outlined.Snooze, enabled = !busy) {
             busy = true
             scope.launch {
                 if (runCatching { item.snooze(context, System.currentTimeMillis() + 600_000, "Call me in 10 minutes") }
                         .getOrDefault(false)) action("close") else busy = false
             }
-        }) { Text("Snooze 10 min", color = Color.White) }
-        Row(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalArrangement = Arrangement.SpaceAround) {
-            for (answer in listOf(false, true)) {
-                val label = if (answer) "Answer" else "Decline"
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    FilledIconButton(onClick = { action(if (answer) "answer" else "decline") },
-                        enabled = !busy, modifier = Modifier.size(68.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = if (answer) Color(0xff168755) else Color(0xffd93449))) {
-                        Icon(if (answer) Icons.Outlined.Call else Icons.Outlined.CallEnd, label, tint = Color.White)
-                    }
-                    Text(label, Modifier.padding(top = 10.dp), color = Color.White)
-                }
-            }
         }
+        CallControl("Answer", Icons.Outlined.Call, enabled = !busy, answer = true) { action("answer") }
     }
 }
