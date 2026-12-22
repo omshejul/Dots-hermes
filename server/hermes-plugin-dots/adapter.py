@@ -2881,6 +2881,9 @@ class DotsAdapter(BasePlatformAdapter):
             return SendResult(success=True, message_id=turn)
         if not independent and await self._attach_transcript(chat, content):
             return SendResult(success=True, message_id=self._turns.get(chat))
+        if chat == OWNER and self._agent_name == "Menaka" and not independent:
+            from .initiative import render_card
+            content = render_card(content, MAX_MESSAGE_LENGTH, streaming=streaming)
         event = self._history.add({
             "type": "message", "id": uuid.uuid4().hex, "role": "agent", "turn": turn, "chat": chat,
             "text": content[:MAX_MESSAGE_LENGTH], "ts": _now_ms(), "final": True,
@@ -2901,6 +2904,9 @@ class DotsAdapter(BasePlatformAdapter):
         body, expression = self._reply_expression(chat, content, streaming=not finalize)
         if chat == OWNER and self._capture_call_reply(message_id, body if finalize else ""):
             return SendResult(success=True, message_id=message_id)
+        if chat == OWNER and self._agent_name == "Menaka":
+            from .initiative import render_card
+            body = render_card(body, MAX_MESSAGE_LENGTH, streaming=not finalize)
         if not body and content:
             body = (self._history.get(message_id) or {}).get("text", "")
         fields = dict(text=body[:MAX_MESSAGE_LENGTH], final=finalize, expression=expression)

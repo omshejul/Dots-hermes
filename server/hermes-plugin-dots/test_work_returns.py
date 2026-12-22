@@ -80,6 +80,44 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.a._push.assert_not_awaited()
         self.a._notify.assert_not_called()
 
+    async def test_card_delivery_and_replay_then_streamed_edit(self):
+        from .test_visual_cards import ESTIMATE, PLAN
+        result = await self.a.send("owner", ESTIMATE + "\n[[expression:proud]]")
+        event = self.hist.get(result.message_id)
+        self.assertIn("html-preview", event["text"])
+        self.assertEqual(event["expression"], "proud")
+        self.assertIn("₹30,000", event["text"])
+        self.assertEqual(self.a._notify.call_args.args[2], event["text"])
+        self.assertEqual(self.hist.page("owner", None, 2)[0][-1]["text"], event["text"])
+        await self.a.edit_message("owner", result.message_id, PLAN[:-3])
+        self.assertEqual(self.hist.get(result.message_id)["text"], "…")
+        await self.a.edit_message("owner", result.message_id, PLAN, finalize=True)
+        updated = self.hist.get(result.message_id)
+        self.assertTrue(updated["final"])
+        self.assertIn("html-preview", updated["text"])
+        self.assertIn("Hawa Mahal", updated["text"])
+
+    async def test_short_work_result_checked_before_layout(self):
+        from .test_visual_cards import PLAN
+        await self.request_work()
+        await d.return_one(self.r)
+        await self.finish(PLAN)
+        event, = self.results()
+        self.assertIn("html-preview", event["text"])
+        self.assertIn("City Palace", event["text"])
+        self.assertEqual(event["reply_to"], self.turn)
+        self.assertNotIn("Jaipur", self.a._notify.call_args.args[2])
+
+    async def test_card_does_not_bypass_work_privacy(self):
+        from .test_visual_cards import PLAN
+        await self.request_work()
+        await d.return_one(self.r)
+        await self.finish(PLAN.replace("Breakfast", "Booking reference"))
+        event, = self.results()
+        self.assertNotIn("html-preview", event["text"])
+        self.assertNotIn("Breakfast", event["text"])
+        self.assertNotIn("Booking reference", event["text"])
+
     async def test_acknowledges_without_waiting_or_starting_twice(self):
         loop_thread = threading.get_ident()
 

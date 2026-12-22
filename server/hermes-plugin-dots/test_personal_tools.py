@@ -314,6 +314,15 @@ class TicketSourcesTest(unittest.TestCase):
                 venue="Hall", section="Main", seats="12"))
             self.assertEqual(body, self.pdf)
 
+    def test_ticket_display_metadata_stays_with_the_original(self):
+        with patch.object(tools, "_request", return_value={"status": "presented"}) as request:
+            tools.present_ticket("chat", "b"*32, "", "Music", "2030-05-01T16:00:00+05:30",
+                                 owner_turn="current", illustration="music", row="G", gates_open="3 pm")
+        data, payload = request.call_args.args
+        self.assertEqual(payload, b"")
+        self.assertEqual(data["chat_file"], "b"*32)
+        self.assertEqual((data["illustration"], data["row"], data["gates_open"]), ("music", "G", "3 pm"))
+
     def test_private_chat_ref_needs_no_file_read_and_never_retries(self):
         event = "a" * 32
         with patch("socket.socket") as socket:

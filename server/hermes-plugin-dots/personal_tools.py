@@ -112,13 +112,15 @@ def ticket_bytes(source: str, message_id: str, attachment_id: str, mailbox: str 
 @app.tool()
 def present_ticket(source: Literal["gmail", "whatsapp", "chat"], message_id: str, attachment_id: str,
                    title: str, starts_at: str, venue: str = "", section: str = "", seats: str = "",
-                   mailbox: str = "", owner_turn: str = "") -> dict:
+                   mailbox: str = "", owner_turn: str = "", row: str = "", gates_open: str = "",
+                   illustration: Literal["music", "ticket", "minimal"] = "ticket") -> dict:
     """Show a verified booking only in the private owner chat after she explicitly confirms attendance
     or asks for the ticket. Use owner_turn from the current private turn and the exact original PDF,
     PNG or JPEG. Gmail needs message and attachment IDs and optionally the configured mailbox.
     WhatsApp needs message ID and chat JID as attachment_id. For chat use the private attachment event
     ID as message_id and leave attachment_id empty. No paths, links, purchases or forwarding.
-    Use ISO time in IST and keep codes out of display fields. Never retry automatically."""
+    Use ISO time in IST and keep codes out of display fields. Include row and gates_open only
+    if printed on the ticket. Use music for concerts or minimal for a plain card. Never retry automatically."""
     failure = {"error": "Ticket unavailable or unconfirmed. Do not retry automatically."}
     if not owner_turn.strip() or not title.strip() or not starts_at.strip():
         return failure
@@ -133,9 +135,12 @@ def present_ticket(source: Literal["gmail", "whatsapp", "chat"], message_id: str
             return failure
     else:
         return failure
+    details = {k: v for k, v in (("row", row), ("gates_open", gates_open)) if v}
+    if illustration != "ticket":
+        details["illustration"] = illustration
     result = _request(dict(tool="present_ticket", owner_turn=owner_turn, mime=mime, size=len(data),
                            chat_file=message_id if source == "chat" else "", title=title, starts_at=starts_at,
-                           venue=venue, section=section, seats=seats), data)
+                           venue=venue, section=section, seats=seats, **details), data)
     if not result or "error" in result or result.get("status") == "unconfirmed":
         return failure
     return result
