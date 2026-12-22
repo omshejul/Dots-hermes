@@ -5,6 +5,9 @@ import android.app.DatePickerDialog
 import android.content.DialogInterface
 import android.content.ClipboardManager
 import androidx.compose.runtime.*
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.*
@@ -35,6 +38,17 @@ import java.time.Instant
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ChatNavigationUiTest {
     @get:Rule val ui = createComposeRule()
+    private val feedback = mutableListOf<HapticFeedbackType>()
+    private val haptics = object : HapticFeedback {
+        override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+            feedback += hapticFeedbackType
+        }
+    }
+    private fun expectTicks(count: Int) = ui.runOnIdle {
+        assertEquals(List(count) { HapticFeedbackType.TextHandleMove }, feedback)
+        feedback.clear()
+    }
+
     private val agent = "navigation"
     private val app get() = RuntimeEnvironment.getApplication()
     private val receipts get() = AppContainer.agents.repo(agent).receipts
@@ -68,7 +82,7 @@ class ChatNavigationUiTest {
             val links = object : UriHandler {
                 override fun openUri(uri: String) { openedUrl = uri }
             }
-            CompositionLocalProvider(LocalUriHandler provides links) {
+            CompositionLocalProvider(LocalUriHandler provides links, LocalHapticFeedback provides haptics) {
                 DotsTheme(DotAppearance().palette, dark = true) {
                     ChatScreen(ChatUiState(rows = buildChatRows(visible, AgentActivity.Idle, hasOlder = more, zenMode = true)),
                         ConnectionState.Connected("fixture", 4), DotAppearance(zenMode = true),
@@ -133,13 +147,53 @@ class ChatNavigationUiTest {
         ui.runOnIdle { assertEquals(2, pages) }
     }
 
+    @Test fun deliberateChatActionsTickOnceAndPassiveUpdatesStayQuiet() {
+        messages = listOf(note(1, "First"))
+        open()
+        ui.runOnIdle { messages = messages + note(2, "Second") }
+        ui.onNodeWithText("Second").assertIsDisplayed()
+        expectTicks(0)
+        ui.onNodeWithText("Second").performTouchInput { doubleClick() }
+        expectTicks(1)
+        ui.onNodeWithText("Second").performTouchInput { longClick() }
+        expectTicks(1)
+        click("Select messages")
+        expectTicks(1)
+        click("First")
+        expectTicks(1)
+        click("Star")
+        expectTicks(1)
+        ui.onNodeWithText("First").performTouchInput { longClick() }
+        expectTicks(1)
+        click("Pin")
+        expectTicks(1)
+        ui.onNode(hasSetTextAction()).performTextInput("draft")
+        expectTicks(0)
+    }
+
+    @Test fun checklistOnlyTicksWhenTheUserChangesIt() {
+        messages = listOf(note(1, "- [ ] Pack lunch"))
+        open()
+        val task = ui.onNodeWithContentDescription("Pack lunch")
+        task.assertIsOff()
+        expectTicks(0)
+        task.performClick().assertIsOn()
+        expectTicks(1)
+        task.performClick().assertIsOff()
+        expectTicks(1)
+    }
+
     @Test fun swipeAndLongPressMediaQuoteUseRemoteIdAndNeverAuthorizeReview() {
         messages = listOf(note(1).copy(content = document), note(2, "Send it?").copy(remoteId = "review-q"))
         open()
+        ui.onNodeWithText("budget.pdf").performTouchInput { swipeLeft() }
+        expectTicks(0)
         ui.onNodeWithText("budget.pdf").performTouchInput { swipeRight() }
+        expectTicks(1)
         ui.onNodeWithText("budget.pdf · April report").assertIsDisplayed()
         click("Cancel reply")
         ui.onNodeWithText("budget.pdf").performTouchInput { longClick() }
+        expectTicks(1)
         ui.onNodeWithText("Reply").performClick()
         ui.onNode(hasSetTextAction()).performTextInput("Yes")
         click("Send")

@@ -128,6 +128,7 @@ private fun Blocks(blocks: List<MdBlock>, colors: MdColors, body: TextStyle, mes
 
 @Composable
 private fun TaskCheckbox(item: MdBlock.ListItem, colors: MdColors, messageId: String) {
+    val tick = rememberChatTick()
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("chat-checklists", Context.MODE_PRIVATE) }
     // A source offset disambiguates repeated labels and stays stable while the reply grows.
@@ -137,6 +138,7 @@ private fun TaskCheckbox(item: MdBlock.ListItem, colors: MdColors, messageId: St
     Checkbox(
         checked, onCheckedChange = {
             checked = it
+            tick()
             prefs.edit().putBoolean(key, it).apply()
         },
         colors = CheckboxDefaults.colors(checkedColor = colors.link, uncheckedColor = colors.ink.copy(alpha = .7f)),

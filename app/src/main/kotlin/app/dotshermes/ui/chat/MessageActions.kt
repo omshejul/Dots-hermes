@@ -72,6 +72,7 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
                    onDelete: (() -> Unit)? = null, onReport: (() -> Unit)? = null,
                    onFollowUp: ((FollowUp) -> Unit)? = null, onReply: () -> Unit) {
     var confirming by remember(target) { mutableStateOf(false) }
+    val tick = rememberChatTick()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val palette = LocalDotPalette.current
@@ -237,7 +238,10 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
                             if (onReport != null) Action("Report a problem", Icons.Rounded.Flag) { close(onReport) }
                             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                                 horizontalArrangement = Arrangement.SpaceEvenly) {
-                                IconButton({ close { nav.select(target.message.id) } }) {
+                                IconButton({ close {
+                                    nav.select(target.message.id)
+                                    tick()
+                                } }) {
                                     Icon(Icons.Rounded.Checklist, "Select messages", tint = Ink.Primary)
                                 }
                                 MarkButtons(nav, listOf(target.message), ::close)

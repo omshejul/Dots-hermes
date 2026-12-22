@@ -47,13 +47,18 @@ internal fun NavigationButtons(nav: ChatNavigation) {
 @Composable
 internal fun MarkButtons(nav: ChatNavigation, messages: List<ChatMessage>, done: (() -> Unit) -> Unit) {
     if (messages.any { it.delivery == Delivery.Sending }) return
+    val tick = rememberChatTick()
+    fun mark(pin: Boolean) = done {
+        nav.mark(messages, pin)
+        tick()
+    }
     val starred = messages.all { it.reference in nav.stars }
     val pinned = messages.all { it.reference in nav.pins }
-    IconButton({ done { nav.mark(messages, pin = false) } }) {
+    IconButton({ mark(pin = false) }) {
         Icon(if (starred) Icons.Rounded.Star else Icons.Outlined.StarOutline,
             if (starred) "Unstar" else "Star", tint = Ink.Primary)
     }
-    IconButton({ done { nav.mark(messages, pin = true) } }) {
+    IconButton({ mark(pin = true) }) {
         Icon(if (pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
             if (pinned) "Unpin" else "Pin", tint = Ink.Primary)
     }
@@ -61,9 +66,13 @@ internal fun MarkButtons(nav: ChatNavigation, messages: List<ChatMessage>, done:
 
 @Composable
 internal fun BoxScope.SelectionOverlay(message: ChatMessage, nav: ChatNavigation) {
+    val tick = rememberChatTick()
     val checked = message.id in nav.selected
     val palette = LocalDotPalette.current
-    Box(Modifier.matchParentSize().selectable(checked, role = Role.Checkbox, onClick = { nav.select(message.id) }),
+    Box(Modifier.matchParentSize().selectable(checked, role = Role.Checkbox, onClick = {
+        nav.select(message.id)
+        tick()
+    }),
         contentAlignment = if (message.sender == Sender.User) Alignment.CenterStart else Alignment.CenterEnd) {
         Icon(if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
             message.quote(), Modifier.background(Ink.Surface, CircleShape),

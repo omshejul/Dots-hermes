@@ -37,10 +37,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -176,7 +174,7 @@ internal fun MessageRow(
             }
         }
     }
-    val haptic = LocalHapticFeedback.current
+    val tick = rememberChatTick()
     val threshold = with(LocalDensity.current) { 60.dp.toPx() }
     var drag by remember(message.id) { mutableFloatStateOf(0f) }
     val dragging by remember { derivedStateOf { drag > 0f } }
@@ -208,7 +206,7 @@ internal fun MessageRow(
                     drag = (drag + dx).coerceIn(0f, threshold * 1.4f)
                     if (!signalled && drag >= threshold) {
                         signalled = true
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        tick()
                     }
                 }
             }

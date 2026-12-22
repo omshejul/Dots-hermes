@@ -215,6 +215,7 @@ fun ChatScreen(
     val prefs = Dictation.prefs(context)
     val scope = rememberCoroutineScope()
     var uploading by remember { mutableStateOf(false) }
+    val tick = rememberChatTick()
     val export = key(agent, activeChat) { rememberChatExport(attachments) }
     var menu by remember(agent, activeChat) { mutableStateOf<MessageTarget?>(null) }
     var followUp by remember(agent, activeChat) { mutableStateOf<Pair<ChatMessage, FollowUp>?>(null) }
@@ -419,6 +420,7 @@ fun ChatScreen(
         if (receiveExpressions) repo?.replyExpressions?.collect { attention.reply(it) }
     }
     fun reactTo(message: ChatMessage, emoji: String) {
+        tick()
         onReact(message.id, emoji)
         if (message.sender == Sender.Agent && message.speaker == null && state.room.isEmpty()) {
             attention.reaction(emoji, message.reactions[Sender.User])
@@ -597,7 +599,10 @@ fun ChatScreen(
                                     headerHeightPx = headerHeightPx,
                                     row = row,
                                     recovery = { agent?.let { DeliveryRecovery(row.message, it, activeChat) } },
-                                    onMenu = { menu = it },
+                                    onMenu = {
+                                        if (menu == null) tick()
+                                        menu = it
+                                    },
                                     nav = nav,
                                     previews = previews.takeIf { canRead },
                                     avoidJump = showJump,
