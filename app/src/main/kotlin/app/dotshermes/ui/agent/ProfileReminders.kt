@@ -76,7 +76,7 @@ internal fun ProfileReminders(agentId: String, scheduled: List<ScheduledReminder
             val whenText = DateUtils.formatDateTime(context, item.nextMs,
                 DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH)
             val label = when(item.period) { 1 -> "Daily"; 7 -> "Weekly"; else -> "Alarm" }
-            ReminderRow(item.title, if (item.urgent) "$label · $whenText" else if (item.exact) whenText else "From $whenText", false, expanded || !canExpand) { editing = item }
+            ReminderRow(item.title, if (item.urgent) "$label · $whenText" else "Around $whenText", false, expanded || !canExpand) { editing = item }
         }
         for ((index, rule) in rules.take(limit - times.size).withIndex()) {
             if (times.isNotEmpty() || index > 0) Hairline()
@@ -168,7 +168,7 @@ private fun EditTime(agent: String, item: ScheduledReminder, available: Boolean,
                     }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), DateFormat.is24HourFormat(context)).show()
                 }) { Text(DateUtils.formatDateTime(context, time, DateUtils.FORMAT_SHOW_TIME)) }
             }
-            if (!item.exact && !changed) Text("Flexible reminder. Changing the date or time sets an exact alert.")
+            if (!urgent) Text("The time is flexible. Menaka spaces reminders out and gives you a few minutes after waking up.")
             val problem = when {
                 !available || item.id.isEmpty() -> "Schedule unavailable or changed. Reopen the reminder when online."
                 past -> "Choose a future time."

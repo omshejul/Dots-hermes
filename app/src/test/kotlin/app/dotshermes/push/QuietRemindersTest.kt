@@ -28,6 +28,7 @@ import org.robolectric.shadows.ShadowSettings
 @Config(sdk = [35], application = Application::class,
     instrumentedPackages = ["app.dotshermes.push.QuietRemindersTest"])
 class QuietRemindersTest {
+    private val gap = 300_000L
     private val c get() = RuntimeEnvironment.getApplication()
     private val manager get() = c.getSystemService(NotificationManager::class.java)
     private val audio get() = c.getSystemService(AudioManager::class.java)
@@ -60,19 +61,84 @@ class QuietRemindersTest {
         DueReminders.deliver(c, first.copy(body = "duplicate"))
         DueReminders.deliver(c, due.copy(id="second", place="Station"))
         QuietReminders.recheck(c)
-        assertEquals(2, held.all.size)
+        assertEquals(2, held.all.keys.count { it.startsWith("due:") })
         assertTrue(manager.activeNotifications.isEmpty())
         assertNull(shadowOf(c).nextStartedActivity)
         audio.mode = AudioManager.MODE_NORMAL
         QuietReminderReceiver().onReceive(c, Intent("android.intent.action.PHONE_STATE"))
-        QuietReminders.recheck(c)
+        val end = held.getLong("last", 0L)
+        QuietReminders.recheck(c, end + gap - 1)
+        assertEquals(first.tag, manager.activeNotifications.single().tag)
+        QuietReminders.recheck(c, end + gap)
         assertEquals(2, manager.activeNotifications.size)
-        assertTrue(held.all.isEmpty())
+        assertFalse(held.all.keys.any { it.startsWith("due:") })
         val delivered = manager.activeNotifications.single { it.tag == first.tag }
         assertEquals(first, shadowOf(delivered.notification.contentIntent).savedIntent.dueReminder())
         manager.cancelAll()
         DueReminders.deliver(c, first)
         assertTrue(manager.activeNotifications.isEmpty())
+    }
+
+    @Test fun burstsStayInArrivalOrderEvenWhenTheFallbackIsLate() {
+        val first = due
+        DueReminders.deliver(c, first)
+        val at = held.getLong("last", 0L)
+        assertEquals(first.tag, manager.activeNotifications.single().tag)
+        DueReminders.deliver(c, first.copy(id = "z", place = "Shop"))
+        DueReminders.deliver(c, first.copy(id = "a"))
+        QuietReminders.recheck(c, at + gap - 1)
+        assertEquals(1, manager.activeNotifications.size)
+        // Simulate a delayed alarm and an older network event arriving ahead of the callback.
+        held.edit().putLong("last", at - gap).commit()
+        DueReminders.deliver(c, first.copy(id = "late", at = at - 60_000))
+        assertEquals(1, manager.activeNotifications.size)
+        QuietReminders.recheck(c, at)
+        assertEquals(setOf(first.tag, "quiet/z"), manager.activeNotifications.map { it.tag }.toSet())
+        QuietReminders.recheck(c, at + gap)
+        assertEquals(3, manager.activeNotifications.size)
+        assertTrue(held.contains("due:late"))
+        QuietReminders.recheck(c, at + 2 * gap)
+        assertEquals(4, manager.activeNotifications.size)
+    }
+
+    @Test fun oneBudgetForUnreadCheckAndPlaceAlertsWithReadReceiptsRechecked() {
+        fun open() = ChatReceipts(c, link.id, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main))
+        val inbox = open()
+        audio.mode = AudioManager.MODE_IN_CALL
+        inbox.incoming(MAIN_CHAT, 3, "First", personal = true)
+        DueReminders.deliver(c, due.copy(place = "Station"))
+        inbox.incoming(MAIN_CHAT, 4, "Current", personal = true)
+        audio.mode = AudioManager.MODE_NORMAL
+        val now = System.currentTimeMillis()
+        QuietReminders.recheck(c, now) { open() }
+        assertEquals(due.tag, manager.activeNotifications.single().tag)
+        assertEquals(4L, held.getLong("check", 0L))
+        QuietReminders.recheck(c, now + gap - 1) { open() }
+        assertEquals(1, manager.activeNotifications.size)
+        QuietReminders.recheck(c, now + gap) { open() }
+        assertEquals(2, manager.activeNotifications.size)
+        assertFalse(held.contains("check"))
+        assertEquals(now + gap, held.getLong("last", 0L))
+    }
+
+    @Test fun aReadCheckUsesNoSlotWhenAnAlertIsWaiting() {
+        val inbox = ChatReceipts(c, link.id, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main))
+        audio.mode = AudioManager.MODE_IN_CALL
+        inbox.incoming(MAIN_CHAT, 3, "First", personal = true)
+        DueReminders.deliver(c, due)
+        inbox.readThrough(MAIN_CHAT, 3)
+        audio.mode = AudioManager.MODE_NORMAL
+        QuietReminders.recheck(c) { inbox }
+        assertEquals(due.tag, manager.activeNotifications.single().tag)
+        assertFalse(held.contains("check"))
+    }
+
+    @Test fun alreadySpacedServerAlertDoesNotRestartGrace() {
+        QuietReminders.awake(c, link.id)
+        val stop = held.getLong("awake", 0L)
+        held.edit().putLong("last", stop - gap).putLong("awake", stop - gap).commit()
+        DueReminders.deliver(c, due)
+        assertEquals(due.tag, manager.activeNotifications.single().tag)
     }
 
     @Test fun separateLiveGrantAndNoCallerOrBackgroundLeak() = runBlocking {
@@ -101,7 +167,11 @@ class QuietRemindersTest {
         DueReminders.deliver(c, due)
         assertTrue(manager.activeNotifications.isEmpty())
         reading.classify(10, now - 50, now)
-        QuietReminders.recheck(c)
+        val waking = System.currentTimeMillis()
+        QuietReminders.recheck(c, waking)
+        QuietReminders.recheck(c, waking + gap - 1)
+        assertTrue(manager.activeNotifications.isEmpty())
+        QuietReminders.recheck(c, waking + gap)
         assertEquals(1, manager.activeNotifications.size)
         manager.cancelAll()
         audio.mode = AudioManager.MODE_IN_CALL
@@ -135,11 +205,17 @@ class QuietRemindersTest {
         DueReminders.deliver(c, due.copy(place="Station"))
         assertTrue(manager.activeNotifications.isEmpty())
         Alarms.sync(c, link.id, listOf(wake.copy(wakeReleased=true)))
+        val released = held.getLong("awake", 0L)
+        QuietReminders.recheck(c, released + gap - 1)
+        assertTrue(manager.activeNotifications.isEmpty())
+        QuietReminders.recheck(c, released + gap)
         assertEquals(1, manager.activeNotifications.size)
         Alarms.sync(c, link.id, listOf(wake))
         DueReminders.deliver(c, due.copy(id="next"))
         assertTrue(held.contains("due:next"))
         Alarms.sync(c, link.id, emptyList())
+        assertEquals(1, manager.activeNotifications.size)
+        QuietReminders.recheck(c, released + 2 * gap)
         assertEquals(2, manager.activeNotifications.size)
         assertTrue(held.all.keys.none { it.startsWith("due:") })
     }
@@ -155,6 +231,10 @@ class QuietRemindersTest {
         DueReminders.deliver(c, due)
         assertTrue(held.contains("due:test"))
         Alarms.action(c, wake.id, later.at, "stop")
+        val released = held.getLong("awake", 0L)
+        QuietReminders.recheck(c, released + gap - 1)
+        assertTrue(held.contains("due:test"))
+        QuietReminders.recheck(c, released + gap)
         assertFalse(held.contains("due:test"))
         assertTrue(manager.activeNotifications.any { it.tag == due.tag })
         val next = wake.copy(period=1,local=false,wakeReleased=true).following(now)!!

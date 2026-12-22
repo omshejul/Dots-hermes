@@ -141,7 +141,7 @@ internal object Alarms {
             "ring" -> if (r.at > System.currentTimeMillis()) schedule(c,r)
         }
         refresh(c)
-        if (r.wakeUp && action == "stop") QuietReminders.awake(c, r.agent)
+        if (r.wakeUp && !r.wakeReleased && action == "stop") QuietReminders.awake(c, r.agent)
     }
     @Synchronized fun refresh(c: Context) {
         val now = System.currentTimeMillis()

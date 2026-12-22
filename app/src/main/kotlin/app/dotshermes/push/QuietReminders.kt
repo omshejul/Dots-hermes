@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.SystemClock
 import app.dotshermes.AppContainer
 import app.dotshermes.data.AgentStore
@@ -17,9 +18,10 @@ import org.json.JSONObject
 // Hold only ordinary phone alerts. Chat history, ringing alarms and the original
 // schedule stay intact. Use the same occurrence key for FCM and live socket delivery.
 internal object QuietReminders {
+    private const val GAP = 5 * 60_000L
     private fun owner(c: Context) = TaskWidget.owner(AgentStore(c).agents.value)?.id
     private fun prefs(c: Context, agent: String) = c.getSharedPreferences("held-reminders-$agent", 0)
-    fun clear(c: Context, agent: String) = prefs(c, agent).edit().clear().apply()
+    @Synchronized fun clear(c: Context, agent: String) = prefs(c, agent).edit().clear().apply()
 
     fun busy(c: Context, agent: String) =
         DeviceAccess(c, agent).enabled("call_state") && c.liveCall() == "busy"
@@ -32,7 +34,10 @@ internal object QuietReminders {
     }
 
     fun awake(c: Context, agent: String) {
-        prefs(c, agent).edit().putLong("awake", System.currentTimeMillis()).apply()
+        synchronized(this) {
+            val now = System.currentTimeMillis()
+            prefs(c, agent).edit().putLong("awake", now).putLong("last", now).remove("sleeping").apply()
+        }
         recheck(c)
     }
 
@@ -45,66 +50,108 @@ internal object QuietReminders {
         alarm.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delay, intent)
     }
 
-    private fun waitMs(c: Context, agent: String, at: Long): Long {
-        if (agent.isEmpty() || owner(c) != agent) return 0L
-        val now = System.currentTimeMillis()
+    // Record an estimated sleep transition once, even when no alert is waiting.
+    // A repeated foreground event, phone broadcast or retry must never move the deadline.
+    private fun sleepHold(c: Context, agent: String, store: SharedPreferences, now: Long): Boolean {
+        val sleeping = asleep(c, agent)
+        val observed = store.getLong("sleeping", 0L)
+        if (sleeping) {
+            store.edit().putLong("sleeping", now).apply()
+        } else if (observed != 0L) {
+            val edit = store.edit().remove("sleeping")
+            if (now - observed in 0L..1_500_000L && DeviceAccess(c, agent).enabled("sleep"))
+                edit.putLong("last", now)
+            edit.apply()
+        }
+        return sleeping
+    }
+
+    // The two delivery paths already lock their own receipt stores. Only reserve a
+    // slot under this shared lock. Never call back into either path while holding it.
+    @Synchronized private fun defer(c: Context, agent: String, item: DueReminder?, seq: Long, retryAt: Long?): Boolean {
+        if (agent.isEmpty() || owner(c) != agent) return retryAt != null
+        val store = prefs(c, agent)
+        val now = retryAt ?: System.currentTimeMillis()
+        val key = if (item != null) "due:" + item.id else "check"
+        val check = store.getLong("check", 0L)
+        if (retryAt != null && (!store.contains(key) || item == null && check != seq)) return true
+        if (retryAt == null && item == null && seq <= check) return true
+
+        val sleeping = sleepHold(c, agent, store, now)
+        val age = now - (item?.at ?: store.getLong("at", now))
+        val since = now - store.getLong("last", now - GAP)
         val planned = Alarms.wakeDelay(c, agent, now)
-        return when {
-            planned > 0 -> planned
+        val delay = when {
+            planned > 0L -> planned
             busy(c, agent) -> 60_000L
-            now - at in -60_000L..43_200_000L && asleep(c, agent) -> 300_000L
+            sleeping && age in -60_000L..43_200_000L -> GAP
+            // A concurrent recheck may have captured its time just before another
+            // receiver reserved a slot. It must not release a second alert.
+            since in -GAP until GAP -> GAP - since.coerceAtLeast(0L)
+            // A new arrival must not jump the queue if Android alarms were delayed.
+            retryAt == null && store.all.keys.any { it.startsWith("due:") || it == "check" } -> 1_000L
             else -> 0L
         }
+        if (delay == 0L) {
+            val edit = store.edit().putLong("last", now)
+            if (item == null) edit.remove("check").remove("at")
+            edit.apply()
+            return false
+        }
+        if (retryAt == null && (item == null || !store.contains(key))) {
+            // Distinguish simultaneous arrivals. Keep the event timestamp intact for actions.
+            val order = maxOf(now, store.getLong("order", 0L) + 1L)
+            val edit = store.edit().putLong("order", order)
+            if (item == null) {
+                // One chat notification covers all pending check-ins. Keep only the newest ID.
+                edit.putLong("check", seq).putLong("at", order)
+            } else {
+                val value = JSONObject().put("id", item.id).put("body", item.body).put("group", item.group)
+                    .put("place", item.place).put("at", item.at).put("checkin", item.checkin).put("order", order)
+                edit.putString(key, value.toString())
+            }
+            if (!edit.commit()) return false
+        }
+        retry(c, delay)
+        return true
     }
 
-    // Timed follow-ups use chat receipts. Hold only the latest sequence and
-    // recheck unread status instead of saving a second copy of the message.
-    fun holdCheck(c: Context, agent: String, seq: Long): Boolean {
-        val delay = waitMs(c, agent, System.currentTimeMillis())
-        if (delay == 0L) return false
+    fun holdCheck(c: Context, agent: String, seq: Long, retryAt: Long?) = defer(c, agent, null, seq, retryAt)
+    fun hold(c: Context, item: DueReminder, retryAt: Long?) = defer(c, item.agent, item, 0, retryAt)
+
+    @Synchronized fun discardCheck(c: Context, agent: String, seq: Long) {
         val store = prefs(c, agent)
-        if (seq > store.getLong("check", 0L)) {
-            store.edit().putLong("check", seq).putLong("at", System.currentTimeMillis()).apply()
-        }
-        retry(c, delay)
-        return true
+        if (store.getLong("check", 0L) == seq) store.edit().remove("check").remove("at").apply()
     }
 
-    // Called with the DueReminders lock held, including when draining after a restart.
-    fun hold(c: Context, item: DueReminder): Boolean {
-        val delay = waitMs(c, item.agent, item.at)
-        if (delay == 0L) return false
-        val store = prefs(c, item.agent)
-        val key = "due:" + item.id
-        if (!store.contains(key)) {
-            val value = JSONObject().put("id", item.id).put("body", item.body).put("group", item.group)
-                .put("place", item.place).put("at", item.at).put("checkin", item.checkin)
-            if (!store.edit().putString(key, value.toString()).commit()) return false
-        }
-        retry(c, delay)
-        return true
-    }
-
-    fun recheck(c: Context, receipts: (String) -> ChatReceipts = { AppContainer.agents.repo(it).receipts }) {
+    fun recheck(c: Context, now: Long = System.currentTimeMillis(),
+                receipts: (String) -> ChatReceipts = { AppContainer.agents.repo(it).receipts }) {
         val agent = owner(c) ?: return
         val store = prefs(c, agent)
-        val seq = store.getLong("check", 0L)
-        if (seq > 0) {
-            val delay = waitMs(c, agent, store.getLong("at", 0))
-            if (delay > 0) retry(c, delay) else {
-                store.edit().remove("check").remove("at").apply()
-                receipts(agent).resumeCheck(seq)
-            }
+        val snapshot = synchronized(this) {
+            sleepHold(c, agent, store, now)
+            store.all
         }
-        for ((key, value) in store.all) {
+        val seq = snapshot["check"] as? Long ?: 0L
+        val waiting = mutableListOf<Pair<Long, DueReminder?>>()
+        if (seq > 0L) waiting.add((snapshot["at"] as? Long ?: 0L) to null)
+        for ((key, value) in snapshot) {
             if (!key.startsWith("due:") || value !is String) continue
-            val item = runCatching {
+            runCatching {
                 val data = JSONObject(value)
-                DueReminder(data.getString("id"), data.getString("body"), agent, data.optBoolean("group"),
+                val item = DueReminder(data.getString("id"), data.getString("body"), agent, data.optBoolean("group"),
                     data.optString("place"), data.getLong("at"), data.optString("checkin"))
-            }.getOrNull()
-            if (item != null && owner(c) == agent) DueReminders.deliver(c, item)
-            else store.edit().remove(key).apply()
+                waiting.add(data.optLong("order", item.at) to item)
+            }.onFailure { store.edit().remove(key).apply() }
+        }
+        for ((_, item) in waiting.sortedBy { it.first }) {
+            if (item == null) {
+                receipts(agent).resumeCheck(seq, now)
+                if (store.getLong("check", 0L) == seq) return
+            } else {
+                DueReminders.deliver(c, item, now)
+                if (store.contains("due:" + item.id)) return
+            }
         }
     }
 

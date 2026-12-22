@@ -59,14 +59,14 @@ internal object DueReminders {
 
     // The socket and push can arrive in either order, even across a process restart.
     // Keep only occurrence identifiers here, never reminder text.
-    @Synchronized fun deliver(context: Context, item: DueReminder) {
+    @Synchronized fun deliver(context: Context, item: DueReminder, retryAt: Long? = null) {
         if (item.body.isBlank() || item.id.isBlank()) return
         val seen = context.getSharedPreferences("reminder-delivery", Context.MODE_PRIVATE)
         if (seen.contains(item.tag)) {
             QuietReminders.released(context, item)
             return
         }
-        if (QuietReminders.hold(context, item)) return
+        if (QuietReminders.hold(context, item, retryAt)) return
         val old = seen.all
         seen.edit().apply {
             if (old.size >= 128) old.minByOrNull { it.value as Long }?.let { remove(it.key) }

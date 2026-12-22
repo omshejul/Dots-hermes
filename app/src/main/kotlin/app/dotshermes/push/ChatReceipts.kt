@@ -86,13 +86,16 @@ internal class ChatReceipts(
         return true
     }
 
-    internal fun resumeCheck(seq: Long) =
-        notifyIfPending(app.dotshermes.data.model.MAIN_CHAT, seq, "New check-in from Menaka", "", null, false)
+    @Synchronized internal fun resumeCheck(seq: Long, now: Long) {
+        val chat = app.dotshermes.data.model.MAIN_CHAT
+        if (sequences.value[chat]?.contains(seq) != true) return QuietReminders.discardCheck(context, agent, seq)
+        notifyIfPending(chat, seq, "New check-in from Menaka", "", null, true, now)
+    }
 
-    @Synchronized private fun notifyIfPending(chat: String, seq: Long, body: String, title: String, cardId: String?, personal: Boolean) {
+    @Synchronized private fun notifyIfPending(chat: String, seq: Long, body: String, title: String, cardId: String?, personal: Boolean, retryAt: Long? = null) {
         val ids = sequences.value[chat] ?: return
         if (seq !in ids) return
-        if (personal && chat == app.dotshermes.data.model.MAIN_CHAT && QuietReminders.holdCheck(context, agent, seq)) return
+        if (personal && chat == app.dotshermes.data.model.MAIN_CHAT && QuietReminders.holdCheck(context, agent, seq, retryAt)) return
         val html = Notifications.showAgentMessage(context, agent, "message", body, chat, title, ids.size, seq)
         if (ids.maxOrNull() != seq) return
         if (html != null) scope.launch { renderCard(chat, seq, html) }

@@ -328,6 +328,7 @@ class ZenRenderTest {
             }
         }
         rule.onNodeWithText("Call Mum").assertIsDisplayed()
+        rule.onNodeWithText("Around ", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Pick up keys").assertIsDisplayed()
         rule.onNodeWithText("Leaving Work · Once · After 19:00").assertIsDisplayed()
         rule.onNodeWithText("Offline · Last synced schedule").assertIsDisplayed()
@@ -354,6 +355,7 @@ class ZenRenderTest {
         rule.onNodeWithText("View all (2)").assertDoesNotExist()
         rule.onNodeWithText("Call Mum").performClick()
         rule.onNodeWithText("Edit reminder").assertIsDisplayed()
+        rule.onNodeWithText("The time is flexible.", substring = true).assertExists()
         rule.onNodeWithText("Save").assertIsNotEnabled()
     }
 
