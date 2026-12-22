@@ -22,7 +22,7 @@ PACE = 5 * 60
 log = logging.getLogger(__name__)
 SCHEMA = {
     "name": "menaka_tasks",
-    "description": "Track private commitments via track with state and optional mode. Use id to update, title when new, description for context and question for a scheduled check. Review means silently reconsider at or after at. None waits for news. Use add for a requested phone alert in India time and verify the saved or matched item it returns. For a pending private reply, follow_up sets a separate non-ringing check-in. Supply mode and a short status question in title. Use list to find existing tasks, commitments and followups. Use the fu- id to replace or cancel a follow-up without affecting an alarm.",
+    "description": "Track private commitments via track with state and optional mode. Use id to update, title when new, description for context and question for a scheduled check. Keep a timed check for unfinished task reminders using track with mode=time, at and question. Review and none are for background topics. Use add for a requested phone alert in India time and verify the saved or matched item it returns. For a pending private reply, follow_up sets a separate non-ringing check-in. Supply mode and a short status question in title. Use list to find existing tasks, commitments and followups. Use the fu- id to replace or cancel a follow-up without affecting an alarm.",
     "parameters": {
         "type": "object",
         "required": ["action"],
@@ -332,6 +332,8 @@ def manage(db, args):
         }
     if action in ("add", "later"):
         due = stamp(args["at"])
+        if action == "later" and due <= now:
+            raise ValueError("Choose an exact future date and time")
         if due < now - 60 and len(args["at"]) > 10:
             raise ValueError("Choose a future time")
         explicit = int(
@@ -419,6 +421,7 @@ def manage(db, args):
                 return {"updated": 0}
             changed = advance(db, args["id"], *row, now).rowcount
             if changed:
+                _close_alarm_checks(db, args["id"], previous, now, done=True)
                 _task_outcome(db, args["id"], action, previous)
             return {"updated": changed}
     if action in ("done", "cancel"):
@@ -436,6 +439,7 @@ def manage(db, args):
     else:
         raise ValueError("Unknown action")
     if cur.rowcount and previous:
+        _close_alarm_checks(db, args["id"], previous, now, done=action == "done")
         _task_outcome(db, args["id"], action, previous)
     return {"updated": cur.rowcount}
 
@@ -501,6 +505,47 @@ def schedule(db, now):
     return result
 
 
+def occurrence_key(batch):
+    # Android can stop a locally scheduled alarm before the gateway publishes it.
+    # Both paths must identify the same check, independently of the alarm series.
+    return "c-" + uuid.uuid5(uuid.NAMESPACE_URL, "menaka:" + batch).hex[:16]
+
+
+def arm_occurrence(db, batch, title, now, *, due=None, period=0, description="", checkin=""):
+    title = " ".join(title.split())[:120]
+    expires = 0
+    if due is not None:
+        # Legacy wake-only alarms predate the wake_span field.
+        if title.casefold() in ("wake", "wake up", "wake me up", "wake-up", "wake-up alarm", "morning alarm"):
+            return
+        if title.casefold() == "alarm":
+            title = " ".join(description.split())[:120]
+            if not title:
+                return
+        expires = due + period * 86400 if period else 0
+        # Two daily slots for the same task must not leave yesterday's question
+        # active when the other slot rings.
+        another, = db.execute("""SELECT min(due) FROM tasks WHERE urgent=1 AND due>?
+                                  AND title=? COLLATE NOCASE""", (due, title)).fetchone()
+        if another:
+            expires = min(expires or another, another)
+        if expires and expires <= now:
+            return
+    medical = commitments.medicine_check(title, description, checkin)
+    commitments.arm(db, occurrence_key(batch), title, now, expires=expires, one_off=medical,
+                    question=commitments.NEUTRAL_CHECK if medical else "")
+
+
+def _close_alarm_checks(db, ident, previous, now, *, done=False):
+    _, due, urgent, period, _ = previous
+    if not urgent:
+        return
+    # Stop advances a recurring series, leaving the last occurrence's check open.
+    for slot in {due, due - period * 86400}:
+        commitments.finish(db, occurrence_key(f"alarm-{ident}-{slot}"),
+                           "completed" if done else "no_longer_relevant", now)
+
+
 def respond(db, batch, action, now):
     if (
         not isinstance(batch, str)
@@ -509,9 +554,12 @@ def respond(db, batch, action, now):
     ):
         return False
     if action == "done" and batch.startswith("alarm-"):
-        row = db.execute("""SELECT id,due,period,wake_span IS NOT NULL AND wake_released=0 FROM tasks
+        # Android's "done" means Stop here. Only a separate reply establishes completion.
+        row = db.execute("""SELECT id,due,period,wake_span,wake_released,title,description,checkin FROM tasks
                             WHERE urgent=1 AND 'alarm-'||id||'-'||due=?""", (batch,)).fetchone()
-        if row and row[3] and 0 <= now-row[1] < 7200:
+        if row and row[3] is None:
+            arm_occurrence(db, batch, row[5], now, due=row[1], period=row[2], description=row[6], checkin=row[7])
+        elif row and not row[4] and 0 <= now-row[1] < 7200:
             _woke(db, now)
         if row and row[2]:
             advance(db, *row[:3], now)
@@ -653,6 +701,7 @@ class Reminders:
                 WHERE id=? AND title=?""", (title, desc, period, urgent, due//1000, due//1000,
                                              urgent, span, old["id"], old["title"]))
         if cur.rowcount:
+            _close_alarm_checks(self.db, old["id"], previous, int(time.time()))
             if urgent:
                 self.db.execute("DELETE FROM commitments WHERE id=?", (old["id"],))
             else:
@@ -694,6 +743,9 @@ class Reminders:
 
     async def sync(self):
         snapshot = self.profile()
+        clock = getattr(self.a, "heartbeat_schedule", None)
+        if clock:
+            clock.sleep_window(wake_until(self.db, int(time.time())))
         if snapshot != self.previous_profile:
             for ws, client in list(self.a._clients.items()):
                 if client.get("profile_reminders") and client.get("web") is None:
@@ -754,7 +806,7 @@ class Reminders:
             now = int(time.time() * 1000)
             if not now < until < 253402300800000:
                 return {"ok": False}
-            due = until // 1000
+            due = (until + 999) // 1000
             if self.db.execute("UPDATE tasks SET voice_call=1 WHERE batch=? AND voice_call=2", (batch,)).rowcount:
                 source = dict(type="message", role="agent", chat="owner", reminder=True)
             else:
@@ -771,6 +823,7 @@ class Reminders:
                 if not title:
                     return {"ok": False}
                 _one_shot(self.db, title[:120], due, title[120:].strip(), source.get("checkin", ""))
+                commitments.finish(self.db, occurrence_key(batch), "no_longer_relevant", now // 1000)
             else:
                 rows = self.db.execute("SELECT id,urgent,period,next FROM tasks WHERE batch=?", (batch,)).fetchall()
                 if len(rows) != 1 or rows[0][1:] != (0, 0, None):
@@ -792,11 +845,11 @@ class Reminders:
         if battery:
             # Keep the daily receipt. A later snooze belongs to the owner.
             self.db.execute("UPDATE planned SET task=NULL WHERE source GLOB 'battery:*' AND task=?", (ident,))
-        else:
-            commitments.handed_off(self.db, ident, title, now, True)
         # Preserve exact on battery checks so startup cannot turn them into open commitments.
         self.db.execute("UPDATE tasks SET batch=?,last=?,next=NULL,tries=tries+1,explicit=? WHERE id=?",
                         (batch, now, int(battery), ident))
+        if not battery:
+            commitments.handed_off(self.db, ident, title, now, True)
         self.db.execute("INSERT INTO nudges VALUES(?,?,?)", (batch, now, int(battery or not explicit)))
         self.db.execute("DELETE FROM nudges WHERE sent<?", (now - 7 * 86400,))
         if self.db.execute("UPDATE tasks SET voice_call=2 WHERE id=? AND voice_call=1", (ident,)).rowcount:
@@ -874,6 +927,8 @@ class Reminders:
                 wake = dict(wake_up=True, wake_released=bool(released)) if span is not None else {}
                 event = self.hist.add(dict(type="message", id=batch, role="agent", chat="owner", text=title,
                                            ts=now*1000, final=True, reminder=True, urgent=True, description=desc, checkin=q, period=period, at=due*1000, **wake))
+                if span is None:
+                    arm_occurrence(self.db, batch, title, now, due=due, period=period, description=desc, checkin=q)
             self.a._notify("reminder", batch, title)
             await self.a._push(dict(event, reminder_group=False))
         if self.busy():
@@ -914,7 +969,9 @@ class Reminders:
                 body = await asyncio.to_thread(compose, title, context, self.home / "codex/auth.json")
             except Exception as exc:
                 log.warning("Reminder composer unavailable (%s)", type(exc).__name__)
-                body = "SKIP"
+                # A temporary failure isn't a decision to drop this reminder.
+                self.db.execute("UPDATE tasks SET next=? WHERE id=? AND next<=?", (now+300, ident, now))
+                return
             now = int(time.time())
             if self.busy() or version != self.hist.seq:
                 return
@@ -930,8 +987,8 @@ class Reminders:
                 if self.busy() or version != self.hist.seq:
                     return
             if body.strip().upper() == "SKIP":
-                commitments.handed_off(self.db, ident, title, now, False)
                 self.db.execute("UPDATE tasks SET next=NULL WHERE id=?", (ident,))
+                commitments.handed_off(self.db, ident, title, now, False)
                 return
             event = self._record(ident, title, body, now, explicit, battery=battery)
         await self._deliver(event)

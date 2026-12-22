@@ -528,8 +528,21 @@ class PlaceBridge:
                     prompt = ""
                 extra = dict(reminder=True, title=text, checkin=prompt)
                 text = reminder_text(text, "", prompt)
-            event = history.add(dict(type="message", id=event_id, role="agent", chat="owner",
-                                     text=text, ts=sent, final=True, **extra))
+            event = dict(type="message", id=event_id, role="agent", chat="owner",
+                         text=text, ts=sent, final=True, **extra)
+            if extra:
+                # Only an actual reminder crossing, not a status receipt or location update.
+                if __package__:
+                    from .reminders import arm_occurrence
+                else:
+                    from reminders import arm_occurrence
+                reminders = self.adapter.reminders
+                with reminders._transaction():
+                    event = history.add(event)
+                    arm_occurrence(reminders.db, event_id, extra.get("title", text), now // 1000,
+                                   checkin=frame.get("checkin"))
+            else:
+                event = history.add(event)
             await self.adapter._push(event)
         await self.adapter._push(dict(type="mobile_result", ref=frame.get("ref"), ok=True), ws)
 

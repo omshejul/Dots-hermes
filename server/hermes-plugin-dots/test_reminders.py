@@ -151,6 +151,18 @@ class Tests(IsolatedAsyncioTestCase):
         await self.s.tick(False)
         self.a._notify.assert_called_once()
 
+    async def test_composer_outage_and_skip_leave_future_times(self):
+        task = self.add()
+        self.compose.side_effect = [TimeoutError(), "SKIP"]
+        await self.s.tick(True)
+        self.assertEqual(self.db.execute("SELECT next FROM tasks").fetchone()[0], self.now+300)
+        self.now += 300
+        await self.s.tick(True)
+        check, = r.followups.plans(self.db, self.now)
+        self.assertEqual(check["commitment"], task["id"])
+        self.assertGreater(r.stamp(check["at"]), self.now)
+        self.a._notify.assert_not_called()
+
     async def test_budget(self):
         for i in range(4):
             self.add(str(i))
@@ -396,8 +408,13 @@ class Tests(IsolatedAsyncioTestCase):
         self.now = r.stamp("2030-02-02T08:35")
         await self.s.tick(True)
         self.a._notify.assert_called_once()
-        topic, = r.manage(self.db, {"action":"list"})["commitments"]
-        self.assertTrue(topic["ready"])
+        r.followups.maintain(self.db, self.now)
+        listing = r.manage(self.db, {"action":"list"})
+        topic, = listing["commitments"]
+        plan, = listing["followups"]
+        self.assertFalse(topic["ready"])
+        self.assertEqual(plan["commitment"], topic["id"])
+        self.assertGreater(r.stamp(plan["at"]), self.now)
 
     async def test_urgent_is_single_and_independent_of_busy_chat(self):
         self.add(explicit=True)
@@ -658,6 +675,8 @@ class ReminderChat(IsolatedAsyncioTestCase):
         item, = self.s.profile()["items"]
         self.assertEqual((item["id"], item["next_ms"], item["exact"]), (task["id"], self.until, True))
         self.assertEqual(self.db.execute("SELECT state FROM commitments").fetchone(), ("postponed",))
+        r.followups.maintain(self.db, self.now)
+        self.assertFalse(r.followups.plans(self.db, self.now))
         self.now += 900
         await self.s.tick(False)
         await self.s.tick(False)

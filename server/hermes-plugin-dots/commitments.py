@@ -16,6 +16,15 @@ def init(db):
         id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, note TEXT DEFAULT '',
         review_at INTEGER, changed INTEGER, evidence INTEGER DEFAULT 0, last_sent INTEGER DEFAULT 0,
         checks INTEGER DEFAULT 0, version TEXT NOT NULL)""")
+    columns = {r[1] for r in db.execute("PRAGMA table_info(commitments)")}
+    if "one_off" not in columns:
+        db.execute("ALTER TABLE commitments ADD COLUMN one_off INTEGER NOT NULL DEFAULT 0")
+    if "retry_until" not in columns:
+        db.execute("ALTER TABLE commitments ADD COLUMN retry_until INTEGER")
+        # Bring forward open reminder checks only. Leave muted topics and old conversations alone.
+        db.execute("""UPDATE commitments SET retry_until=0 WHERE state='pending' AND review_at IS NOT NULL
+            AND (id IN (SELECT id FROM tasks WHERE urgent=0 AND next IS NULL AND last>0)
+              OR id IN (SELECT commitment FROM followups WHERE due>0))""")
     # Existing ordinary reminders that already fired used to repeat at a fixed hour.
     # Keep the batch for notification actions. Leave unserved requests and alarms alone.
     db.execute("""INSERT OR IGNORE INTO commitments(id,title,state,review_at,changed,last_sent,checks,version)
@@ -24,9 +33,74 @@ def init(db):
     db.execute("UPDATE tasks SET next=NULL WHERE urgent=0 AND explicit=0 AND batch IS NOT NULL AND next IS NOT NULL")
 
 
+def next_slot(now, checks=0):
+    # A dated fallback also covers a silent dismissal or a missed heartbeat.
+    due = ((now + (followups.DAY if checks else 7200) + 299) // 300) * 300
+    return daytime(due)
+
+
+def daytime(due):
+    local = datetime.fromtimestamp(due, followups.IST)
+    if 8 <= local.hour < 22:
+        return due
+    morning = int(local.replace(hour=9, minute=30, second=0, microsecond=0).timestamp())
+    return morning + (followups.DAY if local.hour >= 22 else 0)
+
+
+def _next(db, key, now, *, question="", since=None):
+    row = db.execute("""SELECT title,checks,retry_until,one_off FROM commitments
+        WHERE id=? AND retry_until IS NOT NULL AND state NOT IN ('completed','no_longer_relevant')
+        AND NOT EXISTS(SELECT 1 FROM tasks WHERE id=? AND next IS NOT NULL)
+        AND NOT EXISTS(SELECT 1 FROM followups WHERE commitment=?)""", (key,key,key)).fetchone()
+    if not row:
+        return
+    title, checks, expires, once = row
+    due = next_slot(now, checks)
+    if (once and checks) or (expires and due >= expires):
+        finish(db,key,"no_longer_relevant",now)
+        return
+    if once or medicine_check(title):
+        question = NEUTRAL_CHECK
+    elif not isinstance(question, str) or not question.strip() or not question.isprintable() or len(question)>150 or "://" in question:
+        clean = " ".join(title.split())[:120]
+        question = ("Did you get to this? " + clean) if clean.isprintable() and "://" not in clean else NEUTRAL_CHECK
+    cursor = 0
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
+        # After a restart, keep replies that arrived since the original alert in scope.
+        cursor = db.execute("""SELECT coalesce(max(seq),0) FROM events WHERE chat='owner'
+                              AND (? IS NULL OR json_extract(data,'$.ts') < ?)""",
+                            (since, (since or 0)*1000)).fetchone()[0]
+    return followups.save(db, dict(mode="time",at=followups.iso(due),title=question),
+                          now, commitment=key, cursor=cursor, automatic=True)
+
+
+def arm(db, key, title, now, *, question="", expires=0, one_off=False):
+    """One task per alarm occurrence or place crossing, including on replay."""
+    if expires and now >= expires:
+        return
+    once = one_off or medicine_check(title, question)
+    created = db.execute("""INSERT OR IGNORE INTO commitments
+        (id,title,state,changed,last_sent,version,retry_until,one_off)
+        VALUES(?,?,'pending',?,?,?,?,?)""",
+        (key,title[:120],now,now,uuid.uuid4().hex,expires,int(once)))
+    if created.rowcount:
+        return _next(db, key, now, question=question)
+
+
+def recover(db, now):
+    """Recover missing or expired checks without replaying alarms after downtime."""
+    for key, since in db.execute("""SELECT id,max(changed,last_sent) FROM commitments
+            WHERE retry_until IS NOT NULL
+            AND state NOT IN ('completed','no_longer_relevant') AND
+            NOT EXISTS(SELECT 1 FROM followups WHERE commitment=commitments.id)
+            AND NOT EXISTS(SELECT 1 FROM tasks WHERE tasks.id=commitments.id AND next IS NOT NULL)""").fetchall():
+        _next(db,key,now,since=since)
+
+
 def snapshot(db, now, *, closed=False):
     rows = db.execute("""SELECT c.id,c.title,c.state,c.note,c.review_at,c.changed,c.evidence,c.last_sent,
-        c.checks,c.version,t.next,EXISTS(SELECT 1 FROM followups f WHERE f.commitment=c.id
+        c.checks,c.version,t.next,c.retry_until,c.one_off,
+        EXISTS(SELECT 1 FROM followups f WHERE f.commitment=c.id AND f.id LIKE 'fu-auto-%'),EXISTS(SELECT 1 FROM followups f WHERE f.commitment=c.id
             AND (f.phone_until>? OR f.due>?))
         FROM commitments c LEFT JOIN tasks t ON t.id=c.id
         WHERE c.state NOT IN ('completed','no_longer_relevant') OR (? AND c.changed>?)
@@ -36,8 +110,9 @@ def snapshot(db, now, *, closed=False):
                       scheduled=followups.iso(next_at), planned=bool(planned),
                       ready=bool(review is not None and review <= now and not planned and next_at is None
                                  and state not in CLOSED and now-sent >= followups.GAP),
-                      version=version, evidence=evidence)
-            for key,title,state,note,review,changed,evidence,sent,checks,version,next_at,planned in rows}
+                      version=version, evidence=evidence, fallback=bool(fallback),
+                      repeating=expires is not None, single_check=bool(once))
+            for key,title,state,note,review,changed,evidence,sent,checks,version,next_at,expires,once,fallback,planned in rows}
 
 
 def public(row):
@@ -46,7 +121,7 @@ def public(row):
 
 def finish(db, key, state, now):
     db.execute("DELETE FROM followups WHERE commitment=?", (key,))
-    db.execute("""UPDATE commitments SET state=?,changed=?,note='',review_at=NULL,version=?
+    db.execute("""UPDATE commitments SET state=?,changed=?,note='',review_at=NULL,retry_until=NULL,version=?
                   WHERE id=? AND state NOT IN ('completed','no_longer_relevant')""",
                (state, now, uuid.uuid4().hex, key))
     db.execute("DELETE FROM tasks WHERE id=? AND urgent=0", (key,))
@@ -63,15 +138,31 @@ def handed_off(db, key, title, now, sent):
         VALUES(?,?,'pending',0,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,
         state='pending',review_at=0,changed=excluded.changed,last_sent=excluded.last_sent,
         version=excluded.version""", (key,title,now,now if sent else 0,uuid.uuid4().hex))
+    question = ""
+    # Skipping an intrusive first alert doesn't establish completion either.
+    desc, prompt = db.execute("SELECT description,checkin FROM tasks WHERE id=?", (key,)).fetchone()
+    if prompt:
+        import json
+        try:
+            question = json.loads(prompt)["question"]
+        except (ValueError, KeyError, TypeError):
+            pass
+    db.execute("UPDATE commitments SET retry_until=0,one_off=?,checks=0 WHERE id=?",
+               (int(medicine_check(title,desc,prompt)),key))
+    _next(db, key, now, question=question)
 
 
 def contacted(db, key, now, *, sent=True):
-    # A planned pair can still finish. New unsolicited checks need new evidence.
+    # A planned pair keeps its timed check. Only an unfinished reminder renews.
     # On SKIP keep the last change time, so the reply that stopped delivery
     # can still close the topic at the next heartbeat.
     db.execute("""UPDATE commitments SET review_at=NULL,version=?,checks=checks+?,
         last_sent=CASE WHEN ? THEN ? ELSE last_sent END WHERE id=?""",
                (uuid.uuid4().hex, int(sent), sent, now, key))
+    if sent:
+        _next(db, key, now)
+    else:
+        db.execute("UPDATE commitments SET retry_until=NULL WHERE id=?", (key,))
 
 
 def apply(db, args, now, *, evidence=None, prior=None, cursor=None):
@@ -94,7 +185,8 @@ def apply(db, args, now, *, evidence=None, prior=None, cursor=None):
     state = args.get("state") or (prior["state"] if prior else "pending")
     if state not in STATES or (state in CLOSED and not prior):
         raise ValueError("Choose a valid state for this commitment")
-    if not evidence and (state != prior["state"] or not prior["ready"]):
+    refine = bool(prior and prior["fallback"] and args.get("mode") == "time")
+    if not evidence and (state != prior["state"] or not (prior["ready"] or refine)):
         raise ValueError("Status changes and early reviews require new evidence")
     title = prior["title"] if prior else args.get("title","").strip()
     note = args.get("description") or (prior["note"] if prior else "")
@@ -104,6 +196,15 @@ def apply(db, args, now, *, evidence=None, prior=None, cursor=None):
         key = "c-" + uuid.uuid4().hex[:16]
     mode = args.get("mode") or "review"
     at = args.get("at") or ""
+    if prior and prior["repeating"] and state not in CLOSED:
+        if mode == "phone_use":
+            mode = "both"
+            at = at or followups.iso(next_slot(now))
+        if mode not in ("time", "both"):
+            raise ValueError("Keep a dated task check. Use mode=time with at and question, or close the task.")
+        if prior["single_check"]:
+            mode = "time"
+            args = dict(args, question=NEUTRAL_CHECK)
     # While a plan exists, snapshot suppresses review. If the phone stays locked
     # until it expires, the next heartbeat can reconsider the still-open topic.
     review = 0 if mode in ("phone_use","time","both") else None
@@ -137,6 +238,11 @@ def apply(db, args, now, *, evidence=None, prior=None, cursor=None):
             VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,note=excluded.note,
             review_at=excluded.review_at,changed=excluded.changed,evidence=excluded.evidence,version=excluded.version""",
             (key,title,state,note,review,now,evidence or prior["evidence"],uuid.uuid4().hex))
+        if not prior and mode == "time" and state in ("pending","in_progress","postponed"):
+            once = medicine_check(title,note,args.get("question"))
+            db.execute("UPDATE commitments SET retry_until=0,one_off=? WHERE id=?", (int(once),key))
+            if once:
+                args = dict(args,question=NEUTRAL_CHECK)
         result = dict(id=key,state=state,status="saved",review_at=followups.iso(review))
         if mode not in ("review","none"):
             plan = dict(mode=mode,title=args.get("question",""),at=at,question=args.get("second",""),
@@ -176,7 +282,8 @@ def review(db, updates, topics, replies, now, cursor, can_nudge, candidates, eli
             args = dict(change)
             mode = args.get("mode") or "review"
             if mode not in ("review","none"):
-                if not can_nudge or saved or (prior and not prior["ready"] and not seq):
+                refine = mode == "time" and prior and prior["fallback"]
+                if saved or (not refine and (not can_nudge or (prior and not prior["ready"] and not seq))):
                     continue
                 if mode == "now":
                     args.update(mode="time", at=followups.iso(now+1))
@@ -196,3 +303,17 @@ def review(db, updates, topics, replies, now, cursor, can_nudge, candidates, eli
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
             continue
     return saved
+
+
+NEUTRAL_CHECK = "Is that earlier reminder taken care of?"
+
+
+def medicine_check(*texts):
+    """Prefer a private, neutral, one-off question for recognizable medicine reminders."""
+    import re
+    return re.search(
+        r"\b(?:medications?|medicines?|meds?|pills?|tablets?|doses?|capsules?|insulin|injections?|"
+        r"dawa(?:i|yi)?|dava(?:i|yi)?|goli|golya|aushadh\w*)\b|"
+        r"दवा|औषध|गोळी|गोळ्य|गोली|गोलिय|डोस|खुराक|टॅब्लेट|टैबलेट|इन्सुलिन|इंसुलिन",
+        " ".join(s for s in texts if isinstance(s, str)), re.IGNORECASE,
+    ) is not None

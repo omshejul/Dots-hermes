@@ -215,6 +215,24 @@ def _planner_output(raw, originals):
     return json.loads(raw, object_hook=restore)
 
 
+async def phone_timing(r, bridge, timing, seq):
+    """Use only current coarse states with live permission."""
+    hints = {}
+    if timing:
+        from .place_bridge import TIMING
+        try:
+            response = await asyncio.wait_for(bridge.call(dict(tool="get_device_info", sections=list(TIMING))), 2)
+        except (TimeoutError, OSError, RuntimeError):
+            response = {}
+        if r.busy() or r.hist.seq != seq or bridge.phone_consent("timing") is not timing:
+            return
+        for section, known_states in TIMING.items():
+            value = response.get(section)
+            if isinstance(value, dict) and value.get("state") in known_states:
+                hints[section] = value["state"]
+    return hints
+
+
 async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     from .reminder_voice import SOL, isolated_reply
     from .reminders import checkin, stamp, quiet_since, ready_after, wake_until
@@ -282,23 +300,16 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     seq = r.hist.seq
     bridge = getattr(r.a, "places", None)
     timing = bridge.phone_consent("timing") if hasattr(bridge, "phone_consent") else None
-    hints = {}
-    if timing:
-        from .place_bridge import TIMING
-        try:
-            response = await asyncio.wait_for(bridge.call(dict(tool="get_device_info", sections=list(TIMING))), 2)
-        except (TimeoutError, OSError, RuntimeError):
-            response = {}
-        if r.busy() or r.hist.seq != seq or bridge.phone_consent("timing") is not timing:
-            return
-        for section, known_states in TIMING.items():
-            value = response.get(section)
-            if isinstance(value, dict) and value.get("state") in known_states:
-                hints[section] = value["state"]
+    hints = await phone_timing(r, bridge, timing, seq)
+    if hints is None:
+        return
     until = wake_until(db, now)
     if until:
         hints["wake_at"] = datetime.fromtimestamp(until, IST).isoformat()
-    can_nudge = not (pending or until or ready_after(db, now) > now or hints.get("call_state") == "busy" or hints.get("sleep") == "asleep"
+    # An evening check for one task must not block the rest of the day.
+    imminent = db.execute("SELECT 1 FROM followups WHERE due BETWEEN ? AND ? OR phone_until>? LIMIT 1",
+                          (now-followups.GAP, now+followups.GAP, now)).fetchone()
+    can_nudge = not (imminent or until or ready_after(db, now) > now or hints.get("call_state") == "busy" or hints.get("sleep") == "asleep"
             or (count or 0) >= 3 or now-(last or 0) < 7200
             or any(now-m.get("ts",0)/1000 < 180 for m in recent if m.get("type") == "message")
             or not 8 <= datetime.fromtimestamp(now, IST).hour < 22
@@ -459,6 +470,8 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
         team.accept(receipts)
         if advice and advice[-1]["priority"] == "now":
             team.defer(now)
+    if schedule:
+        schedule.decide(items.get("next_minutes") if isinstance(items, dict) else None, sleep=hints.get("sleep"))
     saved = None
     note = None
     if isinstance(items, dict):
@@ -472,8 +485,6 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
                 candidates.pop(items["catch_up"]["source"], None)
         if saved:
             remaining = min(remaining, 1)
-        if schedule:
-            schedule.decide(items.get("next_minutes"))
         initiative.record(db, items, state, now)
         for ref in finished:
             if db.execute("SELECT 1 FROM preparations WHERE source=?", (ref,)).fetchone():
@@ -1109,12 +1120,14 @@ class HeartbeatSchedule:
             self.team = Team(db, self.changed)
         unlock.init(db)
         self.retry_unlock_after = 0
+        self.wake_at = None
         self.minutes = None
         self.last = 0
         db.execute("CREATE TABLE IF NOT EXISTS heartbeat_clock (id INTEGER PRIMARY KEY, checked INTEGER, minutes INTEGER)")
         row = db.execute("SELECT checked,minutes FROM heartbeat_clock WHERE id=1").fetchone()
         if row:
-            self.last, self.minutes = row
+            self.last, minutes = row
+            self.decide(minutes)  # Ignore obsolete cadences on upgrade.
         db.execute("CREATE TABLE IF NOT EXISTS heartbeat_signals (source TEXT, ident TEXT, expires INTEGER, PRIMARY KEY(source,ident))")
 
     def observe(self, results, now):
@@ -1155,16 +1168,27 @@ class HeartbeatSchedule:
         self.changed.set()
         return {"status": "assessed", "interval_minutes": self.interval(now)}
 
-    def decide(self, minutes):
-        if type(minutes) is int and minutes in (5, 10, 30, 60, 120, 240):
+    def sleep_window(self, until):
+        # Recalculate the wait when a nap starts, a wake alarm moves or she gets up early.
+        if self.wake_at != until:
+            if not until and self.minutes in (None, 120, 180):
+                self.minutes = 60
+            self.wake_at = until
+            self.changed.set()
+
+    def decide(self, minutes, *, sleep=None):
+        if type(minutes) is int and minutes in (5, 10, 30, 60, 120, 180):
             self.minutes = minutes
+        if sleep == "asleep" and self.minutes not in (5, 10):
+            self.minutes = 180
+        elif sleep == "awake" and self.minutes in (None, 180):
+            self.minutes = 60
 
     def interval(self, now):
         hour = datetime.fromtimestamp(now, IST).hour
-        night = hour >= 23 or hour < 7
-        cadence = self.minutes or (240 if night else 60)
-        if not night:
-            cadence = min(cadence, 120)
+        cadence = self.minutes or (180 if hour >= 23 or hour < 7 else 60)
+        if self.wake_at and now < self.wake_at and cadence not in (5, 10):
+            cadence = 180
         for source, ident, end in self.db.execute("SELECT source,ident,expires FROM heartbeat_signals WHERE expires>?", (now,)):
             if source == "calendar" and end - now > 2700:
                 continue
@@ -1180,7 +1204,8 @@ class HeartbeatSchedule:
         morning = local.replace(hour=7, minute=0, second=0, microsecond=0)
         if local >= morning:
             morning += timedelta(days=1)
-        due = min(self.last + self.interval(now)*60, morning.timestamp())
+        boundary = self.wake_at if self.wake_at and self.wake_at > self.last else morning.timestamp()
+        due = min(self.last + self.interval(now)*60, boundary)
         if self.team:
             due = min(due, self.team.due(self.last))
         for (start,) in self.db.execute("SELECT expires FROM heartbeat_signals WHERE source='calendar' AND expires>?", (now,)):

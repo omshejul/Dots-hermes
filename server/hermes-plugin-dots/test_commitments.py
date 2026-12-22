@@ -214,7 +214,7 @@ class Commitments(IsolatedAsyncioTestCase):
         self.now += 300
         source=self.reply("Already sent")
         self.now += 300
-        self.model.return_value = "SKIP"
+        self.model.return_value = "STOP"
         await f.prepare(self.r,False)
         self.a._notify.assert_not_called()
         self.assertFalse(self.listing()["followups"])
@@ -343,3 +343,88 @@ class Commitments(IsolatedAsyncioTestCase):
         self.assertFalse(unlock.confirm(self.r,ticket))
         self.assertFalse(unlock.take(self.db,self.now))
         self.assertTrue(unlock.confirm(self.r,unlock.offer(self.r)))
+
+    async def test_unfinished_reminder_renews_once_and_done_stops_it(self):
+        sent = await self.r.immediate(dict(title="File the form"))
+        batch = self.a._notify.call_args.args[1]
+        self.a._notify.reset_mock()
+        reminders.init(self.db)
+        f.maintain(self.db, self.now)
+        check, = self.listing()["followups"]
+        self.assertEqual((check["commitment"], check["at"]), (sent["id"], f.iso(self.now+7200)))
+        self.now += 7200
+        self.model.return_value = "KEEP"
+        await f.prepare(self.r, False)
+        await f.prepare(self.r, False)
+        self.a._notify.assert_called_once()
+        renewed, = self.listing()["followups"]
+        self.assertEqual(renewed["at"], f.iso(self.now+f.DAY))
+        self.assertTrue(reminders.respond(self.db, batch, "done", self.now))
+        f.maintain(self.db, self.now + f.DAY)
+        self.assertFalse(self.listing()["followups"])
+
+    async def test_not_yet_never_leaves_an_undated_check(self):
+        key = (await self.r.immediate(dict(title="File the form")))["id"]
+        self.now += 60
+        self.reply("Not yet")
+        with self.assertRaisesRegex(ValueError, "dated"):
+            self.track(id=key, state="postponed", mode="none")
+        self.assertEqual(len(self.listing()["followups"]), 1)
+        at = f.iso(self.now + 3600)
+        self.track(id=key, state="postponed", mode="time", at=at, question="Form sent?")
+        check, = self.listing()["followups"]
+        self.assertEqual(check["at"], at)
+        self.now += 3600
+        self.model.return_value = "LATER"
+        await f.prepare(self.r, False)
+        check, = self.listing()["followups"]
+        self.assertGreater(reminders.stamp(check["at"]), self.now)
+        self.assertEqual(self.a._notify.call_count, 1)
+        reminders.manage(self.db, dict(action="cancel",id=key))
+        f.maintain(self.db, self.now)
+        self.assertFalse(self.listing()["followups"])
+
+    async def test_heartbeat_can_refine_a_fallback_once_without_an_extra_alert(self):
+        key = (await self.r.immediate(dict(title="File the form")))["id"]
+        change = dict(id=key, mode="time", at=f.iso(self.now+3600), question="Form sent?")
+        self.assertTrue(await self.plan([change]))
+        self.assertFalse(await self.plan([{**change, "at":f.iso(self.now+4800)}]))
+        check, = self.listing()["followups"]
+        self.assertEqual(check["at"], change["at"])
+        self.assertEqual(self.a._notify.call_count, 1)
+
+    async def test_restart_after_missed_time_keeps_late_completion_in_context(self):
+        self.now = reminders.stamp("2030-01-02T21:00")
+        await self.r.immediate(dict(title="File the form"))
+        check, = self.listing()["followups"]
+        self.assertEqual(reminders.stamp(check["at"]), reminders.stamp("2030-01-03T09:30"))
+        self.now += 3600
+        self.reply("Form submitted")
+        self.now = reminders.stamp("2030-01-03T10:00")
+        reminders.init(self.db)
+        f.maintain(self.db, self.now)
+        check, = self.listing()["followups"]
+        self.assertGreater(reminders.stamp(check["at"]), self.now)
+        self.now = reminders.stamp(check["at"])
+        self.model.return_value = "STOP"
+        await f.prepare(self.r, False)
+        self.assertIn("Form submitted", self.model.call_args.args[1])
+        f.maintain(self.db, self.now)
+        self.assertFalse(self.listing()["followups"])
+        self.assertEqual(self.a._notify.call_count, 1)
+
+    async def test_busy_call_and_sleep_each_move_the_same_check(self):
+        await self.r.immediate(dict(title="File the form"))
+        self.now += 7200
+        self.a.places = NS(phone_consent=Mock(return_value=object()), call=AsyncMock())
+        for name, state, delay in [("call_state","busy",900), ("sleep","asleep",1800)]:
+            self.a.places.call.return_value = {name:dict(state=state)}
+            await f.prepare(self.r, False)
+            check, = self.listing()["followups"]
+            self.now += delay
+            self.assertEqual(check["at"], f.iso(self.now))
+        self.model.assert_not_called()
+        self.a.places.call.return_value = {}
+        self.model.return_value = "KEEP"
+        await f.prepare(self.r, False)
+        self.assertEqual(self.a._notify.call_count, 2)

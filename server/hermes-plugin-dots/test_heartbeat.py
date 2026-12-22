@@ -296,25 +296,71 @@ class ScheduleTest(IsolatedAsyncioTestCase):
             await h.heartbeat(reminders)
         sleep.assert_awaited_once_with(60)
 
+    def test_sleep_default_upgrade_and_phone_override(self):
+        night = datetime(2030, 1, 1, 1, tzinfo=h.IST).timestamp()
+        self.db.execute("INSERT INTO heartbeat_clock VALUES(1,?,240)", (night,))
+        clock = h.HeartbeatSchedule(self.db)
+        self.assertEqual(clock.due(night), night + 180*60)
+        clock.decide(180, sleep="awake")
+        self.assertEqual(clock.interval(night), 60)
+        day = night + 11*3600
+        clock.decide(60, sleep="asleep")
+        clock.record(day)
+        self.assertEqual(h.HeartbeatSchedule(self.db).due(day), day + 180*60)
+        clock.decide(30, sleep="awake")
+        self.assertEqual(clock.interval(day), 30)
+        clock.decide(10, sleep="asleep")
+        self.assertEqual(clock.interval(day), 10)
+
+    async def test_wake_plan_overrides_dawn_and_releases_early(self):
+        from .reminders import Reminders, manage
+        app = SimpleNamespace(_history=SimpleNamespace(_db=self.db), _clients={}, _push=AsyncMock(),
+                              followup_hint=Mock(), heartbeat_schedule=self.schedule)
+        reminders = Reminders(app, None, Path("test"))
+        now = int(datetime(2030, 1, 1, 6, tzinfo=h.IST).timestamp())
+        self.schedule.record(now)
+        with patch.object(h.time, "time", return_value=now):
+            manage(self.db, dict(action="add", title="Wake", urgent=True, wake_up=True, at="2030-01-01T08:30"))
+            await reminders.sync()
+            self.assertTrue(self.schedule.changed.is_set())
+            self.assertEqual(self.schedule.due(now), now + 150*60)
+            self.schedule.changed.clear()
+            await reminders.sync()
+            self.assertFalse(self.schedule.changed.is_set())
+            manage(self.db, dict(action="awake"))
+            await reminders.sync()
+            self.assertTrue(self.schedule.changed.is_set())
+            self.assertEqual(self.schedule.due(now), now + 60*60)
+
+    def test_nap_does_not_delay_calendar_or_repeat_a_wake(self):
+        now = datetime(2030, 1, 1, 12, tzinfo=h.IST).timestamp()
+        self.schedule.record(now)
+        self.schedule.sleep_window(now + 4*3600)
+        self.assertEqual(self.schedule.due(now), now + 3*3600)
+        self.schedule.observe({"calendar": [(now + 1200, "evt", "meeting")]}, now)
+        self.assertEqual(self.schedule.due(now), now + 10*60)
+        self.schedule.record(now + 4*3600)
+        self.assertEqual(self.schedule.due(now + 4*3600), now + 5*3600)
+
     def test_calendar_accelerates_and_expires(self):
         self.schedule.observe({"calendar": [(2200,"evt","meeting")]}, 100)
         self.assertEqual(self.schedule.interval(100), 10)
         self.assertEqual(h.HeartbeatSchedule(self.db).interval(1400), 5)
-        self.assertEqual(self.schedule.interval(2200), 240)
+        self.assertEqual(self.schedule.interval(2200), 180)
 
     def test_urgent_message_cannot_prolong_itself(self):
         data = {"whatsapp": [(True, "a", "urgent")]}
         self.schedule.observe(data, 100)
         self.assertEqual(self.schedule.interval(100), 5)
         self.schedule.observe(data, 1301)
-        self.assertEqual(self.schedule.interval(1301), 240)
+        self.assertEqual(self.schedule.interval(1301), 180)
 
     def test_resolved_and_failed_source(self):
         self.schedule.observe({"delegated": [("needs your input","abc","input")]}, 100)
         self.schedule.observe({}, 150)
         self.assertEqual(self.schedule.interval(151), 10)
         self.schedule.observe({"delegated": []}, 200)
-        self.assertEqual(self.schedule.interval(201), 240)
+        self.assertEqual(self.schedule.interval(201), 180)
 
     def test_chat_context(self):
         with patch.object(h.time, "time", return_value=100):
@@ -322,8 +368,8 @@ class ScheduleTest(IsolatedAsyncioTestCase):
             self.assertEqual(self.schedule.context("awaiting_reply")["interval_minutes"], 10)
             self.assertEqual(self.schedule.context("imminent_deadline")["interval_minutes"], 5)
             self.assertEqual(self.schedule.interval(1400), 10)
-            self.assertEqual(self.schedule.interval(1900), 240)
-            self.assertEqual(self.schedule.context("resolved")["interval_minutes"], 240)
+            self.assertEqual(self.schedule.interval(1900), 180)
+            self.assertEqual(self.schedule.context("resolved")["interval_minutes"], 180)
 
     def test_model_cadences_restart_and_morning(self):
         day = datetime(2030,1,1,12,tzinfo=h.IST).timestamp()
@@ -334,7 +380,7 @@ class ScheduleTest(IsolatedAsyncioTestCase):
             self.assertEqual(h.HeartbeatSchedule(self.db).due(day), day+minutes*60)
         self.schedule.decide(1)
         self.assertEqual(self.schedule.interval(day),120)
-        self.schedule.decide(240)
+        self.schedule.decide(180)
         dawn = day-6*3600
         self.schedule.record(dawn)
         self.assertEqual(self.schedule.due(dawn), dawn+3600)
@@ -352,7 +398,7 @@ class ScheduleTest(IsolatedAsyncioTestCase):
         with patch.object(h.time,"time",return_value=100):
             self.assertEqual(self.schedule.context("urgent_inbox")["interval_minutes"],5)
             self.assertTrue(self.schedule.changed.is_set())
-            self.assertEqual(self.schedule.interval(1301),240)
+            self.assertEqual(self.schedule.interval(1301),180)
 
     @patch.object(h, "google")
     def test_quarter_outlook(self, google):
