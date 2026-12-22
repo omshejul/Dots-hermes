@@ -72,6 +72,17 @@ class SecretInputTest {
         assertEquals(listOf("inspect", "save"), calls)
     }
 
+    @Test fun customNameIsPublicAndSeparateFromInput() {
+        show(fromChat = false)
+        rule.onNodeWithText("Add secret").performClick()
+        rule.onNodeWithContentDescription("Name only").performScrollTo().performTextInput("acme_api_key")
+        rule.onNodeWithText("Next").performClick()
+        rule.onNodeWithContentDescription("Secret value").performScrollTo().performTextInput(marker)
+        rule.onNodeWithText("Save securely").performClick()
+        rule.onNodeWithText("Saved securely. Nothing was run.").assertExists()
+        assertEquals(listOf("list", "inspect", "save"), calls)
+    }
+
     @Test fun settingsRequiresDeleteConfirmation() {
         show(fromChat = false, saved = true)
         click(name)

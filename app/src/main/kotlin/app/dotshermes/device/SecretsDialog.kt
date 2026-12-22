@@ -37,8 +37,10 @@ internal fun SecretsDialog(
     exchange: suspend (String, SecretInfo, String) -> JSONObject,
 ) {
     val scope = rememberCoroutineScope()
-    var name by remember { mutableStateOf(prompt?.name.orEmpty()) }
-    var names by remember { mutableStateOf<List<String>?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    val labelInput = remember { TextFieldState() }
+    val name = labelInput.text.toString().trim().uppercase()
+    var names by remember { mutableStateOf(emptyList<String>()) }
     var info by remember { mutableStateOf<SecretInfo?>(null) }
     var busy by remember { mutableStateOf(false) }
     var outcome by remember { mutableStateOf<String?>(null) }
@@ -106,49 +108,44 @@ internal fun SecretsDialog(
         title = { Text(when {
             deleting && result == null -> "Delete secret?"
             result != null || busy -> "Secrets"
-            item == null -> "Secrets"
+            item == null -> if (adding) "Add secret" else "Secrets"
             item.saved -> "Saved secret"
             else -> "Enter secret"
         }) },
         text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (item != null) Text(item.name, style = MaterialTheme.typography.titleSmall)
                 when {
                     busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     result != null -> Text(secretOutcome(result))
                     deleting -> Text("Remove the saved value from Menaka? This won’t revoke it with the service.")
-                    item == null -> {
-                        Text("Saved values stay encrypted on your server. Only names appear here. Server administrators can access them.",
+                    item == null && !adding -> {
+                        Text("Saved values are encrypted on your server. Only names appear here. Server administrators can access the values.",
                             style = MaterialTheme.typography.bodyMedium)
-                        Text("Name only", style = MaterialTheme.typography.labelLarge)
+                        if (names.isEmpty()) Text("No saved secrets yet.")
+                        names.forEach { label ->
+                            OutlinedButton(onClick = { submit("inspect", SecretInfo(label)) }, modifier = Modifier.fillMaxWidth()) {
+                                Text(label)
+                            }
+                        }
+                    }
+                    item == null -> {
+                        Text("Use a public name like ACME_API_KEY. You’ll enter the private value next.",
+                            style = MaterialTheme.typography.bodyMedium)
                         BasicTextField(
-                            name, { name = it.trim().uppercase().take(56) }, singleLine = true,
+                            state = labelInput,
+                            lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
                             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant,
                                 RoundedCornerShape(12.dp)).padding(16.dp).semantics { contentDescription = "Name only" },
-                            decorationBox = { field ->
-                                Box {
-                                    if (name.isEmpty()) Text("ACME_API_KEY", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    field()
-                                }
-                            },
                         )
-                        Text("End with _KEY, _TOKEN, _PASSWORD or _SECRET. Enter the value on the next screen.",
-                            style = MaterialTheme.typography.bodySmall)
+                        Text("End with _KEY, _TOKEN, _PASSWORD or _SECRET.", style = MaterialTheme.typography.bodySmall)
                         if (name.isEmpty()) {
                             listOf("GitHub token" to "GITHUB_TOKEN", "OpenAI key" to "OPENAI_API_KEY").forEach { (title, label) ->
-                                if (label !in names.orEmpty()) TextButton(onClick = { submit("inspect", SecretInfo(label)) }) {
-                                    Text(title)
-                                }
-                            }
-                        }
-                        if (!names.isNullOrEmpty()) Text("Saved", style = MaterialTheme.typography.labelLarge)
-                        names.orEmpty().forEach { label ->
-                            OutlinedButton(onClick = { submit("inspect", SecretInfo(label)) }, modifier = Modifier.fillMaxWidth()) {
-                                Text(label)
+                                TextButton(onClick = { submit("inspect", SecretInfo(label)) }) { Text(title) }
                             }
                         }
                     }
@@ -191,6 +188,7 @@ internal fun SecretsDialog(
                 busy -> Unit
                 result != null -> TextButton(onClick = ::dismiss) { Text("Done") }
                 deleting && item != null -> TextButton(onClick = { submit("delete", item) }) { Text("Delete") }
+                item == null && !adding -> Button(onClick = { adding = true }) { Text("Add secret") }
                 item == null -> Button(enabled = secretName.matches(name), onClick = {
                     submit("inspect", SecretInfo(name))
                 }) { Text("Next") }
