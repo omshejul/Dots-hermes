@@ -37,6 +37,15 @@ class PersonalToolsTest(unittest.TestCase):
             tools.phone_reminder("track", id=topic["id"], state="completed")
             self.assertFalse(tools.phone_reminder("list")["commitments"])
 
+    def test_secret_tool_only_takes_labels_and_returns_fixed_outcomes(self):
+        with patch.object(tools, "_request", return_value={"status":"saved", "detail":"private"}) as ask:
+            self.assertEqual(tools.request_secret("turn", "value here"), {"status":"invalid"})
+            ask.assert_not_called()
+            self.assertEqual(tools.request_secret("turn", "GITHUB_TOKEN"), {"status":"saved"})
+            ask.assert_called_once_with(dict(tool="request_secret", owner_turn="turn", name="GITHUB_TOKEN"))
+            ask.return_value = {"status":"unknown data"}
+            self.assertEqual(tools.request_secret("turn", "GITHUB_TOKEN"), {"status":"unconfirmed"})
+
     def test_only_runtime_tools(self):
         import asyncio
         registered = {t.name: t for t in asyncio.run(tools.app.list_tools())}
