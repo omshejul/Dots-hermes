@@ -216,7 +216,7 @@ def _text(lang: str, key: str, **args: Any) -> str:
 TAKEOVER_TIMEOUT_S = 15 * 60
 # clarify already has its own card in the app.
 _HIDDEN_TOOLS = frozenset({"clarify"})
-_WORK_TOOL = re.compile(r"delegate_work|delegate_task|work_update|work_progress|technical_consult", re.I)
+_WORK_TOOL = re.compile(r"delegate_work|delegate_task|work_update|work_progress|technical_consult|request_secret", re.I)
 _WORK_DELAY = 45
 _CALL_PREFIX = "voice-call-"
 _EXPRESSIONS = frozenset(("neutral warm curious playful delighted surprised concerned sympathetic "

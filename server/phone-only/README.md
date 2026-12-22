@@ -24,3 +24,11 @@ Run python3 -B -m unittest test_reader test_dispatch from this directory for iso
 - Install server/menaka_t3.py as `~/.local/bin/menaka-t3` (0700) and the t3-projects skill in `~/.hermes/skills`. Remove the old shruti_t3 MCP entry from the Hermes profile. Keep menaka_personal for phone tools and technical_consult.
 - The gateway and T3 share the host session. Project reads use the local CLI. Handoffs check for pending questions and track the returned thread for heartbeat. Signed reports and consultations call technical_repairs.py directly.
 - Verify `sudo -n id -u`, a read-only T3 lookup, the gateway health endpoint and the paired account commands in the gateway environment. Never send a real message as a probe.
+
+## Private input
+
+The paired phone submits signed vault operations outside chat. Only the name and a fixed outcome may reach the agent. A new value runs once in memory or is encrypted with Fernet for later approved use. The key lives in ~/.config/menaka-vault.key and the encrypted store in ~/.local/state/menaka-secrets/. Protect both. Shared host root access can read either. Do not export secrets from login scripts or log request bodies.
+
+GITHUB_TOKEN and OPENAI_API_KEY can check access directly. Other names support storage until an administrator installs a reviewed, single-purpose executable in /usr/local/lib/menaka-secrets/ named exactly after the variable, plus NAME.txt describing the action and destination in one line. The directory and both files must be root-owned without group or other write access. Avoid symlinks. The executable must be world-executable. Changes invalidate pending reviews.
+
+Each execution requires a fresh phone choice. The consumer receives only PATH and the named variable, no arguments or standard input. Its exit status is the only result. Use the variable only for the disclosed service. Do not invoke a shell with tracing, send values in arguments or URLs, start background tasks, log credentials or include them in errors. Use a synthetic credential for offline tests.

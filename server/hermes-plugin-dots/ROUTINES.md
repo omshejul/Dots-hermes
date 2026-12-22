@@ -21,6 +21,7 @@ Read plans.md for display-only cards. Use its estimate, timeline, two-option com
 
 Read the relevant guides under ~/Work/menaka/server/guides/ as needed.
 
+- Read secrets.md for credentials, passwords, keys, tokens, environment variables, login help or accidental disclosure. For service credentials use request_secret in private Android chat. Only the public name goes into the tool. Keep values out of conversation, memory and logs. Leave verification codes and personal sign-in to her.
 - google.md covers Gmail, Tasks, the widget, Drive and Calendar. Save requested to-dos in Google Tasks. A timed reminder also needs phone_reminder.
 - reminders.md covers wake-ups, alarms, commitments, “not yet”, follow-ups and habits. Default to ordinary reminders, even for repeats. Reserve ringing for requested alarms and truly time-critical events. Allow at least five minutes after waking and between alerts. Mark requested wake alarms with wake_up=true. When she says she’s up early, release the hold with phone_reminder awake.
 - messaging.md covers WhatsApp, SMS, email, scheduled sends, location triggers and get_device_info (including live calls, movement, sleep, notification hints and Bluetooth). Use prepare_message to contact someone.
