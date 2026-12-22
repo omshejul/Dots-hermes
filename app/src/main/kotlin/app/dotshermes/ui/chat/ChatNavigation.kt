@@ -13,6 +13,8 @@ import java.time.ZoneId
 internal val ChatMessage.reference get() = remoteId ?: id
 
 internal fun ChatMessage.summary(): String? = when (val body = content) {
+    is MessageContent.AudioCall -> if (body.missed) "Missed audio call" else
+        "Audio call · %d:%02d".format(body.seconds / 60, body.seconds % 60)
     is MessageContent.Text -> body.text
     is MessageContent.File -> listOf(body.name, body.caption).filter { it.isNotBlank() }.joinToString(" · ")
     is MessageContent.Voice -> body.transcript?.takeIf { it.isNotBlank() }?.let { "Voice message · $it" } ?: "Voice message"
@@ -84,7 +86,7 @@ internal class ChatNavigation(private val receipts: ChatReceipts?, private val c
 internal fun List<ChatRow>.navigableMessages(): List<ChatMessage> = mapNotNull { row ->
     val message = (row as? ChatRow.Bubble)?.message ?: return@mapNotNull null
     when (message.content) {
-        is MessageContent.Text, is MessageContent.Voice, is MessageContent.File -> message
+        is MessageContent.Text, is MessageContent.Voice, is MessageContent.File, is MessageContent.AudioCall -> message
         else -> null
     }
 }

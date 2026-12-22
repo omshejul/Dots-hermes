@@ -1398,6 +1398,8 @@ class GatewayChatRepository(
         if (event.optString("type") != "message" || event.optString("role") != "agent" ||
             event.has("reminder_group") || event.optBoolean("ticket") ||
             event.optString("kind") == "takeover" || GatewayProtocol.speakerOf(event) != null) return
+        // Completed calls are already seen. Only a missed call merits an alert.
+        if (GatewayProtocol.audioCall(event)?.missed == false) return
         val chat = GatewayProtocol.chatOf(event)
         val reminder = event.optBoolean("reminder")
         val authored = !reminder || (event.has("expression") &&

@@ -109,7 +109,9 @@ fun buildChatRows(
         val inRoom = message.sender == Sender.Agent && (message.speaker != null || message.turn in roomTurns)
         val sameVoice = previous != null && previous.sender == Sender.Agent && previous.speaker == message.speaker
         // Collapse repeated clock labels even when a conversation alternates speakers.
-        val endsMinute = next == null || next.content is MessageContent.Action || message.sentAt.truncatedTo(ChronoUnit.MINUTES) != next.sentAt.truncatedTo(ChronoUnit.MINUTES)
+        val endsMinute = next == null || next.content is MessageContent.Action ||
+            message.content is MessageContent.AudioCall || next.content is MessageContent.AudioCall ||
+            message.sentAt.truncatedTo(ChronoUnit.MINUTES) != next.sentAt.truncatedTo(ChronoUnit.MINUTES)
         rows += ChatRow.Bubble(
             message = message.withoutReplyFallback(),
             groupedWithPrev = tools == null && previous != null && sameGroup(previous, message, zone),

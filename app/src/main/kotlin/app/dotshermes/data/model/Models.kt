@@ -21,6 +21,11 @@ sealed interface MessageContent {
     /** Read-only record. Never a reply, a command or a pending approval. */
     data class Action(val label: String, val detail: String) : MessageContent
 
+    /** A call record, never parsed as Markdown, a voice recording or an assistant turn. */
+    data class AudioCall(
+        val incoming: Boolean, val seconds: Int, val summary: String, val missed: Boolean = false,
+    ) : MessageContent
+
     data class Text(val text: String, val isFinal: Boolean = true) : MessageContent
 
     /** Travail de fond de l'agent, affiché comme une carte de progression. */

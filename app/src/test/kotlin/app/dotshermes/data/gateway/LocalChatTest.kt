@@ -27,6 +27,39 @@ class LocalChatTest {
     private fun replay(seq: Int, vararg rows: JSONObject) = JSONObject().put("type","welcome")
         .put("history",JSONArray(rows.toList())).put("seq",seq).put("revision",14).put("dots",JSONArray())
 
+    @Test fun audioCallSurvivesReplayAndReopenAsOnePrivateRecord() {
+        val details = JSONObject().put("direction","outgoing").put("duration_s",252)
+            .put("summary","Dinner is on Saturday.")
+        val live = row(1).put("role","agent").put("final",true).put("text","Audio call · 4:12")
+            .put("audio_call",details)
+        val expected = MessageContent.AudioCall(false, 252, "Dinner is on Saturday.")
+        assertEquals(expected, GatewayProtocol.toMessage(live)?.content)
+        val one = db()
+        val disk = LocalChat(one, "main", link)
+        disk.record(live)
+        disk.record(replay(1, live))
+        one.close()
+        val two = db()
+        try {
+            val stored = LocalChat(two, "main", link).page(MAIN_CHAT).rows("events").single()
+            assertEquals(expected, GatewayProtocol.toMessage(stored)?.content)
+        } finally { two.close() }
+    }
+
+    @Test fun malformedAndNonOwnerCallsRemainPlainText() {
+        val details = JSONObject().put("direction", "incoming").put("duration_s", 0).put("missed", true)
+        val event = row(1).put("role","agent").put("final",true).put("audio_call", details)
+        assertEquals(MessageContent.AudioCall(true, 0, "", true), GatewayProtocol.toMessage(event)?.content)
+        for ((key, value) in listOf("role" to "user", "chat" to "other", "turn" to "turn", "final" to false)) {
+            val variant = JSONObject(event.toString()).put(key, value)
+            assertTrue(GatewayProtocol.toMessage(variant)?.content is MessageContent.Text)
+        }
+        for (n in listOf(-1, 999999, 7)) {
+            details.put("duration_s", n)
+            assertTrue(GatewayProtocol.toMessage(event)?.content is MessageContent.Text)
+        }
+    }
+
     @Test fun replySurvivesOfflineQueueAckAndHydrationWithLegacyText() {
         val body = "> Original\n\nMy answer"
         val source = "remote1"

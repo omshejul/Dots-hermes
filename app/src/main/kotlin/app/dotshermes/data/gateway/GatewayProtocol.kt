@@ -237,6 +237,23 @@ internal object GatewayProtocol {
         }
     }
 
+    fun audioCall(event: JSONObject): MessageContent.AudioCall? {
+        val call = event.optJSONObject("audio_call") ?: return null
+        if (event.opt("type") != "message" || event.optString("kind") !in listOf("", "text") ||
+            event.opt("role") != "agent" || event.opt("final") != true || event.opt("chat") != MAIN_CHAT ||
+            !event.isNull("speaker") || !event.isNull("room") || !event.isNull("turn")) return null
+        val incoming = when (call.opt("direction")) {
+            "incoming" -> true
+            "outgoing" -> false
+            else -> return null
+        }
+        val seconds = call.opt("duration_s") as? Int ?: return null
+        val missed = call.opt("missed") == true
+        if (seconds !in 0..3600 || (missed && (!incoming || seconds != 0))) return null
+        val summary = (call.opt("summary") as? String)?.trim().orEmpty().take(2000)
+        return MessageContent.AudioCall(incoming, seconds, summary, missed)
+    }
+
     // Old gateways omitted final. Live edits and history must agree about unfinished replies.
     fun textContent(event: JSONObject) = MessageContent.Text(
         event.optString("text"), isFinal = !event.has("final") || event.optBoolean("final"),
@@ -278,7 +295,7 @@ internal object GatewayProtocol {
                         transcript = event.optString("transcript").takeIf { it.isNotBlank() },
                     )
                 } else {
-                    textContent(event)
+                    audioCall(event) ?: textContent(event)
                 }
                 if (event.optString("role") == "user") sender = Sender.User
             }

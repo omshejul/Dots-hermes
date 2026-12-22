@@ -143,7 +143,8 @@ internal fun MessageRow(
     val message = row.message
     val fromUser = message.sender == Sender.User
     val latestBody by rememberUpdatedState(message.takeIf {
-        it.content is MessageContent.Text || it.content is MessageContent.Voice || it.content is MessageContent.File
+        it.content is MessageContent.Text || it.content is MessageContent.Voice ||
+            it.content is MessageContent.File || it.content is MessageContent.AudioCall
     })
     val pinned = message.reference in nav.pins
     val starred = message.reference in nav.stars
@@ -256,11 +257,16 @@ internal fun MessageRow(
                 is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Action -> Unit // Has its own row, without message gestures.
                 is MessageContent.Clarify -> ClarifyCard(content, onClarify, Modifier.fillMaxWidth(0.86f), footer)
-                is MessageContent.Voice, is MessageContent.File -> {
+                is MessageContent.Voice, is MessageContent.File, is MessageContent.AudioCall -> {
                     var bounds by remember { mutableStateOf(Rect.Zero) }
                     val hold = { onMenu(MessageTarget(message, message.quote(), bounds)) }
                     Box(Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }) {
-                        if (content is MessageContent.Voice) {
+                        if (content is MessageContent.AudioCall) {
+                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                AudioCallBubble(content, message.sentAt, hold)
+                                if (pinned || starred) footer?.invoke()
+                            }
+                        } else if (content is MessageContent.Voice) {
                             VoiceBubble(message.id, content, fromUser, playback, onToggleVoice, onSeekVoice, footer, hold)
                         } else if (content is MessageContent.File && attachments != null) {
                             val links = messagePreviewLinks(previews, message, content.caption)
@@ -273,7 +279,11 @@ internal fun MessageRow(
                             }
                         }
                     }
-                    if (message.reactions.isNotEmpty()) ReactionBadge(message.reactions.values.distinct())
+                    if (message.reactions.isNotEmpty()) {
+                        val alignment = if (content is MessageContent.AudioCall) Alignment.CenterHorizontally
+                            else if (fromUser) Alignment.End else Alignment.Start
+                        Box(Modifier.align(alignment)) { ReactionBadge(message.reactions.values.distinct()) }
+                    }
                 }
                 is MessageContent.Takeover -> TakeoverCard(content, onTakeover, Modifier.fillMaxWidth(0.86f), footer)
             }

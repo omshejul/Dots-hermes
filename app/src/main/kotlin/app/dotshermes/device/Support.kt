@@ -20,6 +20,7 @@ internal fun supportPreview(content: MessageContent): String? = when (content) {
         .joinToString("\n").trim().let { text ->
             text.substring(0, text.offsetByCodePoints(0, minOf(1200, text.codePointCount(0, text.length))))
         }
+    is MessageContent.AudioCall -> if (content.missed) "Missed audio call" else "Audio call"
     is MessageContent.Voice -> "Voice message"
     is MessageContent.File -> if (content.isImage) "Photo" else "File"
     else -> null
