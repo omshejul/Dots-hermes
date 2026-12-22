@@ -157,12 +157,15 @@ internal fun CallSurface(
             bottom = insets.calculateBottomPadding()), contentAlignment = Alignment.Center) {
         val titleOffset = maxHeight * .10f
         val compact = maxHeight < 480.dp
+        val pickerNeedsSpace = picker != null && maxHeight < 640.dp
+        // Centre the 80 dp buttons near 76% of the usable height. The label sits below them.
+        val belowControls = (maxHeight * .24f - 66.dp).coerceAtLeast(8.dp)
         Column(Modifier.widthIn(max = 420.dp).fillMaxWidth()
-            .padding(bottom = if (compact) 8.dp else 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            .padding(bottom = belowControls), horizontalAlignment = Alignment.CenterHorizontally) {
             key(picker != null) {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
                     .padding(horizontal = 4.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (!compact || picker == null) {
+                    if (!pickerNeedsSpace) {
                         if (!compact) Spacer(Modifier.height(titleOffset))
                         Text(status, Modifier.semantics {
                             if (!incoming && !connected) liveRegion = LiveRegionMode.Polite
@@ -176,7 +179,7 @@ internal fun CallSurface(
                             .semantics { liveRegion = LiveRegionMode.Polite }, color = Color.White)
                     }
                     if (picker != null) {
-                        if (!compact) Spacer(Modifier.height(24.dp))
+                        if (!pickerNeedsSpace) Spacer(Modifier.height(24.dp))
                         picker()
                     }
                 }

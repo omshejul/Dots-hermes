@@ -55,6 +55,10 @@ class ActiveCallScreenTest {
         val root = ui.onRoot().fetchSemanticsNode().boundsInRoot
         val end = ui.onNodeWithText("End").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertEquals(root.center.x, end.center.x, 1f)
+        if (root.height > root.width) {
+            val circleY = end.top + 40f  // mdpi, 80 dp circle with the caption beneath
+            assertTrue("End circle at $circleY of ${root.height}", circleY / root.height in 0.70f..0.80f)
+        }
     }
 
     private fun render(name: String) = ui.runOnIdle {
@@ -85,6 +89,18 @@ class ActiveCallScreenTest {
         ui.onNodeWithText("Audio output").assertDoesNotExist()
         assertEquals(listOf(speaker.id, phone.id), requests)
         assertEquals(List(2) { HapticFeedbackType.TextHandleMove }, feedback)
+    }
+
+    @Config(qualifiers = "w412dp-h940dp-mdpi")
+    @Test fun tallPhoneKeepsControlsReachableWhenPickerOpens() {
+        open()
+        center()
+        val before = ui.onNodeWithText("End").fetchSemanticsNode().boundsInRoot
+        render("tall")
+        ui.onNodeWithContentDescription("Audio output, Phone").performClick()
+        ui.onNodeWithText("Wireless buds").assertIsDisplayed()
+        center()
+        assertEquals(before, ui.onNodeWithText("End").fetchSemanticsNode().boundsInRoot)
     }
 
     @Test fun routeChangesCloseThePickerAndUseTheRemainingNonSpeakerOutput() {
