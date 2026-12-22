@@ -292,14 +292,15 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
             response = {}
         if r.busy() or r.hist.seq != seq or bridge.phone_consent("timing") is not timing:
             return
-        for key, known_states in TIMING.items():
-            value = response.get(key)
+        for section, known_states in TIMING.items():
+            value = response.get(section)
             if isinstance(value, dict) and value.get("state") in known_states:
-                hints[key] = value["state"]
+                hints[section] = value["state"]
     until = wake_until(db, now)
     if until:
         hints["wake_at"] = datetime.fromtimestamp(until, IST).isoformat()
-    can_nudge = not (pending or until or hints.get("call_state") == "busy" or hints.get("sleep") == "asleep" or (count or 0) >= 3 or now-(last or 0) < 7200
+    can_nudge = not (pending or until or hints.get("call_state") == "busy" or hints.get("sleep") == "asleep"
+            or (count or 0) >= 3 or now-(last or 0) < 7200
             or any(now-m.get("ts",0)/1000 < 180 for m in recent if m.get("type") == "message")
             or not 8 <= datetime.fromtimestamp(now, IST).hour < 22
             or any(start <= now < end for start,end in getattr(results.get("calendar"), "busy", [])))

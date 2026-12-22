@@ -92,7 +92,9 @@ class Check(IsolatedAsyncioTestCase):
         bridge = self.r.a.places = SimpleNamespace(routine_consent=lambda: None, phone_consent=Mock(return_value=token),
             call=AsyncMock(return_value={"activity":{"state":"walking"}, "call_state":{"state":"busy","number":"private"},
                 "sleep":{"state":"asleep","last_sleep_start":"private"}, "notifications":{"active":["private"]}}))
-        await h.plan(self.r, {"calendar":[]}, [], self.now.timestamp())
+        messages = [dict(id="r", type="message", role="user", ts=int(self.now.timestamp()-3600)*1000,
+                         text="Remind me later", seq=1)]
+        await h.plan(self.r, {"calendar":[]}, messages, self.now.timestamp())
         payload = h.json.loads(reply.call_args.args[1])
         self.assertEqual(set(bridge.call.call_args.args[0]["sections"]), {"activity","call_state","sleep"})
         self.assertEqual(payload["phone_now"], dict(activity="walking", call_state="busy", sleep="asleep"))
