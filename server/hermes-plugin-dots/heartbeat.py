@@ -220,7 +220,7 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     from .reminder_voice import isolated_reply
     from .reminders import checkin, stamp, quiet_since
     from .morning import notes
-    from . import initiative, followups, commitments, delegation
+    from . import care, initiative, followups, commitments, delegation
     db = r.db
     candidates = {}
     db.execute("CREATE TABLE IF NOT EXISTS heartbeat_seen(id TEXT PRIMARY KEY, sent INTEGER)")
@@ -287,7 +287,7 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     prep_sources = set(eligible)
     if not can_nudge:
         eligible.clear()
-    last_check = max((m.get("ts", 0) for m in recent if m.get("personal_check")), default=0)
+    last_check = initiative.last_check(recent)
     can_ask = (can_nudge and "calendar" in results
                and not db.execute("SELECT 1 FROM tasks WHERE next BETWEEN ? AND ?",
                                   (now-900, now+900)).fetchone()
@@ -327,6 +327,19 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     agenda = results.get("calendar")
     busy = [[datetime.fromtimestamp(t, IST).isoformat() for t in interval]
             for interval in getattr(agenda, "busy", ())] if agenda is not None else None
+    note_id = "daily_note:" + today.isoformat()
+
+    def note_due(at):
+        return (can_nudge and agenda is not None and "owner" not in getattr(r.a, "_rooms", {})
+                and care.quiet_moment(r, at, False, recent)
+                and not any(start <= at+900 and end > at for start, end in getattr(agenda, "busy", ()))
+                and not db.execute("SELECT 1 FROM nudges WHERE id=?", (note_id,)).fetchone())
+
+    if note_due(now):
+        previous = [[datetime.fromtimestamp(m["ts"]/1000, IST).isoformat(), m["text"]]
+                    for m in recent if m.get("daily_note")][-3:]
+        state["note_context"] = dict(previous=previous, response_windows=initiative.response_windows(recent, now))
+
     seq = r.hist.seq
     bridge = getattr(r.a, "places", None)
     consent = bridge.routine_consent() if bridge else None
@@ -429,6 +442,7 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
         if advice and advice[-1]["priority"] == "now":
             team.defer(now)
     saved = None
+    note = None
     if isinstance(items, dict):
         if "wake_on_unlock" in items:
             unlock.decide(db, items["wake_on_unlock"], now)
@@ -464,10 +478,9 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
                 schedule.decide(10)
             if r.busy() or seq != r.hist.seq:
                 return
+        note = items.get("daily_note")
         items = items.get("reminders")
-    if not isinstance(items, list):
-        return saved
-    for item in items[:remaining]:
+    for item in (items[:remaining] if isinstance(items, list) else []):
         try:
             source, title, due = item["source"], item["title"].strip(), stamp(item["at"])
             if source in inbox or source in held or source not in candidates or not 0 < len(title) <= 120 or not now+120 <= due <= now+604800:
@@ -498,6 +511,10 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
         finally:
             db.execute("RELEASE plan_reminder")
         r.wake.set()
+    if note and not saved and "note_context" in state and valid():
+        sent = int(time.time())
+        if note_due(sent):
+            return await initiative.share_note(r, note_id, note, sent, state["note_context"]["previous"])
     return saved
 
 

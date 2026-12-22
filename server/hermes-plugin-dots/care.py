@@ -91,15 +91,19 @@ def followup_candidate(db, recent, last):
                 and not owner.get("control") and not (owner.get("text") or "").startswith("/"))
 
 
-def available(r, now, night, recent):
-    """Return the eligible mode, or None when this opportunity must stay quiet."""
+def quiet_moment(r, now, night, recent):
     hour = datetime.fromtimestamp(now, IST).hour
     if not (hour < 4 if night else 9 <= hour < 21) or r.busy():
-        return None
+        return False
     if any(m.get("ts", 0) > (now-1800)*1000 for m in recent):
-        return None
-    if r.db.execute("SELECT 1 FROM tasks WHERE next BETWEEN ? AND ? OR due BETWEEN ? AND ?",
-                    (now-900, now+1800, now-900, now+1800)).fetchone():
+        return False
+    return not r.db.execute("SELECT 1 FROM tasks WHERE next BETWEEN ? AND ? OR due BETWEEN ? AND ?",
+                            (now-900, now+1800, now-900, now+1800)).fetchone()
+
+
+def available(r, now, night, recent):
+    """Return the eligible mode, or None when this opportunity must stay quiet."""
+    if not quiet_moment(r, now, night, recent):
         return None
     last, late, any_nudge, count = r.db.execute(
         """SELECT max(CASE WHEN id LIKE 'care:%' THEN sent END),
@@ -109,15 +113,16 @@ def available(r, now, night, recent):
         return None
     if last and now - last < initiative.DAY:
         return None
-    if followup_candidate(r.db, recent, last):
-        age = now - recent[-1]["ts"] / 1000
+    # A no-reply note doesn't replace the question she was asked.
+    exchanges = [m for m in recent if not m.get("daily_note")]
+    if followup_candidate(r.db, exchanges, last):
+        age = now - exchanges[-1]["ts"] / 1000
         if not night and initiative.DAY <= age < 3 * initiative.DAY:
             return "followup"
         if age < 3 * initiative.DAY:
             return None
     # Reminder maintenance prunes old nudge rows. Silence in the private chat still counts.
-    last_check = max((m.get("ts", 0) for m in recent if m.get("personal_check")), default=0)
-    since = max(last_check, (last or 0) * 1000)
+    since = max(initiative.last_check(recent), (last or 0) * 1000)
     if since and not any(m.get("role") == "user" and not m.get("room") and not m.get("control")
                          and m.get("ts", 0) > since for m in recent):
         return None
@@ -156,7 +161,8 @@ async def prepare(r, night):
     if night:
         payload["choices"] = ["night"]
     elif mode == "followup":
-        payload.update(choices=["followup"], unanswered=recent[-1]["text"], samples={}, drafts=[])
+        question = next(m["text"] for m in reversed(recent) if not m.get("daily_note"))
+        payload.update(choices=["followup"], unanswered=question, samples={}, drafts=[])
     else:
         work = initiative.drafts(r.db, now)
         samples = initiative.habit_samples(r.db, now)

@@ -117,6 +117,11 @@ def habit_samples(db, now):
     return samples if len(samples) >= 3 else {}
 
 
+def last_check(history):
+    # A daily note never needs an answer, even before the next practical check.
+    return max((m.get("ts", 0) for m in history if m.get("personal_check") and not m.get("daily_note")), default=0)
+
+
 def response_windows(history, now):
     """Count conversation resuming within two hours, never infer sentiment."""
     counts = {}
@@ -134,6 +139,22 @@ def response_windows(history, now):
                 pending[0][1] += 1
             pending = None
     return counts
+
+
+async def share_note(r, ident, text, now, previous):
+    if (not isinstance(text, str) or not 0 < len(text.strip()) <= 150 or not text.isprintable()
+            or text.strip().upper() == "SKIP" or any(text.strip() == old for _, old in previous)
+            or re.search(r'https?[:/]|://|www\.|[@<>`?？؟]|\d{5,}', text, re.I)):
+        return False
+    with r._transaction():
+        if not r.db.execute("INSERT OR IGNORE INTO nudges VALUES (?,?,1)", (ident, now)).rowcount:
+            return False
+        event = r.hist.add(dict(type="message", id=uuid.uuid4().hex, role="agent", chat="owner",
+                                ts=now*1000, text=text.strip(), final=True, reminder=True,
+                                personal_check=True, daily_note=True))
+    await r.a._push(event)
+    r.a._notify("message", event["id"], "New check-in from Menaka")
+    return True
 
 
 def pending_questions(db, now):

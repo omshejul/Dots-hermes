@@ -145,6 +145,16 @@ class Care(IsolatedAsyncioTestCase):
             self.assertFalse(await care.deliver(self.r, ticket))
         self.r.a.send.assert_not_called()
 
+    async def test_daily_note_does_not_replace_an_unanswered_check(self):
+        self.unanswered("day:waiting")
+        question = self.rows[-1]["text"]
+        self.rows.append(dict(role="agent", type="message", ts=(self.day-10800)*1000, text="Sending sunshine.",
+                              personal_check=True, daily_note=True, final=True))
+        self.db.execute("INSERT INTO nudges VALUES ('daily_note:2030-01-04',?,1)", (self.day-10800,))
+        with patch.object(care.time, "time", return_value=self.day):
+            self.assertTrue(await care.prepare(self.r, False))
+            self.assertEqual(json.loads(self.reply.call_args.args[1])["unanswered"], question)
+
     async def test_followup_rechecks_time_and_nearby_reminders(self):
         self.unanswered("day:prep", hours=72)
         with patch.object(care.time, "time", return_value=self.day-1):

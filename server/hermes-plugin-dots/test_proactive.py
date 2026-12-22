@@ -8,7 +8,7 @@ from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
-from . import delegation, heartbeat as h, initiative as i, reminder_voice, reminders
+from . import care, delegation, heartbeat as h, initiative as i, reminder_voice, reminders
 from .adapter import _History, DotsAdapter, ticket_context
 from .place_bridge import PlaceBridge
 
@@ -53,6 +53,72 @@ class Plans(IsolatedAsyncioTestCase):
         self.model.side_effect = lambda *a, **kw: "[0]" if a[2] == delegation.MODEL else json.dumps(values)
         with patch.object(h,"collect",return_value=self.context):
             await h.tick(self.r)
+
+    async def test_daily_note_without_unlock_or_required_reply(self):
+        note = "I hope today has a little pocket of sunshine for you."
+        await self.tick(daily_note=note)
+        self.model.assert_called_once()
+        payload = json.loads(self.model.call_args.args[1])
+        self.assertEqual(payload["trigger"], "scheduled")
+        self.assertIn("note_context", payload)
+        event, = self.hist.page("owner", None, 10)[0]
+        self.assertEqual(event["text"], note)
+        self.assertTrue(event["daily_note"] and event["personal_check"] and event["reminder"])
+        self.a._notify.assert_called_once_with("message", event["id"], "New check-in from Menaka")
+        self.assertFalse(self.db.execute("SELECT * FROM tasks").fetchall())
+        self.now += 3*3600
+        await self.tick(daily_note="Another note")
+        payload = json.loads(self.model.call_args.args[1])
+        self.assertNotIn("note_context", payload)
+        self.assertTrue(payload["can_ask"])
+        self.assertEqual(care.available(self.r, self.now, False, [event]), "regular")
+        self.now = reminders.stamp("2030-01-06T10:00")
+        await self.tick(daily_note=note)
+        context = json.loads(self.model.call_args.args[1])["note_context"]
+        self.assertEqual(context["previous"][0][1], note)
+        self.assertEqual(context["response_windows"], {"16": [1, 0]})
+        self.a._push.assert_awaited_once()
+        await self.tick(daily_note="Your little sketches always have so much character.")
+        self.assertEqual(self.a._push.await_count, 2)
+
+    async def test_daily_note_can_wait_and_leaves_room_for_a_real_question(self):
+        self.a.heartbeat_schedule = h.HeartbeatSchedule(self.db)
+        await self.tick(daily_note=None, next_minutes=30)
+        self.assertEqual(self.a.heartbeat_schedule.minutes, 30)
+        self.now += 1800
+        for text in ("Did you finish?", "https://example.org", "SKIP", "Line\nbreak"):
+            await self.tick(daily_note=text)
+        self.a._push.assert_not_awaited()
+        await self.tick(daily_note="A little sunshine for you.", decision=self.decision)
+        self.a._push.assert_awaited_once()
+        self.assertEqual(self.a._push.call_args.args[0]["text"], self.decision["question"])
+        self.now = reminders.stamp("2030-01-06T11:00")
+        await self.tick(daily_note="Another note")
+        self.assertFalse(json.loads(self.model.call_args.args[1])["can_ask"])
+        self.assertEqual(self.a._push.await_count, 2)
+        self.now += 3*3600
+        await self.tick()
+        self.assertFalse(json.loads(self.model.call_args.args[1])["can_ask"])
+        self.assertIsNone(care.available(self.r, self.now, False, self.hist.page("owner", None, 30)[0]))
+
+    async def test_daily_note_avoids_interruptions_and_rechecks_new_reminders(self):
+        note = "A little sunshine for you."
+        self.context["calendar"] = h.Agenda()
+        self.context["calendar"].busy = [(self.now+600, self.now+1200)]
+        await self.tick(daily_note=note)
+        self.assertNotIn("note_context", json.loads(self.model.call_args.args[1]))
+        source = "chat:" + h.key(self.user("Print the tickets"))
+        self.now += 1500
+        await self.tick(daily_note=note)
+        self.assertNotIn("note_context", json.loads(self.model.call_args.args[1]))
+        self.now += 600
+        await self.tick(daily_note=note, reminders=[dict(source=source, title="Print", at="2030-01-05T16:45")])
+        self.assertIn("note_context", json.loads(self.model.call_args.args[1]))
+        self.assertTrue(self.db.execute("SELECT 1 FROM tasks WHERE title='Print'").fetchone())
+        self.now = reminders.stamp("2030-01-05T21:00")
+        await self.tick(daily_note=note)
+        self.assertNotIn("note_context", json.loads(self.model.call_args.args[1]))
+        self.a._push.assert_not_awaited()
 
     async def test_invitation_confirmation_to_original_ticket(self):
         await self.tick(decision=self.decision, reminders=[dict(source=self.key, title="Duplicate",
