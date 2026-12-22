@@ -269,7 +269,7 @@ internal fun MessageRow(
                             val linkMenu = { url: String -> onMenu(MessageTarget(message, message.quote(), bounds, link = url)) }
                             CompositionLocalProvider(LocalLinkMenu provides linkMenu) {
                                 FileBubble(message.id, content, fromUser, attachments, footer, hold, excerpt, avoidJump, caption) {
-                                    MessageLinkCards(previews, links, onHold = linkMenu)
+                                    MessageLinkCards(previews, links, fromUser = fromUser, onHold = linkMenu)
                                 }
                             }
                         }
@@ -344,11 +344,11 @@ private fun TextBubble(
 
     val round = 20.dp
     val tight = 6.dp
-    val shape = if (fromUser) {
-        RoundedCornerShape(topStart = round, topEnd = if (groupedWithPrev) tight else round, bottomEnd = if (groupedWithNext) tight else round, bottomStart = round)
-    } else {
-        RoundedCornerShape(topStart = if (groupedWithPrev) tight else round, topEnd = round, bottomEnd = round, bottomStart = if (groupedWithNext) tight else round)
-    }
+    val topStart = if (!fromUser && groupedWithPrev) tight else round
+    val topEnd = if (fromUser && groupedWithPrev) tight else round
+    val shape = RoundedCornerShape(topStart, topEnd,
+        bottomEnd = if (fromUser && groupedWithNext) tight else round,
+        bottomStart = if (!fromUser && groupedWithNext) tight else round)
     val reactions = message.reactions.values.distinct()
 
     // Largeur de la bulle : 296.dp sur téléphone, mais on laisse respirer les grands
@@ -389,7 +389,7 @@ private fun TextBubble(
         horizontalAlignment = AbsoluteAlignment.Right,
         verticalArrangement = Arrangement.spacedBy((-7).dp),
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .widthIn(max = bubbleMaxWidth)
                 .bubbleSurface(shape, if (fromUser) palette.base else Ink.AgentBubble, fromUser)
@@ -399,9 +399,11 @@ private fun TextBubble(
                     onLongClick = ::openMenu,
                     onDoubleClick = { onReact("❤️") },
                 )
-                .padding(start = 14.dp, end = 14.dp, top = if (html) 12.dp else 9.dp, bottom = if (html) 5.dp else 9.dp),
+                .padding(bottom = if (html) 5.dp else 9.dp),
         ) {
-            val long = !literal && !html && isFinal && remember(body) { body.length > 360 || body.count { it == '\n' } >= 8 }
+            val candidates = if (literal) emptyList() else messagePreviewLinks(previews, message, body)
+            val caption = if (fromUser) body.previewCaption(candidates) else body
+            val long = !literal && !html && isFinal && remember(caption) { caption.length > 360 || caption.count { it == '\n' } >= 8 }
             var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
             val top = remember { BringIntoViewRequester() }
             var reveal by remember { mutableStateOf(false) }
@@ -412,10 +414,27 @@ private fun TextBubble(
                     reveal = false
                 }
             }
-            Column(if (long) Modifier.bringIntoViewRequester(top).animateContentSize(
+            val collapsed = long && !expanded
+            val links = if (collapsed && caption == body) emptyList() else candidates
+            val content = if (long) Modifier.bringIntoViewRequester(top).animateContentSize(
                 finishedListener = { initial, target -> if (pending && target.height > initial.height) { pending = false; reveal = true } }
-            ) else if (!isFinal) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier) {
-                excerpt?.invoke()
+            ) else if (!isFinal) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier
+            if (excerpt != null) Box(Modifier.padding(start = 14.dp, end = 14.dp, top = 9.dp)) { excerpt() }
+            if (links.isNotEmpty()) {
+                val edge = 3.dp
+                val first = if (excerpt == null) RoundedCornerShape(
+                    topStart - edge, topEnd - edge, bottomEnd = 12.dp, bottomStart = 12.dp) else null
+                Column(Modifier.padding(start = edge, end = edge, top = edge)) {
+                    MessageLinkCards(previews, links, above = false, fromUser = fromUser, firstShape = first, onHold = ::openTarget)
+                }
+            }
+            val inset = when {
+                links.isNotEmpty() -> if (caption.isEmpty()) 0.dp else 5.dp
+                excerpt != null -> 0.dp
+                html -> 12.dp
+                else -> 9.dp
+            }
+            Column(content.padding(start = 14.dp, end = 14.dp, top = inset)) {
                 if (reminder != null) {
                     Column(Modifier.padding(bottom = 6.dp).background(ink.copy(alpha = .15f), RoundedCornerShape(10.dp))
                         .padding(horizontal = 10.dp, vertical = 6.dp)) {
@@ -424,9 +443,6 @@ private fun TextBubble(
                             maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                val collapsed = long && !expanded
-                val links = if (literal || collapsed) emptyList() else messagePreviewLinks(previews, message, body)
-                val caption = if (fromUser) body.previewCaption(links) else body
                 CompositionLocalProvider(LocalLinkMenu provides ::openTarget) {
                     when {
                         fromUser && caption.isEmpty() -> Unit
@@ -449,7 +465,6 @@ private fun TextBubble(
                         style = MaterialTheme.typography.labelLarge, color = if (fromUser) ink else palette.deep,
                         modifier = Modifier.clickable { pending = !expanded; expanded = !expanded }.padding(top = 10.dp, bottom = 4.dp, end = 12.dp))
                 }
-                MessageLinkCards(previews, links, above = caption.isNotEmpty(), onHold = ::openTarget)
                 if (html && copyCard != null) HtmlFooter(footer, avoidJump) { fullScreen.value = true }
                 else footer?.invoke()
             }

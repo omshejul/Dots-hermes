@@ -222,6 +222,7 @@ class LinkCardsTest {
     }
 
     @Test fun replaceOnlyTheExactStandaloneUrlRepresentedByTheCard() {
+        assertEquals("Look", "Look\nwww.example.org".previewCaption(previewLinks("www.example.org")))
         val links = previewLinks(url)
         assertEquals("", url.previewCaption(links))
         assertEquals("Look", "Look\n\n$url".previewCaption(links))
@@ -230,6 +231,72 @@ class LinkCardsTest {
         listOf("Look $url", "[$url]($url)", "More\n$url\nHere", "$url!", "> $url", "$url#section").forEach {
             assertEquals(it, it.previewCaption(links))
         }
+    }
+
+    @Test fun longSharedUrlStillRendersAboveItsShortCaptionAfterSending() {
+        val target = "$url?tracking=" + "x".repeat(440)
+        val message = ChatMessage("shared", Sender.User, MessageContent.Text("$target\n\nSee this."), Instant.EPOCH)
+        ui.setContent {
+            DotsTheme(DotAppearance().palette) {
+                MessageRow(0, ChatRow.Bubble(message, false, false, true, false), {}, {}, {},
+                    replySource = null, agentName = "Menaka", nav = ChatNavigation(null, "owner"), onMenu = {}, onReply = {},
+                    timeReveal = remember { TimestampReveal(scope, 60f) }, previews = previews)
+            }
+        }
+        ui.waitUntil(3000) { previews.entries.value[target] != null }
+        ui.onNodeWithText("Read more").assertDoesNotExist()
+        val card = ui.onNodeWithText("Report").fetchSemanticsNode().boundsInRoot
+        val caption = ui.onNodeWithText("See this.", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("Preview $card should precede caption $caption", card.bottom <= caption.top)
+    }
+
+    @Test fun mapsDraftFetchesPhotoAndDetailsBeforeSendAndSentCardReusesThem() {
+        val links = previewLinks("https://maps.google.com/maps?cid=12345678901234")
+        val title = "Market Bakery · 24 Market Road, Central District"
+        val description = "★★★★☆ · Local bakery"
+        val photo = Bitmap.createBitmap(320, 320, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        val local = LinkPreviews(app.getSharedPreferences("places", 0), scope) {
+            requests.add(it.url)
+            LinkMetadata(title, description, photo, mapImage = photo)
+        }
+        var sent by mutableStateOf(false)
+        ui.setContent {
+            DotsTheme(DotAppearance().palette, dark = true) {
+                if (!sent) DraftLinkCard(local, links.single(), true) {}
+                else MessageLinkCards(local, links, above = false, fromUser = true) {}
+            }
+        }
+        ui.waitUntil(3000) { local.entries.value.isNotEmpty() }
+        ui.onNodeWithContentDescription("Remove link preview").assertIsDisplayed()
+        ui.onNodeWithText(description).assertIsDisplayed()
+        // The title sits beside the draft thumbnail and below the full-width square photo after send.
+        val draft = ui.onNodeWithText(title, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(draft.left >= 60f)
+        ui.runOnIdle { sent = true }
+        ui.onNodeWithContentDescription("Remove link preview").assertDoesNotExist()
+        ui.onNodeWithText("© OpenStreetMap contributors").assertDoesNotExist()
+        ui.onNodeWithText("maps.google.com").assertIsDisplayed()
+        ui.onNodeWithText(description).assertIsDisplayed()
+        val card = ui.onNodeWithText(title).fetchSemanticsNode().boundsInRoot
+        val heading = ui.onNodeWithText(title, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(heading.top - card.top >= card.width)
+        assertEquals(links.single().url, requests.single())
+    }
+
+    @Test fun landscapePhotoKeepsItsAspectAndSummary() {
+        val local = LinkPreviews(app.getSharedPreferences("landscape", 0), scope) {
+            LinkMetadata("Report", "A short summary", Bitmap.createBitmap(480, 240, Bitmap.Config.ARGB_8888))
+        }
+        ui.setContent {
+            DotsTheme(DotAppearance().palette) {
+                MessageLinkCards(local, previewLinks(url)) {}
+            }
+        }
+        ui.waitUntil(3000) { local.entries.value.isNotEmpty() }
+        val card = ui.onNodeWithText("Report").fetchSemanticsNode().boundsInRoot
+        val heading = ui.onNodeWithText("Report", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(card.width / 2, heading.top - card.top, 16f)
+        ui.onNodeWithText("A short summary").assertIsDisplayed()
     }
 
     @Test fun privateThreadAndPublicMapHaveSpecificNamesAndNeverNeedAPreviewButton() {

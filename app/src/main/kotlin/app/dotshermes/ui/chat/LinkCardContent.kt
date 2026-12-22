@@ -7,8 +7,9 @@ import app.dotshermes.data.gateway.PreviewLink
 // Only replace a bare URL on its own line when its card is actually present.
 // The underlying message still supplies copy, search, quotes and replies.
 internal fun String.previewCaption(links: List<PreviewLink>): String {
-    val url = links.singleOrNull()?.url ?: return this
+    val target = links.singleOrNull()?.url ?: return this
     val trimmed = trim()
+    val url = if (target.startsWith("https://www.", true) && !trimmed.contains(target)) target.drop(8) else target
     return when {
         trimmed == url -> ""
         trimmed.substringBefore('\n').trimEnd() == url -> trimmed.substringAfter('\n').trimStart()

@@ -3,9 +3,11 @@ package app.dotshermes.data.gateway
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
+private fun String.secureLookup() = if (startsWith("http://", true)) "https://" + drop(7) else this
+
 internal data class PreviewLink(val url: String, val domain: String, val label: String) {
     // Keep fragments for opening and copying. They can contain private tokens.
-    val lookup = url.substringBefore('#')
+    val lookup = url.substringBefore('#').secureLookup()
     val isThreadLink get() = domain == "app.t3.codes"
 }
 
@@ -38,8 +40,11 @@ internal fun eligible(url: String, label: String): PreviewLink? {
     if (url.length !in 10..2048 || '\\' in url || '@' in url.substring(8).substringBefore('/')) return null
     val parsed = url.toHttpUrlOrNull() ?: return null
     if (!parsed.isHttps || parsed.port != 443 || parsed.username.isNotEmpty() || parsed.password.isNotEmpty() ||
-        !domainName.matches(parsed.host) || excludedSuffixes.any { parsed.host.endsWith(it) } ||
-        parsed.queryParameterNames.any { secret.containsMatchIn(it) }) return null
+        !domainName.matches(parsed.host) || excludedSuffixes.any { parsed.host.endsWith(it) }) return null
+    // Public Instagram thumbnails include a cache identifier, not an API credential.
+    if (parsed.queryParameterNames.any {
+        secret.containsMatchIn(it) && !(it == "ig_cache_key" && parsed.host.endsWith(".cdninstagram.com"))
+    }) return null
     return PreviewLink(url, parsed.host, label.take(140))
 }
 
@@ -58,7 +63,7 @@ private fun destinationEnd(line: String, start: Int): Int {
 }
 
 internal fun previewLinks(text: String, limit: Int = 3): List<PreviewLink> {
-    if (limit <= 0 || !text.contains("https://", ignoreCase = true)) return emptyList()
+    if (limit <= 0 || !text.contains("http", true) && !text.contains("www.", true)) return emptyList()
     val result = linkedMapOf<String, PreviewLink>()
     var fence: String? = null
     var inline: String? = null
@@ -108,8 +113,9 @@ internal fun previewLinks(text: String, limit: Int = 3): List<PreviewLink> {
                 continue
             }
             val markdown = if (line[i] == '[') linkStart.matchAt(line, i) else null
-            if (markdown == null && (!line.startsWith("https://", i, true) ||
-                    (i > 0 && (line[i - 1].isLetterOrDigit() || line[i - 1] in "_/=@:")))) {
+            if (markdown == null && (
+                    !(line.startsWith("https://", i, true) || line.startsWith("http://", i, true) || line.startsWith("www.", i, true)) ||
+                    (i > 0 && (line[i - 1].isLetterOrDigit() || line[i - 1] in "._-/=@:")))) {
                 i++
                 continue
             }
@@ -125,8 +131,11 @@ internal fun previewLinks(text: String, limit: Int = 3): List<PreviewLink> {
             val rawUrl = line.substring(start, end)
             val url = if (markdown != null) rawUrl else rawUrl.trimEnd('.', ',', ';', ':', '!', '?', '\'', '*', '~')
             i = close?.let { it.range.last + 1 } ?: end
-            if (embed || !complete || !url.startsWith("https://", true)) continue
-            val link = eligible(url, label) ?: continue
+            if (embed || !complete) continue
+            val target = if (url.startsWith("www.", true)) "https://$url" else url
+            if (!target.startsWith("https://", true) && !target.startsWith("http://", true)) continue
+            // Upgrade only the preview fetch. Tapping or copying keeps the original destination.
+            val link = eligible(target.secureLookup(), label)?.copy(url = target) ?: continue
             result.putIfAbsent(link.lookup, link)
             if (result.size == limit) return result.values.toList()
         }

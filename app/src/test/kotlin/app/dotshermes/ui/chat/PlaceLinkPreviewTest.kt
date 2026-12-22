@@ -25,7 +25,7 @@ class PlaceLinkPreviewTest {
         assertEquals(PlaceText("Café C++", "Matia Mahal, Delhi"), placeText(short, metadata))
         assertEquals(PlaceText("Café C++", "Matia Mahal, Delhi"),
             placeText(link("https://maps.google.com/?cid=12345"), metadata))
-        assertEquals(PlaceText("maps.app.goo.gl/abc123", ""),
+        assertEquals(PlaceText("", ""),
             placeText(short, metadata.copy(resolvedUrl = redirect.replace("www.google.com", "example.org"))))
     }
 
@@ -33,8 +33,16 @@ class PlaceLinkPreviewTest {
         val short = link("[Lunch stop](https://goo.gl/maps/abc123)")
         assertEquals(PlaceText("Lunch stop", ""), placeText(short, null))
         assertEquals(PlaceText("Lunch stop", ""), placeText(short, LinkMetadata(title = "Google Maps")))
-        assertEquals(PlaceText("Café One", "Old Delhi"),
+        assertEquals(PlaceText("Café One · Old Delhi", ""),
             placeText(short, LinkMetadata(title = "Café One · Old Delhi - Google Maps")))
+    }
+
+    @Test fun opaquePlaceHasOneDomainUntilGoogleSuppliesRealDetails() {
+        val cid = link("https://maps.google.com/maps?cid=12345678901234")
+        assertEquals(PlaceText("", ""), placeText(cid, null))
+        assertEquals(PlaceText("", ""), placeText(cid, LinkMetadata("Google Maps", "Find local businesses, view maps")))
+        val details = LinkMetadata("Market Bakery · 24 Market Road, Central District", "★★★★☆ · Local bakery")
+        assertEquals(PlaceText(details.title, details.description), placeText(cid, details))
     }
 
     @Test fun readDestinationWithoutUsingCameraOrOriginAsPlace() {
@@ -42,8 +50,8 @@ class PlaceLinkPreviewTest {
         assertEquals(PlaceText("Delhi", "India"), placeText(link("$maps/dir/Pune/Delhi,+India/@0,0,14z"), null))
         assertEquals(PlaceText("Red Fort", "Delhi"), placeText(link("$maps/search/?api=1&query=Red+Fort%2C+Delhi"), null))
         assertEquals(PlaceText("28.655,77.24", ""), placeText(link("$maps?q=28.655,77.24"), null))
-        assertEquals(PlaceText("google.com/maps", ""), placeText(link("$maps/@0,0,14z"), null))
-        assertEquals(PlaceText("google.com/maps", ""), placeText(link("$maps/dir/Origin/@0,0,14z"), null))
+        assertEquals(PlaceText("", ""), placeText(link("$maps/@0,0,14z"), null))
+        assertEquals(PlaceText("", ""), placeText(link("$maps/dir/Origin/@0,0,14z"), null))
         assertEquals(PlaceText("Lunch", ""), placeText(link("[Lunch]($maps?q=place_id:Example12345)"), null))
     }
 }

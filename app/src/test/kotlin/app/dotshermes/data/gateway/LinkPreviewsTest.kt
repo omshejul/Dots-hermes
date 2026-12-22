@@ -57,9 +57,18 @@ class PreviewLinksTest {
         assertFalse(links.last().isThreadLink)
     }
 
+    @Test fun bareDomainsAndOldLinksOnlyLoadOverHttpsAndPreserveTapDestinations() {
+        val old = "http://example.com/page#part"
+        val links = previewLinks("www.example.org, [Story]($old) https://example.com/page")
+        assertEquals(listOf("https://www.example.org", old), links.map { it.url })
+        assertEquals("https://example.com/page", links.last().lookup)
+        assertNull(eligible(old, ""))
+        assertTrue(previewLinks("me@www.example.org sub.www.example.org").isEmpty())
+    }
+
     @Test fun rejectLocalCredentialedAndUnsupportedDestinationsBeforeQueueing() {
         val bad = listOf("https://10.0.0.1", "https://localhost/", "https://127.1", "https://[::1]/",
-            "http://example.com", "https://host.local", "https://@host.com", "https://user:pw@host.com",
+            "http://127.0.0.1", "http://host.local", "https://host.local", "https://@host.com", "https://user:pw@host.com",
             "https://foo.com:9000/", "https://foo.com/?access_token=secret", "https://test.com/?%6bey=s",
             "https://host.lan/", "https://test.com/?sessionId=abc", "https://test.com/?accessToken=abc",
             "javascript:https://x.com", "https://test.com/" + "a".repeat(2048))

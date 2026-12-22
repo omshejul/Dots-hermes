@@ -10,6 +10,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.net.InetAddress
 import java.net.Proxy
@@ -17,7 +18,7 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 internal object LocalLinkPreview {
-    private val rasters = setOf("image/jpeg", "image/png", "image/webp")
+    private val rasters = setOf("image/jpeg", "image/png", "image/webp", "image/gif", "image/avif")
     private val mapsLogo = Regex("/(?:branding|logos?|tactile/basepage)/|/[^/]*(?:logo|favicon|pegman|maps_[0-9]+)[^/]*$", RegexOption.IGNORE_CASE)
 
     // Check every address OkHttp can actually connect to, including mixed DNS answers.
@@ -48,7 +49,10 @@ internal object LocalLinkPreview {
         var url = start
         repeat(4) {
             if (System.nanoTime() >= deadline) return null
-            val call = newCall(Request.Builder().url(url).build())
+            // Some sites (including Maps) serve a generic JS shell to ordinary HTTP clients.
+            val call = newCall(Request.Builder().url(url)
+                .header("User-Agent", "Menaka-LinkPreview/1.0 (compatible; WhatsApp)")
+                .build())
             call.timeout().deadlineNanoTime(deadline)
             val response = call.execute()
             if (!response.isRedirect) return response
@@ -77,7 +81,7 @@ internal object LocalLinkPreview {
 
     fun load(context: Context, link: PreviewLink): LinkMetadata {
         val data = fetch(link, client)
-        if (!isMapsLink(link)) return data
+        if (data.image != null || !isMapsLink(link)) return data
         val pin = link.lookup.toHttpUrlOrNull()?.mapPin() ?: data.resolvedUrl.toHttpUrlOrNull()?.mapPin() ?: return data
         return data.copy(mapImage = linkMapImage(context, pin))
     }
@@ -98,23 +102,40 @@ internal object LocalLinkPreview {
             val mime = it.body?.contentType()?.toString()?.substringBefore(';')
             if (mime in rasters) return LinkMetadata(image = it.thumbnail(), resolvedUrl = resolved)
             if (it.code != 200 || mime !in listOf("text/html", "application/xhtml+xml")) return LinkMetadata(resolvedUrl = resolved)
-            Jsoup.parse(it.peekBody(256 * 1024L).string()).head()
+            // YouTube and other script-heavy pages can publish the card late in the head.
+            val prefix = it.peekBody(256 * 1024L).string()
+            val html = if (prefix.contains("</head>", true) || prefix.contains("<body", true)) prefix
+                else it.peekBody(1280 * 1024L).string()
+            Jsoup.parse(html, url.toString()).head()
         }
         val tags = head.select("meta[content]").groupBy({
             it.attr("property").ifBlank { it.attr("name") }.ifBlank { it.attr("itemprop") }.trim().lowercase()
         }, { it.attr("content").trim() })
         fun values(vararg keys: String) = keys.asSequence().flatMap { tags[it].orEmpty() }.filter { it.isNotBlank() }
-        val image = values("og:image:secure_url", "og:image", "og:image:url", "twitter:image", "twitter:image:src", "image")
-            .plus(head.select("link[rel=image_src][href]").map { it.attr("href") })
-            .filter { it.length in 1..2048 }.mapNotNull { url.resolve(it)?.safe() }
+        val base = head.baseUri().toHttpUrlOrNull() ?: url
+        val images = values("og:image:secure_url", "og:image", "og:image:url", "twitter:image", "twitter:image:src", "image", "thumbnailurl")
+            .plus(head.select("link[rel=image_src][href],link[itemprop=image][href],link[itemprop=thumbnailUrl][href]").map { it.attr("href") })
+            .filter { it.length in 1..2048 }.mapNotNull { base.resolve(it)?.safe() }
             .filterNot { it == url || maps && mapsLogo.containsMatchIn(it.encodedPath) }
-            .distinct().take(3).firstNotNullOfOrNull { target ->
-                try { http.get(target, deadline)?.use { it.thumbnail() } } catch (_: Exception) { null }
-            }
+            .distinct().take(3)
+        fun picture(target: HttpUrl) = try { http.get(target, deadline)?.use { it.thumbnail() } } catch (_: Exception) { null }
+        val image = images.firstNotNullOfOrNull(::picture)
+        // Some media sites only advertise a JSON oEmbed card. Never embed the returned HTML.
+        val embed = if (image == null) head.selectFirst("link[rel=alternate][type=application/json+oembed][href]")
+            ?.absUrl("href")?.toHttpUrlOrNull()?.safe()?.takeIf { it.host == url.host }?.let { endpoint ->
+                try {
+                    http.get(endpoint, deadline)?.use {
+                        if (it.code == 200) JSONObject(it.peekBody(64 * 1024L).string()) else null
+                    }
+                } catch (_: Exception) { null }
+            } else null
         return LinkMetadata(
-            title = (values("og:title", "twitter:title").firstOrNull() ?: head.select("title").text()).take(180),
+            title = (values("og:title", "twitter:title", "headline").firstOrNull() ?: embed?.optString("title").orEmpty()
+                .ifBlank { head.select("title").text() }
+                .ifBlank { head.selectFirst("meta[itemprop=name]")?.attr("content").orEmpty() }).take(180),
             description = values("og:description", "twitter:description", "description").firstOrNull().orEmpty().take(320),
-            image = image, resolvedUrl = resolved,
+            image = image ?: embed?.optString("thumbnail_url")?.toHttpUrlOrNull()?.safe()?.let(::picture),
+            resolvedUrl = resolved,
         )
     }
 }

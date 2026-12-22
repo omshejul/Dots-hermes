@@ -172,6 +172,7 @@ fun FileBubble(
         if (excerpt != null) Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) { excerpt() }
         if (!attachment.isImage || attachment.caption.isNotBlank() || footer != null) {
             Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 7.dp)) {
+                linkCards()
                 if (displayCaption.isNotBlank()) {
                     val caption = remember(displayCaption, fromUser, ink, palette.deep) {
                         linkedText(displayCaption, if (fromUser) ink else palette.deep)
@@ -179,7 +180,6 @@ fun FileBubble(
                     LinkText(caption, style = MaterialTheme.typography.bodyMedium, color = ink,
                         modifier = Modifier.padding(top = 6.dp))
                 }
-                linkCards()
                 if (inlineHtml && canExpand) HtmlFooter(footer, avoidJump) { fullScreen.value = true }
                 else footer?.invoke()
             }
