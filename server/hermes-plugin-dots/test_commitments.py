@@ -400,6 +400,8 @@ class Commitments(IsolatedAsyncioTestCase):
         self.assertEqual(reminders.stamp(check["at"]), reminders.stamp("2030-01-03T09:30"))
         self.now += 3600
         self.reply("Form submitted")
+        for i in range(50):
+            self.reply(f"Different topic {i}")
         self.now = reminders.stamp("2030-01-03T10:00")
         reminders.init(self.db)
         f.maintain(self.db, self.now)

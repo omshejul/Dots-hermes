@@ -153,8 +153,10 @@ async def still_needed(r, row):
     """If the conversation moved on, ask for a read-only decision before sending."""
     from .heartbeat import allowed
     from .reminder_voice import LUNA, isolated_reply
+    # A completion can come right after the reminder, followed by unrelated activity.
+    since = row[1]
     updates = [(m["role"], (m.get("text") or m.get("transcript") or "")[:300])
-               for m in r.hist.after("owner", row[1], 40)
+               for m in r.hist.after("owner", since, r.hist.seq - since)
                if m.get("role") in ("user", "agent") and m.get("type") == "message"
                and not any(m.get(k) for k in ("room", "speaker", "control", "ticket"))]
     recurring = row[6] and r.db.execute("""SELECT title,changed,last_sent,note FROM commitments
