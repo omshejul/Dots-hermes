@@ -89,3 +89,33 @@ class IsolatedTurns(TestCase):
                 self.assertEqual(client.request.call_args.args[1]["effort"], "medium")
                 self.assertIn(expected, logs.output[0])
                 self.assertNotIn("private", logs.output[0])
+
+
+class AudioIsolation(TestCase):
+    def test_confirmed_isolated_astra_receives_local_audio_only(self):
+        with patch("agent.transports.codex_app_server.CodexAppServerClient") as factory:
+            client = factory.return_value
+            client.request.return_value = dict(model=voice.ASTRA, isolatedDynamicTools=True,
+                                               thread=dict(id="session", ephemeral=True))
+            client.take_server_request.return_value = None
+            client.take_notification.side_effect = [
+                dict(method="item/completed", params=dict(item=dict(type="agentMessage", text="ok"))),
+                dict(method="turn/completed", params=dict(turn=dict(status="completed"))),
+            ]
+            self.assertEqual(voice.isolated_reply("Listen", "Transcribe", voice.ASTRA,
+                             Path("/unused"), audio=Path("/note.wav")), "ok")
+            start, turn = client.request.call_args_list
+            self.assertTrue(start.args[1]["isolatedDynamicTools"])
+            self.assertEqual(start.args[1]["dynamicTools"], [])
+            self.assertEqual(turn.args[1]["input"][-1], {"type": "localAudio", "path": "/note.wav"})
+            client.close.assert_called_once()
+
+    def test_model_mismatch_withholds_audio(self):
+        with patch("agent.transports.codex_app_server.CodexAppServerClient") as factory:
+            client = factory.return_value
+            client.request.return_value = dict(model="unexpected", isolatedDynamicTools=True,
+                                               thread=dict(id="session", ephemeral=True))
+            with self.assertRaises(RuntimeError):
+                voice.isolated_reply("Listen", "Transcribe", voice.ASTRA, Path("/unused"), audio=Path("/note.wav"))
+            client.request.assert_called_once()
+            client.close.assert_called_once()

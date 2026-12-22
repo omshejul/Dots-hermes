@@ -33,9 +33,10 @@ def _log_usage(stage, model, effort, usage):
 
 
 def isolated_reply(instructions, payload, model, auth, max_chars=360, timeout=30, *,
-                   tools_off=False, effort="medium", stage=None, strict=False):
+                   tools_off=False, effort="medium", stage=None, strict=False, audio=None):
     from agent.transports.codex_app_server import CodexAppServerClient
 
+    strict = strict or audio is not None
     tools_off = tools_off or strict
     with tempfile.TemporaryDirectory(prefix="menaka-voice-") as root:
         # Isolate the turn from project instructions, user MCP servers and rollouts.
@@ -82,13 +83,18 @@ def isolated_reply(instructions, payload, model, auth, max_chars=360, timeout=30
                     or not metadata["id"].strip()
                 ):
                     raise RuntimeError("Codex did not confirm an isolated ephemeral thread")
+            inputs = [{"type": "text", "text": payload}]
+            if audio is not None:
+                if started.get("model") != model:
+                    raise RuntimeError("Audio model unavailable")
+                inputs.append({"type": "localAudio", "path": str(audio)})
             thread = started["thread"]["id"]
             client.request(
                 "turn/start",
                 {
                     "threadId": thread,
                     "effort": effort,
-                    "input": [{"type": "text", "text": payload}],
+                    "input": inputs,
                 },
                 timeout=10,
             )
@@ -123,11 +129,11 @@ def isolated_reply(instructions, payload, model, auth, max_chars=360, timeout=30
                     if (
                         data["turn"]["status"] == "completed"
                         and 0 < len(reply) <= max_chars
-                        and "://" not in reply
+                        and (audio is not None or "://" not in reply)
                     ):
                         return reply
                     break
-            raise RuntimeError("No usable reminder text")
+            raise RuntimeError("No usable response")
         finally:
             client.close()
             if stage:
