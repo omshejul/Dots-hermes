@@ -52,6 +52,7 @@ internal object PersonalCheck {
         val wait = if (planned) 90_000L else careDelay(hour(), now - prefs.getLong("lastCare", 0)) ?: return
         fun ready() = enabled(prefs) && PresenceService.enabled(c) &&
             c.inUse() && !AppContainer.inForeground && c.reminderAlertsEnabled() &&
+            !QuietReminders.busy(c, agent.id) && !QuietReminders.asleep(c, agent.id) &&
             c.getSystemService(NotificationManager::class.java).currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL &&
             (if (planned) hour() in 8..21 && until() > System.currentTimeMillis()
             else careDelay(hour(), Long.MAX_VALUE) == wait)

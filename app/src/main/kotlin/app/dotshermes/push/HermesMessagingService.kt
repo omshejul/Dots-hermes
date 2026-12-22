@@ -39,7 +39,8 @@ class HermesMessagingService : FirebaseMessagingService() {
         if (kind.startsWith("reminder") && id.isNotBlank()) {
             if (message.data["urgent"] == "true") {
                 Alarms.deliver(this,Ring(id,agent,body,message.data["description"].orEmpty(),
-                    message.data["at"]?.toLongOrNull() ?: System.currentTimeMillis(), checkin=message.data["checkin"].orEmpty(), period=message.data["period"]?.toIntOrNull() ?: 0))
+                    message.data["at"]?.toLongOrNull() ?: System.currentTimeMillis(), checkin=message.data["checkin"].orEmpty(), period=message.data["period"]?.toIntOrNull() ?: 0,
+                    wakeUp=message.data["wake_up"] == "true", wakeReleased=message.data["wake_released"] == "true"))
                 return
             }
             DueReminders.deliver(this, DueReminder(id, body, agent, kind == "reminder_group",
@@ -55,7 +56,8 @@ class HermesMessagingService : FirebaseMessagingService() {
                 app.dotshermes.widget.TaskWidget.refresh(this)
             AppContainer.agents.repo(agent).receipts.incoming(
                 message.data["chat"].orEmpty().ifEmpty { MAIN_CHAT }, seq, body, message.data["title"].orEmpty(),
-                cardId = id.takeIf { it.isNotBlank() && message.data["html_card"] == "true" })
+                cardId = id.takeIf { it.isNotBlank() && message.data["html_card"] == "true" },
+                personal = message.data["personal_check"] == "true")
             return
         }
         if (AppContainer.inForeground) return

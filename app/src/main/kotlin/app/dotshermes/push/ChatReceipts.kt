@@ -60,10 +60,11 @@ internal class ChatReceipts(
         return previous
     }
 
-    fun incoming(chat: String, seq: Long, body: String, title: String = "", replay: Boolean = false, cardId: String? = null) {
+    fun incoming(chat: String, seq: Long, body: String, title: String = "", replay: Boolean = false, cardId: String? = null,
+                 personal: Boolean = false) {
         if (seq <= 0 || body.isBlank()) return
         if (!AppContainer.inForeground) {
-            if (record(chat, seq)) notifyIfPending(chat, seq, body, title, cardId)
+            if (record(chat, seq)) notifyIfPending(chat, seq, body, title, cardId, personal)
             return
         }
         // Capture missed replies before the restored chat can mark them read. For a live message
@@ -71,7 +72,7 @@ internal class ChatReceipts(
         if (replay && !record(chat, seq)) return
         scope.launch {
             delay(850)
-            if (replay || record(chat, seq)) notifyIfPending(chat, seq, body, title, cardId)
+            if (replay || record(chat, seq)) notifyIfPending(chat, seq, body, title, cardId, personal)
         }
     }
 
@@ -85,9 +86,13 @@ internal class ChatReceipts(
         return true
     }
 
-    @Synchronized private fun notifyIfPending(chat: String, seq: Long, body: String, title: String, cardId: String?) {
+    internal fun resumeCheck(seq: Long) =
+        notifyIfPending(app.dotshermes.data.model.MAIN_CHAT, seq, "New check-in from Menaka", "", null, false)
+
+    @Synchronized private fun notifyIfPending(chat: String, seq: Long, body: String, title: String, cardId: String?, personal: Boolean) {
         val ids = sequences.value[chat] ?: return
         if (seq !in ids) return
+        if (personal && chat == app.dotshermes.data.model.MAIN_CHAT && QuietReminders.holdCheck(context, agent, seq)) return
         val html = Notifications.showAgentMessage(context, agent, "message", body, chat, title, ids.size, seq)
         if (ids.maxOrNull() != seq) return
         if (html != null) scope.launch { renderCard(chat, seq, html) }

@@ -937,7 +937,7 @@ class GatewayChatRepository(
             val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken)).put("revision", revision)
             if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                 hello.put("places", true).put("profile_reminders", true).put("device_info", true).put("drafts", true).put("one_time", true).put("chat_consent", true)
-                hello.put("routines", sharingRoutines())
+                hello.put("routines", sharingRoutines()).put("timing", sharingTiming())
             }
             if (lastSeq > 0) {
                 val pending = chats.value.values.flatMap { it.messages }
@@ -1080,6 +1080,11 @@ class GatewayChatRepository(
         }
     }
 
+    private fun sharingTiming(): Boolean {
+        val owner = app.dotshermes.widget.TaskWidget.owner() ?: return false
+        return !retired && owner.id == localAgent && owner.config == config && DeviceAccess(context, localAgent).timingEnabled()
+    }
+
     private fun sharingRoutines(): Boolean {
         if (retired || !RoutineLog.enabled(context)) return false
         val owner = app.dotshermes.widget.TaskWidget.owner() ?: return false
@@ -1088,7 +1093,7 @@ class GatewayChatRepository(
 
     internal fun routineSharingChanged() {
         if (config?.url != app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) return
-        socket?.send(JSONObject().put("type", "routine_access").put("routines", sharingRoutines()).toString())
+        socket?.send(JSONObject().put("type", "routine_access").put("routines", sharingRoutines()).put("timing", sharingTiming()).toString())
     }
 
     private fun activeMainChat() = shown && _activeChat.value == MAIN_CHAT &&
@@ -1120,7 +1125,8 @@ class GatewayChatRepository(
         if (!DeviceAccess.requestSections.containsAll(requested)) return reply(issue("invalid_sections"))
         fun connected() = socket === origin && config == link && activeMainChat() &&
             app.dotshermes.AppContainer.agents.store.get(localAgent)?.config == link &&
-            ("routines" !in requested || sharingRoutines())
+            ("routines" !in requested || sharingRoutines()) &&
+            (requested.none { it in DeviceAccess.extraSections } || app.dotshermes.widget.TaskWidget.owner()?.id == localAgent)
         if (!connected()) return reply(issue("open_main_chat"))
         scope.launch(Dispatchers.IO) {
             if (!deviceRequest.tryLock()) return@launch reply(issue("busy"))
@@ -1171,7 +1177,8 @@ class GatewayChatRepository(
                 if (frame.optBoolean("urgent") && frame.has("reminder_group") &&
                     config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                     app.dotshermes.push.Alarms.deliver(context, app.dotshermes.push.Ring(frame.getString("id"),
-                        localAgent,frame.getString("text"),frame.optString("description"),frame.getLong("at"),checkin=frame.optString("checkin"),period=frame.optInt("period")))
+                        localAgent,frame.getString("text"),frame.optString("description"),frame.getLong("at"),checkin=frame.optString("checkin"),period=frame.optInt("period"),
+                        wakeUp=frame.optBoolean("wake_up"), wakeReleased=frame.optBoolean("wake_released")))
                 } else if (frame.has("reminder_group") && frame.optString("role") == "agent" &&
                     config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                     app.dotshermes.AppContainer.agents.store.forPush(_serverAgent.value?.id)?.let { link ->
@@ -1240,11 +1247,12 @@ class GatewayChatRepository(
                 _scheduled.value = List(items.length()) { index ->
                     val item = items.getJSONObject(index)
                     ScheduledReminder(item.getString("title"), item.getLong("next_ms"), item.getBoolean("exact"), item.optString("id"),
-                        item.optBoolean("urgent"), item.optString("description"),item.optString("checkin"),item.optInt("period"))
+                        item.optBoolean("urgent"), item.optString("description"),item.optString("checkin"),item.optInt("period"),
+                        item.optBoolean("wake_up"),item.optBoolean("wake_released"))
                 }
                 if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                     app.dotshermes.push.Alarms.sync(context,localAgent,_scheduled.value.orEmpty().filter { it.urgent }.map {
-                        app.dotshermes.push.Ring("alarm-${it.id}-${it.nextMs/1000}",localAgent,it.title,it.description,it.nextMs,checkin=it.checkin,period=it.period)
+                        app.dotshermes.push.Ring("alarm-${it.id}-${it.nextMs/1000}",localAgent,it.title,it.description,it.nextMs,checkin=it.checkin,period=it.period,wakeUp=it.wakeUp,wakeReleased=it.wakeReleased)
                     })
                 }
             }
@@ -1562,4 +1570,4 @@ class GatewayChatRepository(
 internal const val PART_BYTES = 3 * 1024 * 1024
 internal fun partCount(bytes: Long) = ((bytes + PART_BYTES - 1) / PART_BYTES).toInt().coerceAtLeast(1)
 
-data class ScheduledReminder(val title: String, val nextMs: Long, val exact: Boolean, val id: String = "", val urgent: Boolean = false, val description: String = "", val checkin: String = "", val period: Int = 0)
+data class ScheduledReminder(val title: String, val nextMs: Long, val exact: Boolean, val id: String = "", val urgent: Boolean = false, val description: String = "", val checkin: String = "", val period: Int = 0, val wakeUp: Boolean = false, val wakeReleased: Boolean = false)

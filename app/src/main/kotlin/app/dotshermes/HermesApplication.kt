@@ -54,6 +54,8 @@ class HermesApplication : Application() {
         AppContainer.inForeground = foreground
         AppContainer.chatRepository.setForeground(foreground)
         if (foreground) {
+            app.dotshermes.device.MotionSignals.refresh(this)
+            app.dotshermes.push.QuietReminders.recheck(this)
             app.dotshermes.push.ReminderHints.check(this)
             android.view.Choreographer.getInstance().postFrameCallback {
                 android.os.Handler(mainLooper).post {

@@ -19,21 +19,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 
 internal data class Ring(val id: String, val agent: String, val title: String, val description: String, val at: Long,
-                         val local: Boolean = false, val snoozed: Boolean = false, val checkin: String = "", val period: Int = 0) {
+                         val local: Boolean = false, val snoozed: Boolean = false, val checkin: String = "", val period: Int = 0,
+                         val wakeUp: Boolean = false, val wakeReleased: Boolean = false) {
     fun encode() = JSONObject().put("id",id).put("agent",agent).put("title",title).put("description",description)
-        .put("at",at).put("local",local).put("snoozed",snoozed).put("checkin",checkin).put("period",period).toString()
+        .put("at",at).put("local",local).put("snoozed",snoozed).put("checkin",checkin).put("period",period)
+        .put("wake_up",wakeUp).put("wake_released",wakeReleased).toString()
     // The occurrence ID keeps the original IST slot even after local snoozes.
     fun following(now: Long): Ring? {
         if (period != 1 && period != 7 || local || !id.startsWith("alarm-")) return null
         val base = (id.substringAfterLast('-').toLongOrNull() ?: return null) * 1000L
         val step = period * 86400000L
         val next = base + maxOf(1L,(now - base) / step + 1) * step
-        return copy(id=id.substringBeforeLast('-')+"-"+next/1000,at=next,snoozed=false)
+        return copy(id=id.substringBeforeLast('-')+"-"+next/1000,at=next,snoozed=false,wakeReleased=false)
     }
     companion object {
         fun decode(raw: String) = JSONObject(raw).run {
             Ring(getString("id"), getString("agent"), getString("title"), optString("description"), getLong("at"),
-                optBoolean("local"), optBoolean("snoozed"),optString("checkin"),optInt("period"))
+                optBoolean("local"), optBoolean("snoozed"),optString("checkin"),optInt("period"),
+                optBoolean("wake_up"),optBoolean("wake_released"))
         }
     }
 }
@@ -52,6 +55,10 @@ internal object Alarms {
     fun exact(c: Context) = Build.VERSION.SDK_INT < 31 || c.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
     private fun all(c: Context) = prefs(c).all.filterKeys { it.startsWith("ring:") }.values
         .mapNotNull { runCatching { Ring.decode(it as String) }.getOrNull() }.sortedBy { it.at }
+    fun waitingForWake(c: Context, agent: String, now: Long) = all(c).any {
+        it.agent == agent && it.wakeUp && !it.wakeReleased &&
+            ((it.snoozed && it.at > now) || now - it.at in 0L..1_800_000L)
+    }
     private fun intent(c: Context, r: Ring, action: String) = PendingIntent.getBroadcast(c, 0,
         Intent(c, AlarmReceiver::class.java).setAction(action).setData(Uri.parse("menaka://alarm/${Uri.encode(r.id)}/${r.at}"))
             .putExtra("id", r.id).putExtra("at", r.at), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -122,6 +129,7 @@ internal object Alarms {
             "ring" -> if (r.at > System.currentTimeMillis()) schedule(c,r)
         }
         refresh(c)
+        if (r.wakeUp && action == "stop") QuietReminders.awake(c, r.agent)
     }
     @Synchronized fun refresh(c: Context) {
         val now = System.currentTimeMillis()

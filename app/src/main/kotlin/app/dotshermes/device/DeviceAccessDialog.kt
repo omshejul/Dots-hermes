@@ -41,7 +41,7 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: () -> Unit) {
+internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, review: Boolean = false, close: () -> Unit) {
     val context = LocalContext.current
     val access = remember(agent) { DeviceAccess(context, agent) }
     val callsOnly = remember(agent, setup) { setup && access.setupOptions() == setOf("calls") }
@@ -56,6 +56,10 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
     fun set(key: String, value: Boolean) {
         access.set(key, value)
         PhoneHistory.observe(context, agent)
+        if (owner && (key in DeviceAccess.timingSections || key == "background")) {
+            AppContainer.agents.repo(agent).routineSharingChanged()
+            app.dotshermes.push.QuietReminders.recheck(context)
+        }
         revision++
     }
 
@@ -147,7 +151,32 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
         revision++
         onPauseOrDispose {}
     }
-    val enabled = if (setup) selected else remember(revision, agent) { DeviceAccess.options.filter(access::enabled) }
+    val enabled = if (setup) selected else remember(revision, agent) { (DeviceAccess.options + DeviceAccess.extraSections).filter(access::enabled) }
+    // Android grants movement and sleep together. Share only the selected switch.
+    var pendingKey by rememberSaveable(agent) { mutableStateOf<String?>(null) }
+    fun finishRequest() {
+        requesting = false
+        val key = pendingKey ?: return
+        pendingKey = null
+        val granted = access.granted(key)
+        set(key, granted)
+        if (!granted) error = "Access stayed off. You can allow it in Android settings."
+    }
+    val permission = rememberLauncherForActivityResult(RequestPermission()) { finishRequest() }
+    val listener = rememberLauncherForActivityResult(StartActivityForResult()) { finishRequest() }
+    fun requestExtra(key: String) {
+        if (access.granted(key)) return set(key, true)
+        requesting = true
+        pendingKey = key
+        runCatching {
+            when (key) {
+                "call_state" -> permission.launch(Manifest.permission.READ_PHONE_STATE)
+                "bluetooth" -> permission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                "notifications" -> listener.launch(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                else -> permission.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+            }
+        }.onFailure { finishRequest() }
+    }
     fun change(key: String, value: Boolean) {
         error = null
         when {
@@ -156,6 +185,7 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
                 if (selected.none { it in DeviceAccess.backgroundSections }) selected = selected - "background"
             }
             !value -> set(key, false)
+            key in DeviceAccess.extraSections -> requestExtra(key)
             key == "location" && !context.hasLocation() -> requestLocation()
             key == "usage" && !context.hasUsageAccess() -> requestUsage()
             key == "calls" && !context.hasCallAccess() -> requestCalls()
@@ -178,12 +208,12 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
             confirmButton = { Button(enabled = !requesting, onClick = ::afterLocation) { Text("Allow") } })
         return
     }
-    AlertDialog(onDismissRequest = ::dismiss, title = { Text("Device access") },
+    AlertDialog(onDismissRequest = ::dismiss, title = { Text(if (review) "Optional phone access" else "Device access") },
         containerColor = MaterialTheme.colorScheme.surface,
         textContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .76f),
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (!setup) key(revision) {
+                if (!setup && !review) key(revision) {
                     PhonePermissions()
                     if (owner) PermissionRow("Routine log", routineReason, if (RoutineLog.enabled(context)) "On" else "Off") {
                         routineOpen = true
@@ -191,7 +221,8 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
                     Text("Your phone loads public previews automatically. Sites can see your IP address. Maps use OpenStreetMap.",
                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 12.dp))
                 }
-                Text("Choose what Menaka can request. Shared details go to her server and AI model and may stay in chat history.",
+                Text("Choose what Menaka can request. Shared details go to her server and AI model and may stay in chat history." +
+                    if (owner && !setup) " Check-ins can use call, movement and sleep estimates. You can change these in Device access." else "",
                     color = MaterialTheme.colorScheme.onSurface)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
                 if (error != null) TextButton(onClick = {
@@ -205,6 +236,7 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
                             "usage" -> context.hasUsageAccess()
                             "calls" -> context.hasCallAccess()
                             "location" -> context.hasLocation()
+                            in DeviceAccess.extraSections -> access.granted(key)
                             else -> null
                         }
                     }
@@ -224,15 +256,26 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
                         Switch(checked, onCheckedChange = null)
                     }
                 }
-                option("status", "Phone status", "Check your battery and alert settings.")
-                option("usage", "App usage", "See how long you spend in each app.")
-                option("calls", "Call checks", "Check if you’ve made a planned call.")
-                if (enabled.any { it in DeviceAccess.backgroundSections }) {
-                    option("background", "While using other apps", "Run selected checks even when locked.")
+                if (!review) {
+                    option("status", "Phone status", "Check your battery and alert settings.")
+                    option("usage", "App usage", "See how long you spend in each app.")
+                    option("calls", "Call checks", "Check if you’ve made a planned call.")
                 }
-                option("location", "Current location", "Find nearby places while Menaka is open.")
-                option("places", "Saved places", "Use places like Home for reminders.")
-                option("screen", "Screenshot requests", "Get help with a screenshot you choose.")
+                if (owner && !setup) {
+                    option("call_state", "Live call status", "Hold reminders during calls and show them afterward. No caller details.")
+                    option("sleep", "Sleep estimates", "Use phone motion and light to delay ordinary reminders while you seem asleep. Alarms still ring.")
+                    option("activity", "Movement", "Use walking, running, cycling, riding or staying still to time check-ins.")
+                    option("notifications", "Notification hints", "While open, share the app, type and age of important alerts. Android grants full notification access. Text and codes stay on your phone.")
+                    option("bluetooth", "Bluetooth connections", "While open, check for connected headphones, car audio or watches. Hide names and addresses.")
+                }
+                if (enabled.any { it in DeviceAccess.backgroundSections }) {
+                    option("background", "While using other apps", "Allow selected phone, usage, call, movement and sleep checks even when locked.")
+                }
+                if (!review) {
+                    option("location", "Current location", "Find nearby places while Menaka is open.")
+                    option("places", "Saved places", "Use places like Home for reminders.")
+                    option("screen", "Screenshot requests", "Get help with a screenshot you choose.")
+                }
                 if (setup && owner) option("routines", "Routine log", routineReason)
                 if (setup && "calls" in enabled) Text(callInfo, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall)
                 if (setup && owner && "routines" in enabled) Text(
@@ -243,8 +286,8 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
         dismissButton = {
             if (setup) {
                 TextButton(onClick = ::dismiss, enabled = !requesting) { Text("Keep off") }
-            } else if (enabled.isNotEmpty()) TextButton(onClick = {
-                DeviceAccess.options.forEach { set(it, false) }
+            } else if (!review && enabled.isNotEmpty()) TextButton(onClick = {
+                (DeviceAccess.options + DeviceAccess.extraSections).forEach { set(it, false) }
                 error = null
             }) { Text("Turn off requests") }
         },
@@ -252,7 +295,7 @@ internal fun DeviceAccessDialog(agent: String, setup: Boolean = false, close: ()
             if (setup) Button(enabled = !requesting && enabled.isNotEmpty(), onClick = {
                 if ("location" in selected && !context.hasLocation()) requestLocation() else afterLocation()
             }) { Text("Allow selected") }
-            else TextButton(onClick = close) { Text("Done") }
+            else TextButton(enabled = !requesting, onClick = close) { Text("Done") }
         })
     if (routineOpen && owner) RoutineLogDialog(sharingChanged = ::routineChanged, close = { routineOpen = false })
 }

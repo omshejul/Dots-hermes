@@ -11,7 +11,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal fun issue(reason: String) = JSONObject().put("error", reason)
 
-internal class DeviceAccess(context: Context, private val agent: String) {
+internal class DeviceAccess(private val context: Context, private val agent: String) {
     private val prefs = context.getSharedPreferences("device-access-$agent", Context.MODE_PRIVATE)
     // A saved false is a choice too. On upgrade offer just the new permission.
     fun setupOptions() = when {
@@ -20,10 +20,13 @@ internal class DeviceAccess(context: Context, private val agent: String) {
         else -> emptySet()
     }
     fun needsSetup() = setupOptions().isNotEmpty()
+    fun needsReview() = !prefs.getBoolean("context-reviewed", false)
+    fun reviewed() { prefs.edit().putBoolean("context-reviewed", true).apply() }
 
     fun finishSetup(selected: Set<String>) {
         val pending = setupOptions()
         if (pending.isEmpty()) return
+        if (selected.isEmpty()) reviewed()
         val allowBackground = selected.any { it in backgroundSections }
         prefs.edit().apply {
             for (key in pending) putBoolean(key, key in selected && (key != "background" || allowBackground))
@@ -31,6 +34,14 @@ internal class DeviceAccess(context: Context, private val agent: String) {
     }
 
     fun enabled(key: String) = prefs.getBoolean(key, false)
+    fun timingEnabled() = timingSections.any { enabled(it) && granted(it) }
+    fun granted(key: String): Boolean = when (key) {
+        "call_state" -> context.hasPhoneState()
+        "activity", "sleep" -> context.hasActivityAccess()
+        "bluetooth" -> context.hasBluetoothAccess()
+        "notifications" -> context.hasNotificationAccess()
+        else -> true
+    }
     fun lastShared(key: String) = prefs.getLong("last-$key", 0L)
     fun set(key: String, enabled: Boolean) {
         prefs.edit().putBoolean(key, enabled).apply()
@@ -39,10 +50,13 @@ internal class DeviceAccess(context: Context, private val agent: String) {
             if (key == "screen") cancelPrompt()
             if (backgroundSections.none(::enabled)) prefs.edit().remove("background").apply()
         }
+        if (key in motionSections) MotionSignals.refresh(context)
     }
 
     fun clear() {
         prefs.edit().clear().apply()
+        app.dotshermes.push.QuietReminders.clear(context, agent)
+        MotionSignals.refresh(context)
         unlocks.remove(agent)
         cancelPrompt()
     }
@@ -56,7 +70,7 @@ internal class DeviceAccess(context: Context, private val agent: String) {
     }
 
     fun blocked(key: String, foreground: Boolean): String? = when {
-        key !in sections -> "unknown_section"
+        key !in sections && key !in extraSections -> "unknown_section"
         !enabled(key) -> "sharing_off"
         foreground -> null
         key in backgroundSections && enabled("background") -> null
@@ -100,6 +114,10 @@ internal class DeviceAccess(context: Context, private val agent: String) {
                     }
                     "usage" -> app.usageSnapshot()
                     "calls" -> app.callSnapshot(args)
+                    "call_state" -> app.liveCallSnapshot()
+                    "activity", "sleep" -> MotionSignals.snapshot(app, agent, section)
+                    "bluetooth" -> app.bluetoothSnapshot()
+                    "notifications" -> app.notificationSnapshot()
                     "location" -> location ?: issue("retry_in_foreground")
                     "places" -> Places(app).summary()
                     "screen" -> if (image == null) issue("not_shared") else JSONObject().put("source", "user_selected_image")
@@ -112,6 +130,7 @@ internal class DeviceAccess(context: Context, private val agent: String) {
         for (section in requested) {
             val denied = blocked(section, foreground())
             if (denied != null) out.put(section, issue(denied))
+            else if (!granted(section)) out.put(section, issue("android_permission_required"))
             else if (section == "location" && !app.hasLocation()) out.put(section, issue("android_permission_required"))
             else if (section == "usage" && !app.hasUsageAccess()) out.put(section, issue("android_usage_access_required"))
             else if (section == "calls" && !app.hasCallAccess()) out.put(section, issue("android_permission_required"))
@@ -141,9 +160,12 @@ internal class DeviceAccess(context: Context, private val agent: String) {
 
     companion object {
         val sections = setOf("status", "usage", "calls", "location", "places", "screen")
-        val requestSections = sections + "routines"
+        val motionSections = setOf("activity", "sleep")
+        val timingSections = motionSections + "call_state"
+        val extraSections = timingSections + setOf("bluetooth", "notifications")
+        val requestSections = sections + extraSections + "routines"
         private val routineFocus = setOf("all", "places", "phone", "battery", "reminders", "responses")
-        val backgroundSections = setOf("status", "usage", "calls")
+        val backgroundSections = setOf("status", "usage", "calls") + timingSections
         val options = sections + "background"
         private val unlocks = ConcurrentHashMap<String, Instant>()
     }

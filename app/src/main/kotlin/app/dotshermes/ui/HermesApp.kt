@@ -175,7 +175,11 @@ fun HermesApp(
     var needsSetup by remember(link?.id, link?.config) {
         mutableStateOf(link != null && DeviceAccess(context, link.id).needsSetup())
     }
-    val showSetup = needsSetup && allowDeviceSetup && !demo && !addingAgent && !recordingActive &&
+    var review by remember(link?.id, link?.config) {
+        mutableStateOf(link != null && app.dotshermes.widget.TaskWidget.owner()?.id == link.id &&
+            DeviceAccess(context, link.id).needsReview())
+    }
+    val showSetup = (needsSetup || review) && allowDeviceSetup && !demo && !addingAgent && !recordingActive &&
         !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen && !webPairOpen &&
         !webSessionsOpen && placeInput == null
     val showUpdate = !showSetup && updateState.shouldPrompt(deferredVersion, recordingActive)
@@ -297,7 +301,14 @@ fun HermesApp(
 
 
         if (showSetup && link != null) key(link.id, link.config) {
-            DeviceAccessDialog(link.id, setup = true) { needsSetup = false }
+            val access = DeviceAccess(context, link.id)
+            if (needsSetup) DeviceAccessDialog(link.id, setup = true) {
+                needsSetup = false
+                review = review && access.needsReview()
+            } else DeviceAccessDialog(link.id, review = true) {
+                access.reviewed()
+                review = false
+            }
         }
         val chatPin by app.dotshermes.places.ChatPin.pending.collectAsStateWithLifecycle()
         chatPin?.let { pin ->

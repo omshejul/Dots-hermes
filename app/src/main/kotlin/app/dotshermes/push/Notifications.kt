@@ -270,6 +270,9 @@ object Notifications {
             .setNumber(count ?: AppContainer.agents.repo(agent).unread.value[chat] ?: 0)
             .setAutoCancel(seq == 0L)
             .setOnlyAlertOnce(!alert)
+            .apply {
+                if (QuietReminders.busy(context, agent) || QuietReminders.asleep(context, agent)) setSilent(true)
+            }
             .build()
         NotificationManagerCompat.from(context).notify(id, notification)
     }

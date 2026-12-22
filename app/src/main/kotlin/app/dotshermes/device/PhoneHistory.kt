@@ -90,7 +90,7 @@ class PhoneHistory(context: Context, params: WorkerParameters) : CoroutineWorker
                 if (Alarms.exact(context)) add("alarms")
                 if (NotificationManagerCompat.from(context).areNotificationsEnabled()) add("notifications")
                 if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) add("mic")
-                for (key in DeviceAccess.options) if (access.enabled(key)) add("share_$key")
+                for (key in DeviceAccess.options + DeviceAccess.extraSections) if (access.enabled(key) && access.granted(key)) add("share_$key")
             }
             val pair = fingerprint(link)
             val prior = prefs.getStringSet("enabled", null)?.takeIf { prefs.getString("pair", null) == pair }

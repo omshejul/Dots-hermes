@@ -301,6 +301,26 @@ class DeviceAccessUiTest {
         rule.onNodeWithText("Keep a routine log").performScrollTo().assertIsOn()
     }
 
+    @Test fun reviewingNewOptionsDoesNotGrantOrReplaceExistingPermissions() {
+        AppContainer.agents.store.upsert(AgentLink("demo", BuildConfig.DEFAULT_GATEWAY_URL, "fixture"))
+        access.finishSetup(setOf("status", "background"))
+        shadowOf(app).grantPermissions(Manifest.permission.READ_PHONE_STATE, Manifest.permission.ACTIVITY_RECOGNITION)
+        rule.setContent { DotsTheme(DotPalettes.Sky) { DeviceAccessDialog("demo", review = true) {} } }
+        rule.onNodeWithText("Optional phone access").assertExists()
+        rule.onNodeWithText("Phone status").assertDoesNotExist()
+        for (label in listOf("Live call status", "Movement", "Sleep estimates", "Notification hints", "Bluetooth connections")) {
+            rule.onNodeWithText(label).performScrollTo().assertIsOff()
+        }
+        rule.onNodeWithText("Live call status").performScrollTo().performClick()
+        rule.onNodeWithText("Movement").performScrollTo().performClick()
+        rule.onNodeWithText("Sleep estimates").performScrollTo().assertIsOff()
+        Assert.assertTrue(access.enabled("call_state"))
+        Assert.assertFalse(access.enabled("calls"))
+        Assert.assertTrue(access.enabled("activity"))
+        Assert.assertTrue(access.enabled("background"))
+        Assert.assertTrue(access.enabled("status"))
+    }
+
     private fun capture(name: String) {
         rule.waitForIdle()
         val node = rule.onNode(isDialog()).fetchSemanticsNode()

@@ -87,6 +87,7 @@ class AgentStore(private val context: Context) {
         prefs.edit().putString(KEY_LIST, encode(_agents.value)).apply()
         if (previous != TaskWidget.owner(_agents.value)?.config) {
             TaskWidget.reset(context)
+            app.dotshermes.device.MotionSignals.refresh(context)
             if (previous != null) {
                 app.dotshermes.device.RoutineLog.enable(context, false)
                 app.dotshermes.places.RoutinePlaces.refresh(context)

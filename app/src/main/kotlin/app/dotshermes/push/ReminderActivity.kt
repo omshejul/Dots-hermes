@@ -62,12 +62,17 @@ internal object DueReminders {
     @Synchronized fun deliver(context: Context, item: DueReminder) {
         if (item.body.isBlank() || item.id.isBlank()) return
         val seen = context.getSharedPreferences("reminder-delivery", Context.MODE_PRIVATE)
-        if (seen.contains(item.tag)) return
+        if (seen.contains(item.tag)) {
+            QuietReminders.released(context, item)
+            return
+        }
+        if (QuietReminders.hold(context, item)) return
         val old = seen.all
         seen.edit().apply {
             if (old.size >= 128) old.minByOrNull { it.value as Long }?.let { remove(it.key) }
             putLong(item.tag, System.currentTimeMillis())
         }.apply()
+        QuietReminders.released(context, item)
         // The ordinary channel handles sound, mute, and the fallback if Android blocks a launch.
         Notifications.reminder(context, item)
         if (item.agent.isBlank() || !context.inUse() || Alarms.current.value != null) return
