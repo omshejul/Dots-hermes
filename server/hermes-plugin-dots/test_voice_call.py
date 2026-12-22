@@ -52,6 +52,8 @@ class LiveVoice(IsolatedAsyncioTestCase):
         self.phone.send_json.assert_awaited_once_with({"type": "ready"})
         sent = [c.args[0] for c in self.api.send_json.await_args_list]
         self.assertEqual(sent[0]["type"], "session.start")
+        self.assertIn("Lead with the reminder", sent[0]["session"]["instructions"])
+        self.assertNotIn("Book club", sent[0]["session"]["instructions"])
         self.assertIn("Book club", sent[1]["content"])
         self.assertEqual(sent[2]["audio"], "YWJjZA==")
         self.assertEqual(sent[-1]["type"], "session.close")
