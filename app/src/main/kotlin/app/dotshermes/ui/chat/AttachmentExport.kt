@@ -30,27 +30,11 @@ internal val ChatMessage.attachmentInfo: Pair<String, String>?
         else -> null
     }
 
-@Composable
-internal fun rememberChatExport(controls: AttachmentControls?): ExportAttachment? {
-    val export = rememberAttachmentExport(controls?.historyAgent)
-    if (controls == null) return null
-    return { message, action ->
-        message.attachmentInfo?.let { (name, mime) ->
-            export(action, name, mime) { controls.load(message.id) }
-        }
-    }
-}
-
-@Composable
-internal fun AttachmentButtons(onClick: (ExportAction) -> Unit) {
-    TextButton(onClick = { onClick(ExportAction.Save) }) { Text("Save") }
-    TextButton(onClick = { onClick(ExportAction.Share) }) { Text("Share") }
-}
-
 // Keep the picker outside lazy rows and transient menus so it retains the exact selected file.
 @Composable
-internal fun rememberAttachmentExport(historyAgent: String?):
-    (ExportAction, String, String, suspend () -> File?) -> Unit {
+internal fun rememberChatExport(controls: AttachmentControls?): ExportAttachment? {
+    if (controls == null) return null
+    val historyAgent = controls.historyAgent
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pending by rememberSaveable { mutableStateOf<File?>(null) }
@@ -85,11 +69,12 @@ internal fun rememberAttachmentExport(historyAgent: String?):
             confirmButton = { TextButton({ job.cancel() }) { Text("Cancel") } })
     }
 
-    return { action, original, type, load ->
+    return export@{ message, action ->
+        val (original, type) = message.attachmentInfo ?: return@export
         if (loading == null && pending == null) {
             val job = scope.launch(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
                 try {
-                    val file = load()
+                    val file = controls.load(message.id)
                     ensureActive()
                     if (file == null || !file.isFile) {
                         notice("Couldn’t load this file")

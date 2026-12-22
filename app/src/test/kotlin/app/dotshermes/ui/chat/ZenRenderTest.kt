@@ -1066,7 +1066,8 @@ class ZenRenderTest {
             }
         }
         rule.waitUntil(5000) { rule.onAllNodesWithText("Lunch at three").fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText("Save").assertIsDisplayed()
+        rule.onNodeWithText("Save").assertDoesNotExist()
+        rule.onNodeWithText("Share").assertDoesNotExist()
         rule.onNodeWithText("Open with").assertIsDisplayed()
         rule.onNodeWithText("Close").performClick()
         rule.onNodeWithText("Lunch at three").assertDoesNotExist()

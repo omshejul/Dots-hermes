@@ -40,12 +40,10 @@ internal fun AttachmentViewer(
     mime: String,
     external: (() -> Unit)? = null,
     captionBar: (@Composable () -> Unit)? = null,
-    historyAgent: String? = null,
     receivedFile: MessageContent.File? = null,
     close: () -> Unit,
 ) {
     val context = LocalContext.current
-    val export = rememberAttachmentExport(historyAgent)
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(Ink.Surface).systemBarsPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -126,10 +124,8 @@ internal fun AttachmentViewer(
             }
             if (captionBar != null) {
                 if (previewReady && !failed) captionBar()
-            } else Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                AttachmentButtons { export(it, name, mime) { file } }
-                if (external != null) TextButton(onClick = external) { Text("Open with") }
+            } else if (external != null) {
+                TextButton(onClick = external, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Open with") }
             }
         }
     }

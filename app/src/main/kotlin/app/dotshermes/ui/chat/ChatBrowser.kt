@@ -244,7 +244,7 @@ internal fun ChatBrowser(
             val attachment = message.content as? MessageContent.File
             val (name, mime) = message.attachmentInfo ?: return@let
             AttachmentViewer(file, name, mime,
-                external = { attachments?.open(file, mime) }, historyAgent = attachments?.historyAgent,
+                external = { attachments?.open(file, mime) },
                 receivedFile = attachment.takeIf { message.sender == Sender.Agent }) { opened = null }
         }
     }

@@ -71,16 +71,33 @@ class AttachmentExportTest {
         }
     }
 
-    @Test fun receivedDocumentOffersBothActionsWithoutOpeningPreview() {
-        chat(document)
+    private fun assertHidden() {
+        ui.onNodeWithText("Save").assertDoesNotExist()
+        ui.onNodeWithText("Share").assertDoesNotExist()
+    }
+
+    private fun hold(node: SemanticsNodeInteraction = ui.onNodeWithText("sample.pdf")) {
+        assertHidden()
+        node.performTouchInput { longClick() }
+        ui.onNodeWithText("Reply").assertExists()
         ui.onNodeWithText("Save").assertIsDisplayed().assertHasClickAction()
         ui.onNodeWithText("Share").assertIsDisplayed().assertHasClickAction()
     }
 
-    @Test fun receivedVoiceOffersBothActionsWithoutPlayback() {
+    @Test fun receivedDocumentOnlyOffersActionsOnHold() {
+        chat(document)
+        hold()
+        assertNull(launched)
+    }
+
+    @Test fun receivedVoiceOnlyOffersActionsOnHold() {
         chat(MessageContent.Voice(1500, emptyList()))
-        ui.onNodeWithText("Save").assertIsDisplayed().assertHasClickAction()
-        ui.onNodeWithText("Share").assertIsDisplayed().assertHasClickAction()
+        hold(ui.onNodeWithContentDescription("Play"))
+        tap("Share")
+        val chooser = shadowOf(app).nextStartedActivity
+        val send = requireNotNull(chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
+        assertEquals("audio/mp4", send.type)
+        assertHidden()
     }
 
     private fun tap(label: String) {
@@ -90,6 +107,7 @@ class AttachmentExportTest {
 
     @Test fun savePicksDestinationAndCopiesOnlyOriginalBytes() {
         chat(document.copy(name = "../sample.pdf", caption = "caption"))
+        hold(ui.onNodeWithText("../sample.pdf"))
         tap("Save")
         assertEquals(Intent.ACTION_CREATE_DOCUMENT, launched?.action)
         assertEquals("application/pdf", launched?.type)
@@ -108,9 +126,11 @@ class AttachmentExportTest {
 
     @Test fun cancelLeavesSourceAloneAndAllowsAnotherAction() {
         chat(document)
+        hold()
         tap("Save")
         ui.runOnIdle { registry.dispatchResult(request, Activity.RESULT_CANCELED, null) }
         launched = null
+        hold()
         tap("Save")
         assertTrue(source.isFile)
         assertEquals(Intent.ACTION_CREATE_DOCUMENT, launched?.action)
@@ -118,8 +138,14 @@ class AttachmentExportTest {
 
     @Test fun shareUsesOneReadableStreamAndNoText() {
         val photo = File(source.parentFile, "sample-photo.jpg")
+        photo.parentFile!!.mkdirs()
+        photo.outputStream().use {
+            android.graphics.Bitmap.createBitmap(120, 80, android.graphics.Bitmap.Config.ARGB_8888)
+                .compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it)
+        }
         chat(document.copy(name = "photo.jpg", mime = "image/jpeg", caption = "caption")) { photo }
-        source.copyTo(photo, overwrite = true)
+        ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("photo.jpg").fetchSemanticsNodes().isNotEmpty() }
+        hold(ui.onNodeWithContentDescription("photo.jpg"))
         tap("Share")
         val chooser = shadowOf(app).nextStartedActivity
         assertEquals(Intent.ACTION_CHOOSER, chooser.action)
@@ -134,7 +160,7 @@ class AttachmentExportTest {
         assertEquals("image/jpeg", app.contentResolver.getType(uri))
         assertEquals(uri, send.clipData!!.getItemAt(0).uri)
         assertEquals("photo.jpg", uri.getQueryParameter("displayName"))
-        assertArrayEquals(source.readBytes(), app.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
+        assertArrayEquals(photo.readBytes(), app.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
     }
 
     @Test fun voiceUsesReceivedFormatInsteadOfAssumingM4a() {
@@ -142,6 +168,7 @@ class AttachmentExportTest {
             .put("id", "sample").put("type", "message").put("kind", "voice")
             .put("name", "sample.ogg").put("mime", "audio/ogg")))
         chat(message.content)
+        hold(ui.onNodeWithContentDescription("Play"))
         tap("Save")
         assertEquals("audio/ogg", launched?.type)
         assertEquals("sample.ogg", launched?.getStringExtra(Intent.EXTRA_TITLE))
@@ -149,26 +176,21 @@ class AttachmentExportTest {
 
     @Test fun failedDownloadNeverOpensPickerOrChooser() {
         chat(document) { null }
+        hold()
         tap("Save")
+        hold()
         tap("Share")
         assertNull(launched)
         assertNull(shadowOf(app).nextStartedActivity)
     }
 
-    @Test fun longPressAlsoOffersExport() {
-        chat(document)
-        ui.onNodeWithText("sample.pdf").performTouchInput { longClick() }
-        ui.onNodeWithText("Reply").assertExists()
-        tap("Save")
-        assertEquals(Intent.ACTION_CREATE_DOCUMENT, launched?.action)
-    }
-
-    @Test fun viewerKeepsOpenWithAndAddsShare() {
+    @Test fun previewKeepsOpenWithAndHidesExportActions() {
         chat(document.copy(name = "sample.bin", mime = "application/octet-stream"))
+        assertHidden()
         tap("sample.bin")
         ui.onNodeWithText("Open with").assertIsDisplayed()
-        ui.onNode(hasText("Share") and hasAnyAncestor(isDialog())).assertIsDisplayed().performClick()
-        ui.waitForIdle()
-        assertEquals(Intent.ACTION_CHOOSER, shadowOf(app).nextStartedActivity.action)
+        assertHidden()
+        tap("Close")
+        hold(ui.onNodeWithText("sample.bin"))
     }
 }

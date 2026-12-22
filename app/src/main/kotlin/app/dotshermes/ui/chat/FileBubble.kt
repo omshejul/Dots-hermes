@@ -105,7 +105,7 @@ fun FileBubble(
     var opened by remember(messageId) { mutableStateOf<File?>(null) }
     opened?.let { file ->
         AttachmentViewer(file, attachment.name, attachment.mime, { controls.open(file, attachment.mime) },
-            historyAgent = controls.historyAgent, receivedFile = attachment.takeUnless { fromUser }) { opened = null }
+            receivedFile = attachment.takeUnless { fromUser }) { opened = null }
     }
 
     fun open() {

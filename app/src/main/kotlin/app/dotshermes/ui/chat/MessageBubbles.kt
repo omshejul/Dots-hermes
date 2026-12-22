@@ -128,7 +128,6 @@ internal fun MessageRow(
     onToggleVoice: () -> Unit = {},
     onSeekVoice: (Float) -> Unit = {},
     attachments: AttachmentControls? = null,
-    onExport: ExportAttachment? = null,
     onTakeover: () -> Unit = {},
     /** Salon de groupe : la mascotte de qui parle, posée au-dessus de la bulle ; null hors salon. */
     speakerLook: DotAppearance? = null,
@@ -276,11 +275,6 @@ internal fun MessageRow(
                         }
                     }
                     if (message.reactions.isNotEmpty()) ReactionBadge(message.reactions.values.distinct())
-                    if (!fromUser && onExport != null) {
-                        Row {
-                            AttachmentButtons { onExport(message, it) }
-                        }
-                    }
                 }
                 is MessageContent.Takeover -> TakeoverCard(content, onTakeover, Modifier.fillMaxWidth(0.86f), footer)
             }

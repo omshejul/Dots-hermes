@@ -613,7 +613,6 @@ fun ChatScreen(
                                     onToggleVoice = { voice.onToggle(row.message.id) },
                                     onSeekVoice = { fraction -> voice.onSeek(row.message.id, fraction) },
                                     attachments = attachments,
-                                    onExport = export,
                                     onTakeover = onTakeover,
                                 )
                             }
