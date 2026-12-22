@@ -41,11 +41,11 @@ class ActiveCallScreenTest {
     }
     private lateinit var view: View
 
-    private fun open(scale: Float = 1f, select: (Int) -> Boolean = { false }) {
+    private fun open(scale: Float = 1f, elapsed: Long = 73, select: (Int) -> Boolean = { false }) {
         ui.setContent {
             view = LocalView.current
             CompositionLocalProvider(LocalDensity provides Density(1f, scale), LocalHapticFeedback provides haptics) {
-                ActiveCallScreen(DotAppearance(), status, 73, muted, routes, { muted = !muted }, { ended = true }, select)
+                ActiveCallScreen(DotAppearance(), status, elapsed, muted, routes, { muted = !muted }, { ended = true }, select)
             }
         }
     }
@@ -62,6 +62,67 @@ class ActiveCallScreenTest {
         File("build/zen-previews").apply { mkdirs() }.resolve("call-$name.png").outputStream().use {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
+    }
+
+    @Test fun twoOutputsSwitchDirectlyAndOnlyShowConfirmedSpeakerState() {
+        routes = CallRoutes(listOf(phone, speaker), phone)
+        val requests = mutableListOf<Int>()
+        open { id -> requests += id; routes = routes.copy(pending = id); true }
+        center()
+        fun x(label: String) = ui.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode().boundsInRoot.center.x
+        assertTrue(x("Speaker") < x("End") && x("End") < x("Mute"))
+        render("binary")
+        val toggle = ui.onNodeWithText("Speaker")
+        toggle.assertIsOff().performClick().assertIsNotEnabled().assertIsOff()
+        ui.onNodeWithText("Audio output").assertDoesNotExist()
+        ui.runOnIdle { routes = routes.copy(active = speaker, pending = null) }
+        toggle.assertIsOn().assertIsEnabled()
+        render("speaker-on")
+        toggle.performClick().assertIsOn()
+        ui.runOnIdle { routes = routes.copy(active = phone, pending = null) }
+        toggle.assertIsOff()
+        ui.onNodeWithText("Audio output").assertDoesNotExist()
+        assertEquals(listOf(speaker.id, phone.id), requests)
+        assertEquals(List(2) { HapticFeedbackType.TextHandleMove }, feedback)
+    }
+
+    @Test fun routeChangesCloseThePickerAndUseTheRemainingNonSpeakerOutput() {
+        val requests = mutableListOf<Int>()
+        open { id -> requests += id; true }
+        ui.onNodeWithContentDescription("Audio output, Phone").performClick()
+        ui.onNodeWithText("Audio output").assertIsDisplayed()
+        ui.runOnIdle { routes = CallRoutes(listOf(speaker, bluetooth), speaker) }
+        ui.onNodeWithText("Audio output").assertDoesNotExist()
+        ui.onNodeWithText("Speaker").assertIsOn().performClick()
+        ui.runOnIdle { routes = routes.copy(active = bluetooth) }
+        ui.onNodeWithText("Speaker").assertIsOff().performClick()
+        assertEquals(listOf(bluetooth.id, speaker.id), requests)
+        ui.runOnIdle { routes = CallRoutes(listOf(phone, speaker, bluetooth), bluetooth) }
+        ui.onNodeWithText("Audio output").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Audio output, Wireless buds").performClick()
+        ui.onNodeWithText("Audio output").assertIsDisplayed()
+        center()
+    }
+
+    @Test fun failedDirectSwitchKeepsSpeakerOffAndEndAvailable() {
+        routes = CallRoutes(listOf(speaker, phone), phone)
+        open { id -> assertEquals(speaker.id, id); routes = routes.copy(failed = true); false }
+        ui.onNodeWithText("Speaker").performClick().assertIsOff().assertIsEnabled()
+        ui.onNodeWithText("Output unavailable", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("Audio output").assertDoesNotExist()
+        center()
+    }
+
+    @Test fun connectingAndSingleOutputNeverOfferThePicker() {
+        status = "Connecting…"
+        routes = CallRoutes(listOf(phone, speaker), phone)
+        open(elapsed = 0)
+        ui.onNodeWithText("Speaker").assertIsNotEnabled()
+        render("calling")
+        ui.runOnIdle { status = null; routes = CallRoutes(listOf(speaker), speaker) }
+        ui.onNodeWithText("Speaker").assertIsNotEnabled()
+        ui.onNodeWithText("Audio output").assertDoesNotExist()
+        center()
     }
 
     @Test fun hapticsOnlyForActionsAndEndStaysCenteredDuringRouting() {

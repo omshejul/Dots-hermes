@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -16,20 +17,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.chat.rememberChatTick
 import app.dotshermes.ui.displayName
-import app.dotshermes.ui.dot.ClayDot
-import app.dotshermes.ui.dot.DotMood
 
 @Composable
 internal fun ActiveCallScreen(
@@ -38,30 +37,47 @@ internal fun ActiveCallScreen(
 ) {
     val connected = state == null
     val active = routes.active
-    var choosing by remember(connected) { mutableStateOf(false) }
+    val hasPicker = routes.outputs.size > 2
+    // A disappearing headset closes the picker, including its Back interception.
+    var choosing by remember(connected, hasPicker) { mutableStateOf(false) }
+    var rejected by remember(connected, routes.outputs, active) { mutableStateOf(false) }
     BackHandler(choosing) { choosing = false }
     val time = "%02d:%02d".format(elapsed / 60, elapsed % 60)
     val status = when {
         connected && muted -> "$time  ·  Muted"
         connected -> time
         elapsed > 0 -> "$state  ·  $time"
+        state == "Connecting…" -> "Calling…"
         else -> state.orEmpty()
     }
     CallSurface(look, status, connected = connected,
+        outputError = connected && !choosing && (routes.failed || rejected),
         picker = if (!choosing) null else { { OutputPicker(routes, onSelect) { choosing = false } } }) {
-        CallControl(if (muted) "Unmute" else "Mute", if (muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-            active = muted, enabled = connected, press = onMute)
-        CallControl("End", Icons.Rounded.CallEnd, danger = true, press = onEnd)
-        val label = when (active?.kind) {
-            OutputKind.Phone -> "Phone"
-            OutputKind.Speaker -> "Speaker"
-            OutputKind.Wired -> "Headset"
-            OutputKind.Bluetooth -> "Bluetooth"
-            else -> "Audio"
+        if (hasPicker) {
+            val label = when (active?.kind) {
+                OutputKind.Phone -> "Phone"
+                OutputKind.Speaker -> "Speaker"
+                OutputKind.Wired -> "Headset"
+                OutputKind.Bluetooth -> "Bluetooth"
+                else -> "Audio"
+            }
+            CallControl(label, active?.kind.icon(), active = choosing, enabled = connected,
+                description = "Audio output, " + (active?.label ?: "System default")) { choosing = !choosing }
+        } else {
+            // Use actual device IDs. On some phones plugging in a headset replaces the earpiece.
+            val speaker = routes.outputs.singleOrNull { it.kind == OutputKind.Speaker }
+            val speakerOn = active?.kind == OutputKind.Speaker
+            val other = routes.outputs.singleOrNull { it.kind != OutputKind.Speaker }
+            val target = if (speakerOn) other else speaker
+            CallControl("Speaker", Icons.AutoMirrored.Rounded.VolumeUp, active = speakerOn, toggle = true,
+                enabled = connected && speaker != null && other != null && routes.pending == null,
+                pending = connected && routes.pending != null) {
+                if (target != null) rejected = !onSelect(target.id)
+            }
         }
-        CallControl(label, active?.kind.icon(), active = choosing,
-            enabled = connected && (routes.outputs.isNotEmpty() || choosing),
-            description = "Audio output, " + (active?.label ?: "System default")) { choosing = !choosing }
+        CallControl("End", Icons.Rounded.CallEnd, danger = true, press = onEnd)
+        CallControl(if (muted) "Unmute" else "Mute", Icons.Rounded.MicOff,
+            active = muted, toggle = true, enabled = connected, press = onMute)
     }
 }
 
@@ -122,93 +138,96 @@ private fun OutputPicker(routes: CallRoutes, onSelect: (Int) -> Boolean, dismiss
 @Composable
 internal fun CallSurface(
     look: DotAppearance, status: String, incoming: Boolean = false, connected: Boolean = false,
-    picker: (@Composable () -> Unit)? = null,
+    outputError: Boolean = false, picker: (@Composable () -> Unit)? = null,
     controls: @Composable RowScope.() -> Unit,
 ) {
-    val accent = look.palette.base
-    val night = Color(0xFF0D0F16)
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     val direction = LocalLayoutDirection.current
     // Mirror the larger inset so a side cutout or navigation bar cannot move End off centre.
-    val side = maxOf(insets.calculateLeftPadding(direction), insets.calculateRightPadding(direction)) + 8.dp
+    val side = maxOf(insets.calculateLeftPadding(direction), insets.calculateRightPadding(direction)) + 12.dp
     BoxWithConstraints(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
-        accent.copy(alpha = .28f).compositeOver(night), night)))
-        .padding(horizontal = side).padding(top = insets.calculateTopPadding() + 8.dp,
-            bottom = insets.calculateBottomPadding() + 16.dp), contentAlignment = Alignment.Center) {
+        Color(0xFF252A37), Color(0xFF252D40), Color(0xFF252A37))))
+        .padding(horizontal = side).padding(top = insets.calculateTopPadding(),
+            bottom = insets.calculateBottomPadding()), contentAlignment = Alignment.Center) {
+        val titleOffset = maxHeight * .10f
         val compact = maxHeight < 480.dp
-        val diameter = minOf(maxWidth * .78f, maxHeight * .42f, 300.dp)
-        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth()
+            .padding(bottom = if (compact) 8.dp else 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             key(picker != null) {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
-                    .padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center) {
-                    if (picker != null) picker() else {
-                        val title = if (incoming) "Reminder" else "Audio call"
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Rounded.Call, null, Modifier.size(16.dp), tint = Color.White.copy(alpha = .75f))
-                            Text(title, color = Color.White.copy(alpha = .8f), fontSize = 15.sp)
-                        }
-                        Spacer(Modifier.height(if (compact) 6.dp else 20.dp))
-                        if (!compact) {
-                            Box(Modifier.size(diameter).border(1.dp, Color.White.copy(.09f), CircleShape)
-                                .background(Color.White.copy(.035f), CircleShape), contentAlignment = Alignment.Center) {
-                                Box(Modifier.fillMaxSize(.86f).background(Color.White.copy(.07f), CircleShape))
-                                ClayDot(look.palette, Modifier.fillMaxSize(.74f),
-                                    if (connected) DotMood.Listening else DotMood.Idle, look.accessory,
-                                    species = look.species,
-                                    animatePortrait = android.animation.ValueAnimator.areAnimatorsEnabled())
-                            }
-                            Spacer(Modifier.height(18.dp))
-                        }
-                        Text(look.displayName, color = Color.White, fontWeight = FontWeight.SemiBold,
-                            fontSize = if (compact) 26.sp else 36.sp, lineHeight = 41.sp, textAlign = TextAlign.Center)
-                        Text(status, Modifier.padding(top = 6.dp).semantics {
+                    .padding(horizontal = 4.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (!compact || picker == null) {
+                        if (!compact) Spacer(Modifier.height(titleOffset))
+                        Text(status, Modifier.semantics {
                             if (!incoming && !connected) liveRegion = LiveRegionMode.Polite
-                        }, color = Color.White.copy(.8f), fontSize = 18.sp,
+                        }, color = Color(0xFFB0B4BE), fontSize = if (compact) 18.sp else 21.sp,
+                            lineHeight = 26.sp, fontWeight = FontWeight.Medium,
                             style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"), textAlign = TextAlign.Center)
+                        Text(look.displayName, Modifier.padding(top = 3.dp), color = Color.White,
+                            fontWeight = FontWeight.SemiBold, fontSize = if (compact) 26.sp else 34.sp,
+                            lineHeight = 41.sp, textAlign = TextAlign.Center)
+                        if (outputError) Text("Output unavailable. Try again.", Modifier.padding(top = 10.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite }, color = Color.White)
+                    }
+                    if (picker != null) {
+                        if (!compact) Spacer(Modifier.height(24.dp))
+                        picker()
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, content = controls)
+            // These are fixed physical positions even with a right-to-left system locale.
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, content = controls)
+            }
         }
     }
 }
 
+private val rim = Brush.verticalGradient(listOf(
+    Color.White.copy(.4f), Color.White.copy(.08f), Color.Black.copy(.12f), Color.White.copy(.35f)
+))
+
 @Composable
 internal fun RowScope.CallControl(
     label: String, icon: ImageVector, active: Boolean = false, enabled: Boolean = true,
-    danger: Boolean = false, answer: Boolean = false, description: String? = null, press: () -> Unit,
+    danger: Boolean = false, answer: Boolean = false, description: String? = null,
+    toggle: Boolean = false, pending: Boolean = false, press: () -> Unit,
 ) {
     val tick = rememberChatTick()
     val color = when {
-        danger -> Color(0xFFE73848)
+        danger -> Color(0xFFDB090F)
         answer -> Color(0xFF12975A)
         active -> Color.White
-        else -> Color.White.copy(alpha = .14f)
+        else -> Color(0xFF42495A)
     }
-    Column(Modifier.weight(1f).clip(RoundedCornerShape(30.dp))
-        .clickable(enabled = enabled, role = Role.Button) { tick(); press() }
+    val tint = if (active) Color(0xFF242937) else Color.White
+    val action = if (toggle) Modifier.toggleable(value = active, enabled = enabled, role = Role.Switch) {
+        tick()
+        press()
+    } else Modifier.clickable(enabled = enabled, role = Role.Button) { tick(); press() }
+    Column(Modifier.weight(1f).clip(RoundedCornerShape(30.dp)).then(action)
         .semantics {
-            if (active) selected = true
-            if (description != null) contentDescription = description
+            if (description != null) {
+                contentDescription = description
+                selected = active
+            }
         }, horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(76.dp), contentAlignment = Alignment.Center) {
-            Box(Modifier.size(if (danger || answer) 76.dp else 64.dp).background(color, CircleShape),
+        Box(Modifier.widthIn(max = 80.dp).fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().background(color, CircleShape).border(1.dp, rim, CircleShape),
                 contentAlignment = Alignment.Center) {
-                Icon(icon, null, Modifier.size(if (danger || answer) 34.dp else 27.dp), tint = when {
-                    !enabled -> Color.White.copy(.45f)
-                    active -> Color.Black
-                    else -> Color.White
-                })
+                Icon(icon, null, Modifier.size(if (danger || answer) 36.dp else 32.dp),
+                    tint = tint.copy(alpha = if (enabled || pending) 1f else .58f))
+                if (pending) CircularProgressIndicator(Modifier.fillMaxSize().padding(3.dp),
+                    color = tint, strokeWidth = 2.dp)
             }
             if (description != null && enabled) {
                 Icon(if (active) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp, null,
-                    Modifier.align(Alignment.TopEnd).padding(4.dp).size(21.dp)
-                        .background(Color(0xFF424653), CircleShape).padding(2.dp), tint = Color.White)
+                    Modifier.align(Alignment.TopEnd).padding(1.dp).size(22.dp)
+                        .background(Color(0xFF42495A), CircleShape).padding(2.dp), tint = Color.White)
             }
         }
-        Text(label, Modifier.padding(top = 8.dp), color = Color.White.copy(if (enabled) 1f else .52f),
-            fontSize = 14.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        Text(label, Modifier.padding(top = 7.dp), color = Color.White.copy(if (enabled || pending) 1f else .66f),
+            fontSize = 15.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center)
     }
 }
