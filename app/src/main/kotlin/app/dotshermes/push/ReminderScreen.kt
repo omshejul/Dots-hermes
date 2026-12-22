@@ -31,8 +31,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dotshermes.device.RoutineLog
+import app.dotshermes.places.ArrivalActions
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.chat.ChatDoodles
+import app.dotshermes.ui.chat.rememberChatTick
 import app.dotshermes.ui.displayName
 import app.dotshermes.ui.dot.MenakaAvatar
 import app.dotshermes.ui.theme.*
@@ -75,11 +77,13 @@ internal fun ReminderChat(
     var failed by rememberSaveable { mutableStateOf(false) }
     var sheet by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val tick = rememberChatTick()
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     fun submit(save: suspend () -> Boolean) {
         if (busy) return
+        tick()
         busy = true
         failed = false
         scope.launch {
@@ -109,7 +113,7 @@ internal fun ReminderChat(
                     null, Modifier.size(21.dp), tint = Ink.Primary)
                 Text(if (location) "Location reminder" else "Reminder", Modifier.weight(1f).padding(start = 8.dp),
                     style = MaterialTheme.typography.labelLarge, color = Ink.Primary)
-                FilledIconButton(onClick = { record("reminder_closed"); action("close") }, enabled = !busy,
+                FilledIconButton(onClick = { tick(); record("reminder_closed"); action("close") }, enabled = !busy,
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = Ink.Primary.copy(alpha = .06f), contentColor = Ink.Primary)) {
                     Icon(Icons.Outlined.Close, "Close")
@@ -125,12 +129,14 @@ internal fun ReminderChat(
                         color = Ink.Primary, style = MaterialTheme.typography.titleMedium, fontSize = 18.sp)
                     ReminderBubble(item, prompt?.first, muted)
                     Spacer(Modifier.height(16.dp))
-                    if (!item.group) {
-                        Spacer(Modifier.weight(1f))
-                        Column(Modifier.fillMaxWidth().padding(bottom = 15.dp),
-                            horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(Modifier.weight(1f))
+                    Column(Modifier.fillMaxWidth().padding(bottom = 15.dp),
+                        horizontalAlignment = if (item.group) Alignment.CenterHorizontally else Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!item.group) {
                             if (prompt == null) {
                                 ReplyPill("Reply", accent, !busy, Icons.Outlined.ChatBubbleOutline) {
+                                    tick()
                                     focus.requestFocus()
                                     keyboard?.show()
                                 }
@@ -138,15 +144,26 @@ internal fun ReminderChat(
                                 ReplyPill(choice, accent, !busy) { send(choice) }
                             }
                             ReplyPill("Remind me in…", accent, !busy, Icons.Outlined.AccessTime) {
+                                tick()
                                 focusManager.clearFocus()
                                 sheet = true
                             }
+                        }
+                        val body = item.body.removePrefix("Reminder: ").trim()
+                        val details = body.substringAfter('\n', "").trim()
+                        // A delivered check-in may already include the question as its last line.
+                        val description = if (prompt != null && details.substringAfterLast('\n') == prompt.first)
+                            details.substringBeforeLast('\n', "") else details
+                        ArrivalActions(body.substringBefore('\n'), description, item.checkin, enabled = !busy) {
+                            record("reminder_snoozed")
+                            action("close")
                         }
                     }
                 }
             }
             if (item.group) {
                 GroupActions { tap ->
+                    tick()
                     when (tap) {
                         "done" -> record("reminder_done")
                         "later", "tomorrow" -> record("reminder_later")

@@ -7,12 +7,12 @@ import android.text.format.DateFormat
 import androidx.compose.material3.*
 import app.dotshermes.places.*
 import app.dotshermes.push.QuickReply
-import org.json.JSONObject
 import kotlinx.coroutines.launch
 import java.util.Calendar
 import android.text.format.DateUtils
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.LocationOn
@@ -23,11 +23,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.dotshermes.data.gateway.ScheduledReminder
 import app.dotshermes.places.Places
 import app.dotshermes.places.label
+import app.dotshermes.ui.chat.rememberChatTick
 import app.dotshermes.ui.components.GroupedCard
 import app.dotshermes.ui.components.Hairline
 import app.dotshermes.ui.theme.Ink
@@ -75,8 +77,13 @@ internal fun ProfileReminders(agentId: String, scheduled: List<ScheduledReminder
             if (index > 0) Hairline()
             val whenText = DateUtils.formatDateTime(context, item.nextMs,
                 DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH)
-            val label = when(item.period) { 1 -> "Daily"; 7 -> "Weekly"; else -> "Alarm" }
-            ReminderRow(item.title, if (item.urgent) "$label · $whenText" else "Around $whenText", false, expanded || !canExpand) { editing = item }
+            val repeat = when (item.period) { 1 -> "Daily · "; 7 -> "Weekly · "; else -> "" }
+            val detail = when {
+                item.voiceCall -> "Audio call · $whenText"
+                item.urgent -> "${repeat}Alarm · $whenText"
+                else -> "${repeat}Around $whenText"
+            }
+            ReminderRow(item.title, detail, false, expanded || !canExpand) { editing = item }
         }
         for ((index, rule) in rules.take(limit - times.size).withIndex()) {
             if (times.isNotEmpty() || index > 0) Hairline()
@@ -117,10 +124,12 @@ private fun ReminderRow(title: String, detail: String, place: Boolean, expanded:
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EditTime(agent: String, item: ScheduledReminder, available: Boolean, close: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val tick = rememberChatTick()
     var urgent by remember { mutableStateOf(item.urgent) }
     var period by remember { mutableIntStateOf(item.period) }
     var description by remember { mutableStateOf(item.description) }
@@ -128,27 +137,27 @@ private fun EditTime(agent: String, item: ScheduledReminder, available: Boolean,
     var time by remember { mutableStateOf(item.nextMs) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    val changed = time != item.nextMs
-    val past = (changed || urgent) && time <= System.currentTimeMillis()
+    val changed = time != item.nextMs || title.trim() != item.title || description != item.description ||
+        urgent != item.urgent || period != item.period
+    val past = (time != item.nextMs || urgent || period > 0) && time <= System.currentTimeMillis()
     fun calendar() = Calendar.getInstance().apply { timeInMillis = time }
     ReminderEditor(onDismissRequest = { if (!busy) close() }, title = { Text("Edit reminder") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(title, { title = it.take(120) }, enabled = !busy, label = { Text("Title") })
             OutlinedTextField(description,{ description=it.take(500) }, enabled=!busy,label={ Text("Description") },maxLines=3)
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Text("Urgent alarm",Modifier.weight(1f))
-                Switch(urgent,{urgent=it},enabled=!busy)
-            }
-            if (urgent) {
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                    for ((days, label) in listOf(0 to "Once",1 to "Daily",7 to "Weekly")) {
-                        FilterChip(selected=period==days,onClick={period=days},enabled=!busy,label={Text(label)})
+            if (!item.voiceCall) {
+                Row(Modifier.toggleable(urgent, enabled = !busy, role = Role.Switch) { tick(); urgent = it },
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("Urgent alarm", Modifier.weight(1f))
+                    Switch(urgent, onCheckedChange = null, enabled = !busy)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for ((days, label) in listOf(0 to "Once", 1 to "Daily", 7 to "Weekly")) {
+                        FilterChip(selected = period == days, onClick = { if (period != days) tick(); period = days }, enabled = !busy, label = { Text(label) })
                     }
                 }
-                Text(if (period==0) "Rings until you stop it or snooze for 9 minutes."
-                     else "Repeats in India time. Snooze or Stop affects only this occurrence.")
             }
-            Row {
+            FlowRow {
                 TextButton(enabled = !busy, onClick = {
                     val c = calendar()
                     DatePickerDialog(context, { _, y, m, d ->
@@ -168,7 +177,16 @@ private fun EditTime(agent: String, item: ScheduledReminder, available: Boolean,
                     }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), DateFormat.is24HourFormat(context)).show()
                 }) { Text(DateUtils.formatDateTime(context, time, DateUtils.FORMAT_SHOW_TIME)) }
             }
-            if (!urgent) Text("The time is flexible. Menaka spaces reminders out and gives you a few minutes after waking up.")
+            Text(when {
+                item.voiceCall -> "One-time audio call."
+                urgent && period == 0 -> "Rings until you stop it or snooze for 9 minutes."
+                urgent -> "Repeats in India time. Snooze or Stop affects only this occurrence."
+                period != 0 -> "Repeats in India time. A single chime and a full-screen reminder each time."
+                else -> "The time is flexible. Menaka spaces reminders out and gives you a few minutes after waking up."
+            }, style = MaterialTheme.typography.bodySmall)
+            Text("Also remind me once", style = MaterialTheme.typography.labelLarge)
+            ArrivalActions(item.title, item.description, item.checkin,
+                enabled = !busy && !changed && available && item.id.isNotEmpty(), onSaved = close)
             val problem = when {
                 !available || item.id.isEmpty() -> "Schedule unavailable or changed. Reopen the reminder when online."
                 past -> "Choose a future time."
@@ -177,17 +195,10 @@ private fun EditTime(agent: String, item: ScheduledReminder, available: Boolean,
             if (problem.isNotEmpty() && !busy) Text(problem, color = MaterialTheme.colorScheme.error)
         }
     }, confirmButton = {
-        TextButton(enabled = available && !busy && !past && item.id.isNotEmpty() && title.isNotBlank() &&
-            (changed || title.trim() != item.title || description != item.description || urgent != item.urgent || period != item.period), onClick = {
+        TextButton(enabled = available && !busy && !past && item.id.isNotEmpty() && title.isNotBlank() && changed, onClick = {
+            tick()
             busy = true
-            val frame = JSONObject().put("type", "reminder_edit").put("title", title.trim())
-                .put("urgent",urgent).put("description",description).put("period",if(urgent) period else 0)
-                .put("original", JSONObject().put("title", item.title).put("id", item.id)
-                    .put("exact", item.exact).put("next_ms", item.nextMs).apply {
-                        if (item.urgent) put("period",item.period).put("checkin",item.checkin)
-                        if (item.urgent || item.description.isNotEmpty()) put("urgent",item.urgent).put("description",item.description)
-                    })
-            if (changed) frame.put("time_ms", time)
+            val frame = item.edit(title, description, urgent, period, time)
             scope.launch {
                 val saved = runCatching { QuickReply.request(agent, frame, 15000)?.optBoolean("ok") }.getOrNull()
                 busy = false

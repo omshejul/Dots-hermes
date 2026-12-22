@@ -3,6 +3,7 @@ package app.dotshermes.places
 import android.app.Application
 import app.dotshermes.AppContainer
 import app.dotshermes.push.ChatSound
+import app.dotshermes.push.dueReminder
 import app.dotshermes.ui.theme.DotPalettes
 import android.app.NotificationManager
 import com.google.android.gms.location.Geofence
@@ -143,6 +144,44 @@ class PlacesTest {
         manager.cancelAll()
         places.deliver("test", Geofence.GEOFENCE_TRANSITION_DWELL, 125)
         assertEquals(0, manager.activeNotifications.size)
+    }
+    @Test fun nextArrivalWaitsForAFreshEntryAndKeepsTheCheckinThroughRestart() {
+        shadowOf(manager).setNotificationsEnabled(true)
+        val prompt = """{"question":"Ready?","options":["Yes","Later"]}"""
+        val command = PlaceCommand("home", task = "Collect parcel", description = "At the desk", checkin = prompt)
+        val rule = Rule("arrival", command, p, registered = 200L)
+        val prefs = app.getSharedPreferences("local_places", 0)
+        prefs.edit().putString("rule:arrival", rule.encode()).commit()
+        val places = Places(app)
+        places.deliver("arrival", Geofence.GEOFENCE_TRANSITION_DWELL, 201)
+        places.deliver("arrival", Geofence.GEOFENCE_TRANSITION_ENTER, 202, crossing = 150)
+        places.deliver("arrival", Geofence.GEOFENCE_TRANSITION_DWELL, 120_202)
+        assertTrue(manager.activeNotifications.isEmpty())
+        assertEquals(rule, places.rules().single())
+        places.deliver("arrival", Geofence.GEOFENCE_TRANSITION_ENTER, 130_000)
+        Places(app).deliver("arrival", Geofence.GEOFENCE_TRANSITION_DWELL, 250_000)
+        val notification = manager.activeNotifications.single().notification
+        val reminder = shadowOf(notification.contentIntent).savedIntent.dueReminder()
+        assertEquals("Collect parcel\nAt the desk\nReady?", reminder.body)
+        assertEquals(prompt, reminder.checkin)
+        assertEquals("Arriving at Home", reminder.place)
+        assertEquals(ChatSound.channel(app), notification.channelId)
+        assertTrue(places.rules().isEmpty())
+        assertFalse(prefs.contains("entered:arrival"))
+    }
+
+    @Test fun failedArrivalDoesNotReplaceTheSourceOrAMessageMonitor() {
+        shadowOf(app).denyPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        val command = PlaceCommand("home", task = "Collect parcel")
+        val source = Rule("original", command.copy(leave = true, repeat = true), p)
+        val monitor = Rule("message", command, p, monitor = "demo", registered = System.currentTimeMillis())
+        app.getSharedPreferences("local_places", 0).edit().putString("rule:original", source.encode())
+            .putString("rule:message", monitor.encode()).commit()
+        val places = Places(app)
+        var result: Boolean? = null
+        places.add(command, p, nextArrival = true) { result = it }
+        assertEquals(false, result)
+        assertEquals(setOf(source, monitor), places.rules().toSet())
     }
     @Test fun temporaryExitDoesNotSaveAPlaceOrFireOnArrival() {
         shadowOf(manager).setNotificationsEnabled(true)

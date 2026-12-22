@@ -76,5 +76,5 @@ internal fun PlacePrompt(request: PlaceRequest) {
                 }
             }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = cancel) { Text("Keep") } })
-    } else PlaceDialog(request.command, request.id, { request.finish("saved") }, request.pin, cancel)
+    } else PlaceDialog(request.command, request.id, { request.finish("saved") }, request.pin, close = cancel)
 }

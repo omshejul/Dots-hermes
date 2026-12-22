@@ -18,6 +18,7 @@ import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.*
+import app.dotshermes.ui.chat.rememberChatTick
 import app.dotshermes.ui.dot.MenakaAvatar
 import app.dotshermes.ui.theme.DotPalette
 import app.dotshermes.ui.theme.DotPalettes
@@ -44,6 +45,7 @@ internal fun Ring.prompt(): Pair<String,List<String>> = parseCheckin(checkin)
     var busy by remember { mutableStateOf(false) }
     var failed by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val tick = rememberChatTick()
     val phase = rememberInfiniteTransition(label="Sky").animateFloat(0f,1f,infiniteRepeatable(tween(3200,easing=LinearEasing)),label="Twinkle")
     val gold = Color(0xffffe3ab)
     val ink = Color(0xff261e40)
@@ -76,6 +78,7 @@ internal fun Ring.prompt(): Pair<String,List<String>> = parseCheckin(checkin)
                         Spacer(Modifier.height(8.dp))
                         Text(choice,Modifier.align(Alignment.End).clip(shape).background(color).border(1.dp,edge,shape)
                             .clickable(enabled=!busy) {
+                                if (!selected) tick()
                                 draft = TextFieldValue(choice,TextRange(choice.length))
                                 failed = false
                             }.heightIn(min=48.dp).wrapContentHeight().padding(18.dp,10.dp),
@@ -96,6 +99,7 @@ internal fun Ring.prompt(): Pair<String,List<String>> = parseCheckin(checkin)
                 IconButton(enabled=canSend,modifier=Modifier.size(50.dp).background(if(canSend) gold else Color(0xff403760),CircleShape),
                     onClick={
                         if (busy) return@IconButton
+                        tick()
                         busy=true
                         val text = "> " + question.replace("\n"," ") + "\n\n" + draft.text.trim()
                         val id = UUID.nameUUIDFromBytes("${r.agent}/${r.id}/${r.at}/$text".toByteArray()).toString()
@@ -109,7 +113,7 @@ internal fun Ring.prompt(): Pair<String,List<String>> = parseCheckin(checkin)
                     else Icon(Icons.Default.ArrowUpward,"Send",tint=if(canSend) ink else Color(0xffafa6c9))
                 }
             }
-            TextButton(onClick=close,enabled=!busy,modifier=Modifier.align(Alignment.CenterHorizontally)) {
+            TextButton(onClick={ tick(); close() },enabled=!busy,modifier=Modifier.align(Alignment.CenterHorizontally)) {
                 Text("Skip",color=Color(0xffddd5ef))
             }
         }

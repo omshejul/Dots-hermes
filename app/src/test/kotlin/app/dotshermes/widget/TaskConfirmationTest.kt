@@ -48,9 +48,21 @@ class TaskConfirmationTest {
     @Test fun checkedTaskCanStillBeDiscussedButNotCheckedAgain() {
         show(task.copy(checkedAt = System.currentTimeMillis()))
         rule.onNodeWithText("Mark done").assertDoesNotExist()
+        rule.onNodeWithText("When I get home").assertDoesNotExist()
         rule.onNodeWithText("Send custom message").performClick()
         assertEquals(1, custom)
         assertEquals(0, sent)
+    }
+
+    @Test fun choosingAnArrivalDoesNotSendOrCompleteTheTask() {
+        show()
+        rule.onNodeWithText("When I get home").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Other arrival places").performClick()
+        rule.onNodeWithText("When I reach work").performClick()
+        rule.onNodeWithText("Where do you work?").assertIsDisplayed()
+        assertEquals(0, sent)
+        assertEquals(0, custom)
+        assertFalse(closed)
     }
 
     private fun capture(name: String) {

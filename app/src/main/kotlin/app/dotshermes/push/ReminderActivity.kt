@@ -99,12 +99,17 @@ internal object DueReminders {
 
     @Composable fun Present(look: DotAppearance) {
         val queue by pending.collectAsStateWithLifecycle()
-        val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-        val state by lifecycle.currentStateAsState()
-        if (!state.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
         val item = queue.firstOrNull() ?: return
         val context = LocalContext.current
         key(item.tag) {
+            // Opening Android permissions or Settings pauses the host. Keep this
+            // reminder's draft and place setup alive, but defer any new dialog.
+            var opened by remember { mutableStateOf(false) }
+            if (!opened) {
+                val state by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+                if (!state.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@key
+                SideEffect { opened = true }
+            }
             Dialog({ item.act(context, "close") }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
                 ReminderScreen(item, look) { action -> item.act(context, action) }
             }

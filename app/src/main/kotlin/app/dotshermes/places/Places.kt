@@ -142,12 +142,14 @@ internal class Places(private val context: Context) {
         runCatching { LocationServices.getGeofencingClient(context).removeGeofences(listOf(id)) }
     }
 
-    fun add(c: PlaceCommand, point: Point, editId: String = "", done: (Boolean) -> Unit) {
+    fun add(c: PlaceCommand, point: Point, editId: String = "", nextArrival: Boolean = false, done: (Boolean) -> Unit) {
         val rule = if (editId.isNotEmpty()) {
-            if (rules().none { it.id == editId && it.monitor == null }) return done(false)
-            Rule(editId, c, point)
+            val old = rules().firstOrNull { it.id == editId && it.monitor == null } ?: return done(false)
+            // Keep the next-arrival guard across edits. A new pin needs its own entry.
+            old.copy(command = c, point = point, registered = if (old.registered > 0 && old.point != point)
+                System.currentTimeMillis() else old.registered)
         } else rules().firstOrNull { it.monitor == null && it.command == c && it.point == point }
-            ?: Rule(UUID.randomUUID().toString(), c, point)
+            ?: Rule(UUID.randomUUID().toString(), c, point, registered = if (nextArrival) System.currentTimeMillis() else 0L)
         val changed = rule !in rules()
         register(listOf(rule)) { ok ->
             val saved = ok && store.edit().putString("rule:${rule.id}", rule.encode()).commit()
@@ -217,6 +219,8 @@ internal class Places(private val context: Context) {
             return
         }
         if (transition != (if (c.leave) Geofence.GEOFENCE_TRANSITION_EXIT else Geofence.GEOFENCE_TRANSITION_DWELL)) return
+        // A dwell while already home must not consume a newly requested next arrival.
+        if (!c.leave && rule.registered > 0 && store.getLong("entered:$id", 0L) < rule.registered) return
         if (!context.reminderAlertsEnabled(c.urgent)) return
         if (c.after.isNotEmpty()) {
             val time = if (c.leave) crossing else store.getLong("entered:$id", crossing)
@@ -233,7 +237,8 @@ internal class Places(private val context: Context) {
         val occurrence = UUID.randomUUID()
         val text = c.task.orEmpty()
         val question = app.dotshermes.push.parseCheckin(c.checkin)?.first
-        val body = if (question == null || text.contains(question, ignoreCase = true)) text else "$text\n$question"
+        val details = if (c.description.isBlank()) text else "$text\n${c.description}"
+        val body = if (question == null || details.contains(question, ignoreCase = true)) details else "$details\n$question"
         if (c.urgent) {
             app.dotshermes.push.Alarms.deliver(context, app.dotshermes.push.Ring("$id-$now", agent, text,
                 c.description.ifBlank { c.label() }, now, local = true, checkin = c.checkin))

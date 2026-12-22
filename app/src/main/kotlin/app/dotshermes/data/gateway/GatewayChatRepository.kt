@@ -1273,10 +1273,7 @@ class GatewayChatRepository(
             "profile_reminders" -> {
                 val items = frame.getJSONArray("items")
                 _scheduled.value = List(items.length()) { index ->
-                    val item = items.getJSONObject(index)
-                    ScheduledReminder(item.getString("title"), item.getLong("next_ms"), item.getBoolean("exact"), item.optString("id"),
-                        item.optBoolean("urgent"), item.optString("description"),item.optString("checkin"),item.optInt("period"),
-                        item.optBoolean("wake_up"),item.optBoolean("wake_released"),item.optLong("sleep_ms"))
+                    ScheduledReminder(items.getJSONObject(index))
                 }
                 if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                     app.dotshermes.push.Alarms.sync(context,localAgent,_scheduled.value.orEmpty().filter { it.urgent }.map {
@@ -1600,4 +1597,31 @@ class GatewayChatRepository(
 internal const val PART_BYTES = 3 * 1024 * 1024
 internal fun partCount(bytes: Long) = ((bytes + PART_BYTES - 1) / PART_BYTES).toInt().coerceAtLeast(1)
 
-data class ScheduledReminder(val title: String, val nextMs: Long, val exact: Boolean, val id: String = "", val urgent: Boolean = false, val description: String = "", val checkin: String = "", val period: Int = 0, val wakeUp: Boolean = false, val wakeReleased: Boolean = false, val sleepMs: Long = 0L)
+data class ScheduledReminder(
+    val title: String, val nextMs: Long, val exact: Boolean, val id: String = "",
+    val urgent: Boolean = false, val description: String = "", val checkin: String = "",
+    val period: Int = 0, val wakeUp: Boolean = false, val wakeReleased: Boolean = false,
+    val sleepMs: Long = 0L, val voiceCall: Boolean = false,
+) {
+    internal constructor(item: JSONObject) : this(
+        item.getString("title"), item.getLong("next_ms"), item.getBoolean("exact"), item.optString("id"),
+        item.optBoolean("urgent"), item.optString("description"), item.optString("checkin"), item.optInt("period"),
+        item.optBoolean("wake_up"), item.optBoolean("wake_released"), item.optLong("sleep_ms"), item.optBoolean("voice_call")
+    )
+
+    internal fun edit(title: String, description: String, urgent: Boolean, period: Int, time: Long): JSONObject {
+        val original = JSONObject().put("title", this.title).put("id", id).put("exact", exact).put("next_ms", nextMs)
+        if (this.urgent || this.period != 0) original.put("period", this.period)
+        if (this.urgent || checkin.isNotEmpty()) original.put("checkin", checkin)
+        if (this.urgent || this.description.isNotEmpty()) {
+            original.put("urgent", this.urgent).put("description", this.description)
+        }
+        if (wakeUp) original.put("wake_up", true).put("wake_released", wakeReleased).put("sleep_ms", sleepMs)
+        if (voiceCall) original.put("voice_call", true)
+        return JSONObject().put("type", "reminder_edit").put("original", original)
+            .put("independent_repeat", true)
+            .put("title", title.trim()).put("description", description).put("urgent", urgent).put("period", period)
+            // The displayed occurrence can be deferred. Only explicit time edits should move the series.
+            .apply { if (time != nextMs) put("time_ms", time) }
+    }
+}

@@ -18,6 +18,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.dotshermes.AppContainer
 import app.dotshermes.R
+import app.dotshermes.places.ArrivalActions
+import app.dotshermes.ui.chat.rememberChatTick
 import app.dotshermes.ui.theme.DotsTheme
 import app.dotshermes.ui.theme.ThemeMode
 
@@ -68,6 +70,7 @@ class TaskConfirmationActivity : ComponentActivity() {
 
 @Composable
 internal fun ConfirmTask(task: Task, close: () -> Unit, message: () -> Unit, confirm: () -> Unit) {
+    val tick = rememberChatTick()
     var chosen by remember(task) { mutableStateOf(false) }
     fun choose(action: () -> Unit) {
         if (chosen) return
@@ -82,11 +85,15 @@ internal fun ConfirmTask(task: Task, close: () -> Unit, message: () -> Unit, con
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(task.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                 task.dueLabel?.let { Text(it, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall) }
+                if (!task.checked) {
+                    Text("Also remind me once", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.labelLarge)
+                    ArrivalActions(task.title, enabled = !chosen, onSaved = { choose {} })
+                }
             }
         },
         confirmButton = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { choose(message) }, enabled = !chosen, modifier = Modifier.fillMaxWidth(),
+                OutlinedButton(onClick = { choose { tick(); message() } }, enabled = !chosen, modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.secondary)) {
                     Icon(Icons.Outlined.ChatBubbleOutline, null, Modifier.size(18.dp))
@@ -97,7 +104,7 @@ internal fun ConfirmTask(task: Task, close: () -> Unit, message: () -> Unit, con
                     TextButton(onClick = close, enabled = !chosen) { Text(stringResource(R.string.action_cancel)) }
                     if (!task.checked) {
                         Spacer(Modifier.width(8.dp))
-                        Button(onClick = { choose(confirm) }, enabled = !chosen) { Text(stringResource(R.string.widget_confirm)) }
+                        Button(onClick = { choose { tick(); confirm() } }, enabled = !chosen) { Text(stringResource(R.string.widget_confirm)) }
                     }
                 }
             }

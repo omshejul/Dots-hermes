@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.dotshermes.push.reminderAlertsEnabled
+import app.dotshermes.ui.chat.rememberChatTick
 import com.google.android.gms.location.*
 import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.launch
@@ -35,14 +36,21 @@ internal fun PlaceCommand.label(): String {
 
 @SuppressLint("MissingPermission")
 @Composable
-internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: (() -> Unit)? = null, chatPoint: Point? = null, close: () -> Unit) {
+internal fun PlaceDialog(
+    command: PlaceCommand, editId: String = "", onSaved: (() -> Unit)? = null,
+    chatPoint: Point? = null, quickArrival: Boolean = false, close: () -> Unit,
+) {
     val context = LocalContext.current
+    val tick = rememberChatTick()
     val app = context.applicationContext
     val places = remember { Places(app) }
     val named = command.place != "here"
     var chosenName by remember { mutableStateOf(command.place) }
     val profileEdit = editId.isNotEmpty() && onSaved == null
-    var pin by remember(editId) { mutableStateOf(if (profileEdit) places.rules().find { it.id == editId }?.point else chatPoint) }
+    val originalPin = remember(editId) {
+        if (profileEdit) places.rules().find { it.id == editId && it.monitor == null }?.point else chatPoint
+    }
+    var pin by remember(editId) { mutableStateOf(originalPin) }
     val saved = pin ?: if (editId.isNotEmpty() && !named) places.rules().find { it.id == editId }?.point else places.point(chosenName)
     var leave by remember { mutableStateOf(command.leave) }
     var urgent by remember { mutableStateOf(command.urgent) }
@@ -92,9 +100,11 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
             Toast.makeText(app, if (reminder) "Reminder set · ${updated.label()}" else "Saved ${command.place}", Toast.LENGTH_LONG).show()
             (onSaved ?: close)()
         }
-        if (reminder) places.add(updated.copy(place = chosenName, task = task.trim()), point, editId, ::finish) else finish(true)
+        if (reminder) places.add(updated.copy(place = chosenName, task = task.trim()), point, editId,
+            nextArrival = quickArrival, done = ::finish) else finish(true)
     }
     fun submit() {
+        if (busy) return
         error = ""
         when (step) {
             "Allow precise location" -> permission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
@@ -127,6 +137,13 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
             }
         }
     }
+    // Saved and permitted places take one tap. Keep the parent action blocked until the
+    // geofence is registered. On error leave the normal setup and retry controls available.
+    if (quickArrival && saved != null && step == null && error.isEmpty()) {
+        LaunchedEffect(Unit) { submit() }
+        androidx.compose.ui.window.Dialog(onDismissRequest = {}) { CircularProgressIndicator() }
+        return
+    }
     if (profileEdit && choosing) {
         MapPicker(command.place, pin, { choosing = false }) { _, point ->
             pin = point
@@ -149,6 +166,7 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
     }
     if (choosing) {
         MapPicker(if (command.place == "a location") "" else command.place, close = { choosing = false }) { name, point ->
+            tick()
             chosenName = name
             choosing = false
             if (reminder && step != null) {
@@ -168,7 +186,9 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
                 if (profileEdit || command.task == "") {
                     OutlinedTextField(task, { task = it.take(500) }, label = { Text("Remind me to…") }, enabled = !busy)
                 } else command.task?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
-                if (reminder) {
+                if (quickArrival) {
+                    if (description.isNotBlank()) Text(description)
+                } else if (reminder) {
                     OutlinedTextField(description,{description=it.take(500)},enabled=!busy,label={Text("Description")},maxLines=3)
                     Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                         Text("Urgent alarm",Modifier.weight(1f))
@@ -195,6 +215,12 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
                         }) { Text(if (after.isEmpty()) "Any time" else "After $after") }
                         if (after.isNotEmpty()) TextButton(enabled = !busy, onClick = { after = "" }) { Text("Clear") }
                     }
+                    if (originalPin != null) {
+                        Text("Also remind me once", style = MaterialTheme.typography.labelLarge)
+                        ArrivalActions(task, description, command.checkin,
+                            enabled = !busy && updated == command && task == command.task && pin == originalPin,
+                            onSaved = close)
+                    }
                 } else if (reminder) {
                     Text((if (command.repeat) "Every time" else "Once") +
                         if (command.leave) " you move beyond ${RADIUS.toInt()} m." else " you arrive and stay for about 2 minutes.")
@@ -208,7 +234,7 @@ internal fun PlaceDialog(command: PlaceCommand, editId: String = "", onSaved: ((
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             }
         },
-        confirmButton = { TextButton(enabled = !busy && (!reminder || task.isNotBlank()), onClick = ::submit) {
+        confirmButton = { TextButton(enabled = !busy && (!reminder || task.isNotBlank()), onClick = { tick(); submit() }) {
             Text(when {
                 busy -> "Setting up…"
                 step != null -> step
