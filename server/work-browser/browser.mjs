@@ -1,9 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import ipaddr from 'ipaddr.js'
 import { LivePage } from './live-browser/page.mjs'
 
@@ -12,7 +11,7 @@ const chromePath = process.env.MENAKA_CHROME
 
 const profile = resolve('Profile')
 const owned = new Map()
-let browser, opening, disposable, epoch = 0
+let workRelay, workBrowser, publicBrowser, epoch = 0
 
 function requireThat(ok, status = 403) {
   if (!ok) throw Object.assign(new Error('refused'), { status })
@@ -27,77 +26,55 @@ export async function publicSite(raw, resolveName = lookup) {
   requireThat(records.length && records.every(r => ipaddr.process(r.address).range() === 'unicast'))
 }
 
-// Only the dedicated profile can supply the randomly chosen DevTools endpoint.
-// Never discover, enumerate or fall back to other Chrome instances.
-async function connect() {
-  const { chromium } = await import('playwright-core')
-  if (vps) {
-    requireThat(chromePath?.startsWith('/'), 503)
-    browser = await chromium.launch({ executablePath: chromePath, chromiumSandbox: true, headless: true })
-    browser.once('disconnected', () => { browser = null; owned.clear() })
-    return browser
-  }
-  const portFile = resolve(profile, 'DevToolsActivePort')
-  async function attach() {
-    if (!existsSync(portFile)) return
-    const [port, path] = readFileSync(portFile, 'utf8').trim().split('\n')
-    if (!/^\d{1,5}$/.test(port) || !/^\/devtools\/browser\/[a-f0-9-]{36}$/.test(path)) return
-    return chromium.connectOverCDP('ws://127.0.0.1:' + port + path, {
-      noDefaults: true, timeout: 2500
-    }).catch(() => null)
-  }
-  browser = await attach()
-  if (!browser) {
-    execFileSync('/usr/bin/open', ['-n', '/Applications/Google Chrome.app', '--args',
-      '--user-data-dir=' + profile, '--remote-debugging-port=0', '--no-first-run',
-      '--no-default-browser-check', '--disable-sync', 'about:blank'], { timeout: 8000 })
-    for (let i = 0; i < 50 && !browser; i++) {
-      await delay(200)
-      browser = await attach()
-    }
-    requireThat(browser, 503)
-    const initial = browser.contexts()[0].pages()
-    if (initial.length === 1 && initial[0].url() === 'about:blank') {
-      disposable = initial[0]
-      disposable.once('framenavigated', () => { disposable = null })
-    }
-  }
-  browser.once('disconnected', () => { browser = disposable = null; owned.clear() })
-  return browser
+export function setWorkRelay(relay) {
+  workRelay = relay
 }
 
-async function getBrowser() {
-  if (opening) return opening
-  if (browser?.isConnected()) return browser
-  opening = connect().finally(() => { opening = null })
-  return opening
+async function getBrowser(guest) {
+  const { chromium } = await import('playwright-core')
+  if (guest) {
+    if (publicBrowser?.isConnected()) return publicBrowser
+    const executablePath = vps ? chromePath : '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+    requireThat(executablePath?.startsWith('/'), 503)
+    const browser = await chromium.launch({ executablePath, chromiumSandbox: true, headless: true })
+    browser.once('disconnected', () => {
+      if (publicBrowser === browser) publicBrowser = null
+    })
+    return publicBrowser = browser
+  }
+  requireThat(!vps && workRelay, 503)
+  if (workBrowser?.isConnected()) return workBrowser
+  if (!workRelay.connected) {
+    requireThat(existsSync('extension.paired'), 503)
+    execFileSync('/usr/bin/open', ['-gn', '/Applications/Google Chrome.app', '--args',
+      '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
+      '--disable-sync', 'chrome://newtab/'], { timeout: 8000 })
+  }
+  const browser = await workRelay.connect(chromium)
+  browser.once('disconnected', () => {
+    if (workBrowser === browser) workBrowser = null
+  })
+  return workBrowser = browser
+}
+
+async function releaseGuest() {
+  if (publicBrowser && ![...owned.values()].some(tab => tab.guest))
+    await publicBrowser.close().catch(() => {})
 }
 
 async function close(entry) {
   owned.delete(entry.id)
-  if (entry.guest) await entry.page.context().close().catch(() => {})
-  else await entry.page.close().catch(() => {})
-  if (vps && browser && !owned.size) {
-    await browser.close().catch(() => {})
-    return
-  }
-  // Quit only a browser we started, with just our untouched blank tab left.
-  if (disposable && !owned.size && browser?.contexts().flatMap(c => c.pages()).length === 1
-      && !disposable.isClosed() && disposable.url() === 'about:blank') {
-    const cdp = await browser.newBrowserCDPSession().catch(() => null)
-    if (disposable && !owned.size && browser?.contexts().flatMap(c => c.pages()).length === 1
-        && !disposable.isClosed() && disposable.url() === 'about:blank') {
-      await cdp?.send('Browser.close').catch(() => {})
-    }
-    await delay(300)
-  }
+  if (entry.guest) {
+    await entry.page.context().close().catch(() => {})
+    await releaseGuest()
+  } else await entry.page.close().catch(() => {})
 }
 
 export async function pause() {
   epoch++
-  disposable = null
   for (const entry of [...owned.values()]) await close(entry)
-  await browser?.close().catch(() => {}) // disconnect the CDP client only
+  await workBrowser?.close().catch(() => {})
+  await publicBrowser?.close().catch(() => {})
 }
 
 async function openTab(url, guest, job, desktop) {
@@ -109,23 +86,29 @@ async function openTab(url, guest, job, desktop) {
   requireThat(typeof url === 'string' && url.length <= 4096)
   await publicSite(url)
   active()
-  const chrome = await getBrowser()
-  active()
-  const context = guest ? await chrome.newContext({ acceptDownloads: false, permissions: [],
-    serviceWorkers: 'block' }) : chrome.contexts()[0]
-  let page
+  const chrome = await getBrowser(guest)
+  if (generation !== epoch || existsSync('paused')) {
+    await chrome.close().catch(() => {})
+    active()
+  }
+  let page, context
   try {
     active()
+    context = guest ? await chrome.newContext({ acceptDownloads: false, permissions: [],
+      serviceWorkers: 'block' }) : chrome.contexts()[0]
     page = await context.newPage()
   } catch (error) {
-    if (guest) await context.close().catch(() => {})
+    if (guest) {
+      await context?.close().catch(() => {})
+      await releaseGuest()
+    }
     throw error
   }
   const id = (vps ? 'v_' : '') + randomUUID()
   const entry = { id, page, guest, job, ready: false, touched: Date.now() }
   owned.set(id, entry)
   page.on('close', () => {
-    if (owned.delete(id) && guest) context.close().catch(() => {})
+    if (owned.delete(id) && guest) context.close().catch(() => {}).then(releaseGuest)
   })
   try {
     active()
@@ -138,14 +121,23 @@ async function openTab(url, guest, job, desktop) {
     const { devices } = await import('playwright-core')
     entry.live = new LivePage(page, cdp, devices['Pixel 7'], () => { entry.refs = null })
     await entry.live.layout(!!desktop)
-    await cdp.send('Page.setDownloadBehavior', { behavior: 'deny' })
-    await cdp.send('Network.setBypassServiceWorker', { bypass: true })
-    // Intercept each request, including redirect hops, on this tab only.
-    cdp.on('Fetch.requestPaused', async ({ requestId, request }) => {
+    if (!guest) await page.addInitScript(suppressDownloadLinks)
+    if (guest) {
+      await cdp.send('Page.setDownloadBehavior', { behavior: 'deny' })
+      await cdp.send('Network.setBypassServiceWorker', { bypass: true })
+    }
+    // Check intercepted requests and redirect hops on this tab. Work
+    // sites can have their own service workers outside this session.
+    cdp.on('Fetch.requestPaused', async ({ requestId, request, resourceType, responseStatusCode, responseHeaders }) => {
       try {
         await publicSite(request.url)
         active()
-        await cdp.send('Fetch.continueRequest', { requestId })
+        if (responseStatusCode) {
+          const headers = workHeaders(responseHeaders, responseStatusCode)
+          await cdp.send('Fetch.continueResponse', {requestId, responseCode: responseStatusCode, responseHeaders: headers})
+          return
+        }
+        await cdp.send('Fetch.continueRequest', { requestId, interceptResponse: !guest && resourceType === 'Document' })
       } catch {
         await cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {})
       }
@@ -158,6 +150,36 @@ async function openTab(url, guest, job, desktop) {
     entry.ready = true
     return { tabId: id }
   } catch (err) { await close(entry); throw err }
+}
+
+// Chrome's extension API has no per-tab download policy. File links and
+// downloads generated by a site can skip the HTTP response hook entirely.
+function suppressDownloadLinks() {
+  const download = el => (el instanceof HTMLAnchorElement || el instanceof HTMLAreaElement) &&
+    (el.hasAttribute('download') || /^(blob|data):/i.test(el.href))
+  for (const event of ['click', 'auxclick']) {
+    window.addEventListener(event, e => {
+      if (e.composedPath().some(download)) e.preventDefault()
+    }, true)
+  }
+  // A detached download link never bubbles to the document.
+  for (const {prototype} of [HTMLAnchorElement, HTMLAreaElement]) {
+    const click = prototype.click
+    prototype.click = function () {
+      if (!download(this)) return click.call(this)
+    }
+  }
+}
+
+export function workHeaders(headers, status) {
+  if (status >= 300 && status < 400 && status !== 304) return headers
+  const values = name => headers.filter(h => h.name.toLowerCase() === name).map(h => h.value.trim())
+  requireThat(values('content-disposition').every(v => /^inline(?:\s*;|$)/i.test(v)))
+  const types = values('content-type')
+  requireThat(status === 204 || status === 304 || (types.length === 1 &&
+    /^(?:text\/(?:html|plain|xml)|application\/(?:xhtml\+xml|xml|json)|image\/(?:png|gif|jpeg|webp|avif|svg\+xml))(?:\s*;|$)/i.test(types[0])))
+  return [...headers, {name:'Content-Security-Policy',
+    value:'sandbox allow-scripts allow-same-origin allow-forms allow-top-navigation'}]
 }
 
 export function controls(snapshot) {

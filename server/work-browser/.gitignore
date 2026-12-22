@@ -1,2 +1,7 @@
 node_modules/
 __pycache__/
+Profile/
+extension.pair
+extension.paired
+extension.connected
+paused

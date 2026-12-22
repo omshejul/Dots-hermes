@@ -1,9 +1,12 @@
 import { spawn } from 'node:child_process'
 import { existsSync, watch } from 'node:fs'
 import { createInterface } from 'node:readline'
-import { dispatch, expire, pause } from './browser.mjs'
+import { dispatch, expire, pause, setWorkRelay } from './browser.mjs'
+import { startExtension } from './extension.mjs'
 
 process.umask(0o077)
+const workRelay = await startExtension()
+setWorkRelay(workRelay)
 const host = process.argv[2]
 if (!/^[a-zA-Z0-9][\w.-]+$/.test(host)) process.exit(2)
 let tunnel, busy = false, stopping = false
@@ -51,6 +54,7 @@ process.on('SIGTERM', async () => {
   stopping = true
   tunnel?.kill()
   await pause().catch(() => {})
+  workRelay.stop()
   process.exit()
 })
 setInterval(() => { link(); if (!busy) expire().catch(() => {}) }, 60000)

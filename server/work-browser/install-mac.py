@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 os.umask(0o077)
 home = Path.home()
@@ -26,14 +27,29 @@ if not re.fullmatch(r"/[\w./-]+", remote):
 for folder in (base, base / "Profile", app.parent, agent.parent):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
 base.chmod(0o700)
-if agent.exists():
-    subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True)
-for name in ("browser.mjs", "relay.mjs", "package.json", "package-lock.json"):
-    shutil.copyfile(source / name, base / name)
-shutil.copytree(source / "live-browser", base / "live-browser", dirs_exist_ok=True)
-subprocess.run(["npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
-               cwd=base, check=True)
-subprocess.run(["osacompile", "-o", app, source / "launcher.applescript"], check=True)
+# Finish network access and compilation before stopping the current helper.
+with TemporaryDirectory(dir=base) as folder:
+    stage = Path(folder)
+    for name in ("browser.mjs", "relay.mjs", "extension.mjs", "package.json", "package-lock.json"):
+        shutil.copyfile(source / name, stage / name)
+    for name in ("live-browser", "openclaw"):
+        shutil.copytree(source / name, stage / name)
+    subprocess.run(["npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
+                   cwd=stage, check=True)
+    subprocess.run(["node", "--input-type=module", "-e", "import './extension.mjs'; import './browser.mjs'"],
+                   cwd=stage, check=True)
+    compiled = stage / app.name
+    subprocess.run(["osacompile", "-o", compiled, source / "launcher.applescript"], check=True)
+    shutil.copyfile(source / "pair.py", base / "pair.py")
+    (base / "pair.py").chmod(0o700)
+    subprocess.run([base / "pair.py", "--install"], check=True)
+    if agent.exists():
+        subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True)
+    for item in list(stage.iterdir()):
+        dest = app if item == compiled else base / item.name
+        if dest.is_dir():
+            dest.rename(stage / ("previous-" + item.name))
+        item.replace(dest)
 agent.write_bytes(plistlib.dumps(dict(Label=label, RunAtLoad=True, KeepAlive=True,
     WorkingDirectory=str(base), ThrottleInterval=15,
     ProgramArguments=[shutil.which("node"), str(base / "relay.mjs"), host])))
