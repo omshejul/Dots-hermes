@@ -22,6 +22,12 @@ class VoiceCallTest {
         assertEquals("start", start.getString("type"))
     }
 
+    @Test fun batchIsOnlySentForAnIncomingReminder() {
+        val id = "a".repeat(32)
+        assertFalse(JSONObject(callStart(null, "warm", id)).has("batch"))
+        assertEquals(id, JSONObject(callStart("Tea", "calm", id)).getString("batch"))
+    }
+
     @Test fun separateAuthenticatedChannel() {
         val request = callRequest(AgentLink("local", "wss://example.org/dots/ws", "auth", "remote"))
         assertEquals("remote", request.header("X-Menaka-Agent"))

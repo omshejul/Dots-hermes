@@ -22,20 +22,30 @@ internal fun callRequest(agent: AgentLink): Request = Request.Builder().url(agen
     .header("X-Menaka-Agent", requireNotNull(agent.remoteId))
     .build()
 
-internal fun callStart(reminder: String?, style: String? = null) = JSONObject().put("type", "start").put("style", style)
+internal fun callStart(reminder: String?, style: String? = null, batch: String? = null) =
+    JSONObject().put("type", "start").put("style", style)
+    .put("batch", batch?.takeIf { !reminder.isNullOrBlank() && it.isNotBlank() })
     .put("reminder", reminder?.takeIf { it.isNotBlank() }).toString()
 
 @Suppress("DEPRECATION")
-internal class VoiceCall(context: Context, private val reminder: String?, val status: (String?) -> Unit) : WebSocketListener() {
+internal class VoiceCall(
+    context: Context, private val reminder: String?, private val batch: String?, val status: (String?) -> Unit,
+) : WebSocketListener() {
+    var serverAcknowledgesBatch = false
+        private set
     private val style = context.getSharedPreferences("voice", 0).getString("style", "warm")
     private val manager = context.getSystemService(AudioManager::class.java)
     private val main = Handler(Looper.getMainLooper())
+    private val audio = CallAudio(context, manager, main)
+    val routes get() = audio.routes
+    val proximityActive get() = audio.proximityActive
     private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
         .setAudioAttributes(attrs).setOnAudioFocusChangeListener { if (it < 0) fail() }.build()
     private var oldMode: Int? = null
     private var oldSpeaker = false
+    private var oldSco = false
     private var socket: WebSocket? = null
     private var recorder: AudioRecord? = null
     private var player: AudioTrack? = null
@@ -53,35 +63,30 @@ internal class VoiceCall(context: Context, private val reminder: String?, val st
             check(manager.mode == AudioManager.MODE_NORMAL)
             check(manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
             oldMode = manager.mode
-            oldSpeaker = manager.isSpeakerphoneOn
+            if (Build.VERSION.SDK_INT < 31) {
+                oldSpeaker = manager.isSpeakerphoneOn
+                oldSco = manager.isBluetoothScoOn
+            }
             manager.mode = AudioManager.MODE_IN_COMMUNICATION
             socket = client.newWebSocket(callRequest(agent), this)
             main.postDelayed(timeout, 20_000)
         }.onFailure { fail() }
     }
 
-    fun speaker(on: Boolean): Boolean = runCatching {
-        if (Build.VERSION.SDK_INT >= 31) {
-            if (on) manager.setCommunicationDevice(manager.availableCommunicationDevices.first {
-                it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-            }) else {
-                manager.clearCommunicationDevice()
-                true
-            }
-        } else {
-            manager.isSpeakerphoneOn = on
-            true
-        }
-    }.getOrDefault(false)
+    fun selectOutput(id: Int) = audio.selectOutput(id)
 
     override fun onOpen(webSocket: WebSocket, response: Response) {
-        if (!webSocket.send(callStart(reminder, style))) fail()
+        if (!webSocket.send(callStart(reminder, style, batch))) fail()
     }
 
     override fun onMessage(webSocket: WebSocket, text: String) {
-        when (runCatching { JSONObject(text).getString("type") }.getOrNull()) {
+        val event = runCatching { JSONObject(text) }.getOrNull()
+        when (event?.opt("type")) {
             "ready" -> main.post {
-                if (!closed && recorder == null) runCatching { openAudio(webSocket) }.onFailure { fail() }
+                if (!closed && recorder == null) runCatching {
+                    serverAcknowledgesBatch = event.opt("acknowledges_batch") == true
+                    openAudio(webSocket)
+                }.onFailure { fail() }
             }
             "interrupt" -> synchronized(gate) {
                 epoch++
@@ -112,6 +117,7 @@ internal class VoiceCall(context: Context, private val reminder: String?, val st
         track.play()
         mic.startRecording()
         check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+        audio.start(track)
         status(null)
         writer = thread(name = "Menaka playback") {
             runCatching {
@@ -162,13 +168,19 @@ internal class VoiceCall(context: Context, private val reminder: String?, val st
         main.removeCallbacks(timeout)
         socket?.cancel()
         writer?.interrupt()
+        audio.close()
         runCatching { recorder?.stop() }
         echo?.release()
         recorder?.release()
         synchronized(gate) { player?.release() }
         oldMode?.let {
+            if (Build.VERSION.SDK_INT >= 31) {
+                runCatching { manager.clearCommunicationDevice() }
+            } else {
+                runCatching { manager.isSpeakerphoneOn = oldSpeaker }
+                runCatching { if (manager.isBluetoothScoOn != oldSco) manager.isBluetoothScoOn = oldSco }
+            }
             runCatching {
-                if (Build.VERSION.SDK_INT >= 31) manager.clearCommunicationDevice() else manager.isSpeakerphoneOn = oldSpeaker
                 if (manager.mode == AudioManager.MODE_IN_COMMUNICATION) manager.mode = it
             }
             manager.abandonAudioFocusRequest(focus)

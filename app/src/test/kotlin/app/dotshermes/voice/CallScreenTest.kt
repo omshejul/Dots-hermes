@@ -23,6 +23,8 @@ class CallScreenTest {
         ui.onNodeWithText("Collect tickets").assertDoesNotExist()
         for (label in listOf("Menaka", "Decline", "Snooze 10 min", "Answer"))
             ui.onNodeWithText(label).assertIsDisplayed()
+        val decline = ui.onNodeWithText("Decline").fetchSemanticsNode().boundsInRoot
+        Assert.assertEquals(ui.onRoot().fetchSemanticsNode().boundsInRoot.center.x, decline.center.x, 1f)
         Assert.assertEquals("", result)
         ui.onNodeWithText("Answer").performClick()
         Assert.assertEquals("answer", result)

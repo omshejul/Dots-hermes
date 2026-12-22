@@ -313,7 +313,6 @@ private fun IncomingReminder(item: DueReminder, look: DotAppearance, action: (St
     }
     BackHandler { action("decline") }
     CallSurface(look, "Incoming voice call", incoming = true) {
-        CallControl("Decline", Icons.Outlined.CallEnd, enabled = !busy, danger = true) { action("decline") }
         CallControl("Snooze 10 min", Icons.Outlined.Snooze, enabled = !busy) {
             busy = true
             scope.launch {
@@ -321,6 +320,7 @@ private fun IncomingReminder(item: DueReminder, look: DotAppearance, action: (St
                         .getOrDefault(false)) action("close") else busy = false
             }
         }
+        CallControl("Decline", Icons.Outlined.CallEnd, enabled = !busy, danger = true) { action("decline") }
         CallControl("Answer", Icons.Outlined.Call, enabled = !busy, answer = true) { action("answer") }
     }
 }

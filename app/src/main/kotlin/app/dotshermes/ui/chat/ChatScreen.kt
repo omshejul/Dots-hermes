@@ -639,6 +639,7 @@ fun ChatScreen(
             else ChatHeader(
                 state.agentName, state.activity, connection, appearance, onOpenAgent,
                 onCall = if (activeChat == MAIN_CHAT && connection?.demo == false && voice.recording.value == null) ({
+                    tick()
                     context.startActivity(app.dotshermes.voice.VoiceCallActivity.intent(context, agentId = agent))
                 }) else null,
                 animatePortrait = headerVisible && (canRead || connection?.demo == true),
