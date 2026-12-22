@@ -20,6 +20,8 @@ import androidx.core.content.ContextCompat
 import app.dotshermes.AppContainer
 import kotlinx.coroutines.delay
 
+internal const val CALL_CONNECTING = "Connecting…"
+
 class VoiceCallActivity : ComponentActivity() {
     companion object {
         fun intent(context: Context, reminder: String? = null, agentId: String? = AppContainer.agents.activeId.value) =
@@ -37,7 +39,8 @@ class VoiceCallActivity : ComponentActivity() {
             }
         }
     }
-    private var state by mutableStateOf<String?>("Connecting…")
+    private var state by mutableStateOf<String?>(CALL_CONNECTING)
+    private var muted by mutableStateOf(false)
     private var requested = false
     private val microphone = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (!it) state = "Microphone permission needed" else connect()
@@ -57,7 +60,6 @@ class VoiceCallActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val look = AppContainer.agents.appearance(id).state.value
         setContent {
-            var muted by remember { mutableStateOf(false) }
             var elapsed by remember { mutableLongStateOf(0L) }
             LaunchedEffect(state) {
                 if (state == null) {
@@ -115,11 +117,15 @@ class VoiceCallActivity : ComponentActivity() {
         val batch = intent.getStringExtra("batch")
         call = VoiceCall(this, intent.getStringExtra("reminder"), batch) { status ->
             state = status
+            if (status != null) muted = false
             // Older gateways rely on the separate worker. New ones acknowledge the first PCM packet.
             if (status == null && batch != null && call?.serverAcknowledgesBatch == false) {
                 app.dotshermes.push.ReminderWorker.enqueue(this, agent.id, batch, "answered")
             }
-        }.also { it.start(agent) }
+        }.also {
+            it.muted = muted
+            it.start(agent)
+        }
     }
 
     override fun onStop() {

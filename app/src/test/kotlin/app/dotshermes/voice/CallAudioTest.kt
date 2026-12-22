@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.view.Display
+import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,8 +44,125 @@ class CallAudioTest {
         return info
     }
 
+    private fun prepare() = CallAudio(app, manager, Handler(Looper.getMainLooper())).also { it.prepare() }
     private fun start() = CallAudio(app, manager, Handler(Looper.getMainLooper())).also { it.start(track) }
     private fun advance(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(ms, MILLISECONDS)
+
+    @Test fun dialingSpeakerChoiceSurvivesSlowConnectionAndAppliesAtPlayback() {
+        val audio = shadowOf(manager)
+        audio.setAvailableCommunicationDevices(listOf(phone, speaker))
+        manager.setCommunicationDevice(phone)
+        val call = prepare()
+        assertEquals(phone.id, call.routes.value.active?.id)
+        assertTrue(call.selectOutput(speaker.id))
+        assertEquals(speaker.id, call.routes.value.active?.id)
+        assertNull(call.routes.value.pending)
+        // A slow handshake must not consume the route switch timeout.
+        audio.callOnCommunicationDeviceChangedListeners(phone)
+        advance(6_000)
+        assertSame(phone, manager.communicationDevice)
+        assertEquals(speaker.id, call.routes.value.active?.id)
+        assertFalse(call.routes.value.failed)
+        call.start(track)
+        assertSame(speaker, manager.communicationDevice)
+        audio.callOnCommunicationDeviceChangedListeners(speaker)
+        advance(6_000)
+        assertEquals(speaker.id, call.routes.value.active?.id)
+        assertNull(call.routes.value.pending)
+        assertFalse(call.routes.value.failed)
+        call.close()
+    }
+
+    @Test fun privateOutputHoldsTheFirstReplyUntilConfirmedOrExplicitlyOverridden() = runBlocking {
+        val audio = shadowOf(manager)
+        audio.setAvailableCommunicationDevices(listOf(phone, speaker, wired))
+        manager.setCommunicationDevice(speaker)
+        for (result in listOf("confirmed", "rejected", "timeout", "override")) {
+            val call = prepare()
+            assertTrue(call.selectOutput(wired.id))
+            audio.lockCommunicationDevice(result == "rejected")
+            call.start(track)
+            val playback = async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { call.awaitInitialOutput() }.isSuccess
+            }
+            if (result != "rejected") assertFalse(playback.isCompleted)
+            when (result) {
+                "confirmed" -> { audio.callOnCommunicationDeviceChangedListeners(wired); advance(1) }
+                "timeout" -> advance(5_000)
+                "override" -> assertTrue(call.selectOutput(speaker.id))
+            }
+            assertEquals(result, result == "confirmed" || result == "override", withTimeout(1000) { playback.await() })
+            call.close()
+            audio.lockCommunicationDevice(false)
+            manager.setCommunicationDevice(speaker)
+        }
+    }
+
+    @Test fun turningSpeakerBackOffBeforeConnectingKeepsThePhoneRoute() {
+        shadowOf(manager).setAvailableCommunicationDevices(listOf(phone, speaker))
+        manager.setCommunicationDevice(phone)
+        val call = prepare()
+        assertTrue(call.selectOutput(speaker.id))
+        assertTrue(call.selectOutput(phone.id))
+        assertEquals(phone.id, call.routes.value.active?.id)
+        assertNull(call.routes.value.pending)
+        call.start(track)
+        assertSame(phone, manager.communicationDevice)
+        assertNull(call.routes.value.pending)
+        call.close()
+    }
+
+    @Test fun unpluggingSelectedHeadsetDuringDialingForgetsTheChoice() {
+        val audio = shadowOf(manager)
+        audio.setAvailableCommunicationDevices(listOf(phone, speaker))
+        manager.setCommunicationDevice(phone)
+        val call = prepare()
+        audio.addAvailableCommunicationDevice(wired, true)
+        assertTrue(call.selectOutput(wired.id))
+        assertEquals(wired.id, call.routes.value.active?.id)
+        audio.removeAvailableCommunicationDevice(wired, true)
+        assertFalse(call.routes.value.outputs.any { it.id == wired.id })
+        assertFalse(call.selectOutput(wired.id))
+        audio.addAvailableCommunicationDevice(wired, true)
+        call.start(track)
+        assertSame(phone, manager.communicationDevice)
+        assertNull(call.routes.value.pending)
+        call.close()
+    }
+
+    @Test fun hangingUpWhileDialingDiscardsSelectionAndIgnoresLateCallbacks() {
+        val audio = shadowOf(manager)
+        audio.setAvailableCommunicationDevices(listOf(phone, speaker))
+        manager.setCommunicationDevice(phone)
+        val call = prepare()
+        assertTrue(call.selectOutput(speaker.id))
+        audio.callOnCommunicationDeviceChangedListeners(phone)
+        call.close()
+        audio.addAvailableCommunicationDevice(wired, true)
+        advance(6_000)
+        assertEquals(CallRoutes(), call.routes.value)
+        assertFalse(call.selectOutput(speaker.id))
+        assertSame(phone, manager.communicationDevice)
+    }
+
+    @Suppress("DEPRECATION")
+    @Config(sdk = [28])
+    @Test fun legacyDialingSelectionAppliesWhenPlaybackBecomesAvailable() {
+        shadowOf(manager).setOutputDevices(listOf(phone, speaker))
+        track.route(phone)
+        val call = prepare()
+        assertTrue(call.selectOutput(speaker.id))
+        assertEquals(speaker.id, call.routes.value.active?.id)
+        assertNull(call.routes.value.pending)
+        assertFalse(manager.isSpeakerphoneOn)
+        call.start(track)
+        assertTrue(manager.isSpeakerphoneOn)
+        track.route(speaker)
+        assertEquals(speaker.id, call.routes.value.active?.id)
+        assertNull(call.routes.value.pending)
+        call.close()
+        assertNull(track.listener)
+    }
 
     @Test fun selectByDeviceIdAndRejectFailedOrDisconnectedRoutes() {
         val buds = device(4, TYPE_BLE_HEADSET, "Buds")

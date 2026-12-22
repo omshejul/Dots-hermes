@@ -17,6 +17,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import app.dotshermes.ui.DotAppearance
+import app.dotshermes.ui.theme.DotPalettes
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -44,11 +45,12 @@ class ActiveCallScreenTest {
     }
     private lateinit var view: View
 
-    private fun open(scale: Float = 1f, elapsed: Long = 73, select: (Int) -> Boolean = { false }) {
+    private fun open(scale: Float = 1f, elapsed: Long = 73, look: DotAppearance = DotAppearance(),
+                     select: (Int) -> Boolean = { false }) {
         ui.setContent {
             view = LocalView.current
             CompositionLocalProvider(LocalDensity provides Density(1f, scale), LocalHapticFeedback provides haptics) {
-                ActiveCallScreen(DotAppearance(), status, elapsed, muted, routes, { muted = !muted }, { ended = true }, select)
+                ActiveCallScreen(look, status, elapsed, muted, routes, { muted = !muted }, { ended = true }, select)
             }
         }
     }
@@ -78,6 +80,38 @@ class ActiveCallScreenTest {
         File("build/zen-previews").apply { mkdirs() }.resolve("call-$name.png").outputStream().use {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
+        bitmap
+    }
+
+    @Test fun holdingControlsOnlyChangesTheCircularSurface() {
+        routes = CallRoutes(listOf(phone, speaker), phone)
+        open(look = DotAppearance(palette = DotPalettes.Grape))
+        fun hold(label: String, name: String, before: Bitmap) {
+            val button = ui.onNodeWithText(label)
+            val bounds = button.fetchSemanticsNode().boundsInRoot
+            val x = bounds.center.x.toInt()
+            val y = bounds.top.toInt() + 40 // 80 dp circle at mdpi
+            button.performTouchInput { down(center) }
+            ui.mainClock.advanceTimeBy(250)
+            val held = try { render("held-$name") } finally { button.performTouchInput { cancel() } }
+            // Sample inside the old rectangular ripple, beyond the circle, then on the fill beside the icon.
+            assertEquals(name, before.getPixel(x + 34, y - 32), held.getPixel(x + 34, y - 32))
+            assertNotEquals(name, before.getPixel(x + 26, y), held.getPixel(x + 26, y))
+        }
+        val idle = render("idle")
+        hold("Speaker", "speaker", idle)
+        hold("End", "end", idle)
+        hold("Mute", "mute", idle)
+        ui.runOnIdle { muted = true }
+        render("mute-on")
+        ui.runOnIdle { routes = routes.copy(active = speaker) }
+        val selected = render("selected")
+        hold("Unmute", "unmute", selected)
+        hold("Speaker", "speaker-on", selected)
+        ui.runOnIdle { routes = CallRoutes(listOf(phone, speaker, bluetooth), phone); muted = false }
+        hold("Phone", "output", render("multi"))
+        assertTrue(feedback.isEmpty())
+        assertFalse(ended)
     }
 
     @Test fun twoOutputsSwitchDirectlyAndOnlyShowConfirmedSpeakerState() {
@@ -90,6 +124,7 @@ class ActiveCallScreenTest {
         render("binary")
         val toggle = ui.onNodeWithText("Speaker")
         toggle.assertIsOff().performClick().assertIsNotEnabled().assertIsOff()
+        render("switching")
         ui.onNodeWithText("Audio output").assertDoesNotExist()
         ui.runOnIdle { routes = routes.copy(active = speaker, pending = null) }
         toggle.assertIsOn().assertIsEnabled()
@@ -141,6 +176,21 @@ class ActiveCallScreenTest {
         assertEquals(before, controls())
     }
 
+    @Test fun outputPickerShowsTheConfirmedDeviceWhileAHeadsetIsConnecting() {
+        val wired = CallOutput(4, OutputKind.Wired, "Wired headphones")
+        routes = CallRoutes(listOf(phone, speaker, wired, bluetooth), wired)
+        open { id -> routes = routes.copy(pending = id); true }
+        ui.onNodeWithText("Headset").assertIsEnabled()
+        render("wired")
+        ui.onNodeWithText("Headset").performClick()
+        ui.onNodeWithText("Wireless buds").performClick().assertIsNotEnabled()
+        ui.onNodeWithText("Wired headphones").assertIsSelected()
+        render("picker-pending", popup())
+        ui.runOnIdle { routes = routes.copy(active = bluetooth, pending = null) }
+        ui.onNodeWithText("Audio output").assertDoesNotExist()
+        ui.onNodeWithText("Bluetooth").assertIsDisplayed()
+    }
+
     @Test fun routeChangesCloseThePickerAndUseTheRemainingNonSpeakerOutput() {
         val requests = mutableListOf<Int>()
         open { id -> requests += id; true }
@@ -165,21 +215,104 @@ class ActiveCallScreenTest {
         ui.onNodeWithText("Speaker").performClick().assertIsOff().assertIsEnabled()
         ui.onNodeWithText("Output unavailable", substring = true).assertIsDisplayed()
         ui.onNodeWithText("Audio output").assertDoesNotExist()
+        render("switch-failed")
         center()
     }
 
-    @Test fun connectingAndSingleOutputNeverOfferThePicker() {
-        status = "Connecting…"
+    @Test fun speakerAndMuteCanBeChangedWhileDialingAndStaySelectedOnConnection() {
+        status = CALL_CONNECTING
         routes = CallRoutes(listOf(phone, speaker), phone)
-        open(elapsed = 0)
+        val requests = mutableListOf<Int>()
+        open(elapsed = 0) { id ->
+            requests += id
+            routes = routes.copy(active = routes.outputs.single { it.id == id })
+            true
+        }
         ui.onNodeWithText("Audio call").assertIsDisplayed()
         ui.onNodeWithText("Connecting…").assertIsDisplayed()
-        ui.onNodeWithText("Speaker").assertIsNotEnabled()
         render("calling")
-        ui.runOnIdle { status = null; routes = CallRoutes(listOf(speaker), speaker) }
+        val toggle = ui.onNodeWithText("Speaker")
+        toggle.assertIsEnabled().assertIsOff().performClick().assertIsOn()
+        render("calling-speaker")
+        toggle.performClick().assertIsOff()
+        ui.onNodeWithText("Audio output").assertDoesNotExist()
+        ui.onNodeWithText("Mute").assertIsEnabled().performClick()
+        render("calling-muted")
+        ui.onNodeWithText("Unmute").assertIsOn().performClick()
+        toggle.performClick().assertIsOn()
+        ui.onNodeWithText("Mute").assertIsOff().performClick()
+        ui.onNodeWithText("Connecting…  ·  Muted").assertIsDisplayed()
+        assertEquals(listOf(speaker.id, phone.id, speaker.id), requests)
+        assertEquals(List(6) { HapticFeedbackType.TextHandleMove }, feedback)
+        render("calling-selected")
+        ui.runOnIdle { status = null }
+        toggle.assertIsOn().assertIsEnabled()
+        ui.onNodeWithText("Unmute").assertIsOn().assertIsEnabled()
+        ui.onNodeWithText("00:00  ·  Muted").assertIsDisplayed()
+        render("connected-selected")
+        center()
+    }
+
+    @Test fun pickerAcceptsAHeadsetWhileDialingAndStaysUsableAcrossConnection() {
+        status = CALL_CONNECTING
+        open(elapsed = 0) { id ->
+            routes = routes.copy(active = routes.outputs.single { it.id == id })
+            true
+        }
+        ui.onNodeWithContentDescription("Audio output, Phone").assertIsEnabled().performClick()
+        render("calling-outputs", popup())
+        ui.onNodeWithText("Wireless buds").performClick()
+        ui.onNodeWithText("Audio output").assertDoesNotExist()
+        render("calling-bluetooth")
+        ui.onNodeWithContentDescription("Audio output, Wireless buds").performClick()
+        ui.runOnIdle { status = null }
+        ui.onNodeWithText("Wireless buds").assertIsSelected()
+        render("bluetooth-outputs", popup())
+        ui.onNodeWithText("Speaker").performClick()
+        ui.onNodeWithContentDescription("Audio output, Speaker").assertIsDisplayed()
+    }
+
+    @Test fun failedCallClosesOutputPickerAndDisablesBothControls() {
+        status = CALL_CONNECTING
+        open(elapsed = 0)
+        val output = ui.onNodeWithContentDescription("Audio output, Phone")
+        output.performClick()
+        ui.onNodeWithText("Audio output").assertIsDisplayed()
+        ui.runOnIdle { status = "Couldn’t connect" }
+        ui.onNodeWithText("Audio output").assertDoesNotExist()
+        output.assertIsNotEnabled()
+        ui.onNodeWithText("Mute").assertIsNotEnabled()
+        ui.onNodeWithText("End").assertIsEnabled()
+        ui.runOnIdle { routes = CallRoutes() }
+        render("failed")
+    }
+
+    @Test fun singleOutputDuringDialingOnlyDisablesSpeaker() {
+        status = CALL_CONNECTING
+        routes = CallRoutes(listOf(speaker), speaker)
+        open(elapsed = 0)
+        ui.onNodeWithText("Speaker").assertIsNotEnabled()
+        ui.onNodeWithText("Mute").assertIsEnabled()
+        render("single-output")
+        ui.runOnIdle { status = null }
         ui.onNodeWithText("Speaker").assertIsNotEnabled()
         ui.onNodeWithText("Audio output").assertDoesNotExist()
         center()
+    }
+
+    @Test fun unavailableOutputsAndTerminalStatesKeepEndAccessible() {
+        status = CALL_CONNECTING
+        routes = CallRoutes()
+        open(elapsed = 0)
+        ui.onNodeWithText("Speaker").assertIsNotEnabled()
+        ui.onNodeWithText("Mute").assertIsEnabled()
+        render("no-outputs")
+        ui.runOnIdle { status = "Microphone permission needed" }
+        ui.onNodeWithText("Mute").assertIsNotEnabled()
+        ui.onNodeWithText("End").assertIsEnabled()
+        render("permission-needed")
+        ui.runOnIdle { status = "Open the chat to reconnect" }
+        render("reconnect")
     }
 
     @Test fun hapticsOnlyForActionsAndEndStaysCenteredDuringRouting() {
@@ -189,6 +322,7 @@ class ActiveCallScreenTest {
         render("active")
         ui.onNodeWithText("Mute").performClick()
         ui.onNodeWithText("01:13  ·  Muted").assertIsDisplayed()
+        render("muted")
         ui.onNodeWithText("Unmute").performClick()
         ui.onNodeWithContentDescription("Audio output, Phone").performClick()
         center()
@@ -197,11 +331,15 @@ class ActiveCallScreenTest {
         ui.runOnIdle { assertEquals(bluetooth.id, request); routes = routes.copy(active = bluetooth) }
         ui.onNodeWithText("Audio output").assertDoesNotExist()
         ui.onNodeWithContentDescription("Audio output, Wireless buds").assertIsDisplayed()
+        render("bluetooth")
         center()
         ui.onNodeWithText("Bluetooth").performClick()
         ui.onNodeWithText("End").performClick()
         assertTrue(ended)
         assertEquals(List(5) { HapticFeedbackType.TextHandleMove } + HapticFeedbackType.LongPress, feedback)
+        ui.runOnIdle { status = "Call ended"; routes = CallRoutes() }
+        ui.onNodeWithText("Mute").assertIsNotEnabled()
+        render("ended")
     }
 
     @Config(qualifiers = "w320dp-h540dp-mdpi")
@@ -210,6 +348,7 @@ class ActiveCallScreenTest {
         ui.onNodeWithText("Phone").performClick()
         ui.onNodeWithText("Speaker").performScrollTo().performClick()
         ui.onNodeWithText("Output unavailable.", substring = true).assertExists()
+        render("picker-failed", popup())
         center()
         ui.onNodeWithContentDescription("Close audio output").performScrollTo().performClick()
         ui.onNodeWithContentDescription("Audio output, Phone").assertExists()
@@ -220,9 +359,11 @@ class ActiveCallScreenTest {
     @Config(qualifiers = "w720dp-h320dp-land-mdpi")
     @Test fun landscapeAndUnavailableMicKeepEndUsable() {
         status = "Microphone permission needed"
-        open()
+        routes = CallRoutes()
+        open(elapsed = 0)
         ui.onNodeWithText("Mute").assertIsNotEnabled()
         center()
+        render("landscape")
         ui.onNodeWithText("End").performClick()
         assertTrue(ended)
         assertEquals(1, feedback.size)

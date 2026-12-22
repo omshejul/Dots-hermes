@@ -1,6 +1,10 @@
 package app.dotshermes.voice
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -47,23 +51,25 @@ internal fun ActiveCallScreen(
     onMute: () -> Unit, onEnd: () -> Unit, onSelect: (Int) -> Boolean,
 ) {
     val connected = state == null
+    val controlsEnabled = connected || state == CALL_CONNECTING
     // VoiceCall reports ready only after the microphone and playback track have started.
     val confirm = rememberChatConfirm()
     LaunchedEffect(connected) { if (connected) confirm() }
     val active = routes.active
     val hasPicker = routes.outputs.size > 2
-    // A disappearing headset closes the picker, including its Back interception.
-    var choosing by remember(connected, hasPicker) { mutableStateOf(false) }
-    var rejected by remember(connected, routes.outputs, active) { mutableStateOf(false) }
+    // Keep the picker open across connection, but close it on failure or headset removal.
+    var choosing by remember(controlsEnabled, hasPicker) { mutableStateOf(false) }
+    var rejected by remember(controlsEnabled, routes.outputs, active) { mutableStateOf(false) }
     val time = "%02d:%02d".format(elapsed / 60, elapsed % 60)
     val status = when {
         connected && muted -> "$time  ·  Muted"
         connected -> time
+        state == CALL_CONNECTING && muted -> "$state  ·  Muted"
         elapsed > 0 -> "$state  ·  $time"
         else -> state.orEmpty()
     }
     CallSurface(look, status, connected = connected,
-        outputError = connected && !choosing && (routes.failed || rejected)) {
+        outputError = controlsEnabled && !choosing && (routes.failed || rejected)) {
         if (hasPicker) {
             val label = when (active?.kind) {
                 OutputKind.Phone -> "Phone"
@@ -72,7 +78,7 @@ internal fun ActiveCallScreen(
                 OutputKind.Bluetooth -> "Bluetooth"
                 else -> "Audio"
             }
-            CallControl(label, active?.kind.icon(), active = choosing, enabled = connected,
+            CallControl(label, active?.kind.icon(), active = choosing, enabled = controlsEnabled,
                 description = "Audio output, " + (active?.label ?: "System default"),
                 menu = { if (choosing) OutputPicker(routes, onSelect) { choosing = false } }) { choosing = true }
         } else {
@@ -82,14 +88,14 @@ internal fun ActiveCallScreen(
             val other = routes.outputs.singleOrNull { it.kind != OutputKind.Speaker }
             val target = if (speakerOn) other else speaker
             CallControl("Speaker", Icons.AutoMirrored.Rounded.VolumeUp, active = speakerOn, toggle = true,
-                enabled = connected && speaker != null && other != null && routes.pending == null,
+                enabled = controlsEnabled && speaker != null && other != null && routes.pending == null,
                 pending = connected && routes.pending != null) {
                 if (target != null) rejected = !onSelect(target.id)
             }
         }
         CallControl("End", Icons.Rounded.CallEnd, danger = true, press = onEnd)
         CallControl(if (muted) "Unmute" else "Mute", Icons.Rounded.MicOff,
-            active = muted, toggle = true, enabled = connected, press = onMute)
+            active = muted, toggle = true, enabled = controlsEnabled, press = onMute)
     }
 }
 
@@ -240,14 +246,26 @@ internal fun RowScope.CallControl(
         else -> Color(0xFF42495A)
     }
     val tint = if (active) Color(0xFF242937) else Color.White
-    val action = if (toggle) Modifier.toggleable(value = active, enabled = enabled, role = Role.Switch) {
+    // The caption is tappable too. Keep the pressed and focus feedback inside the disc.
+    val interactions = remember { MutableInteractionSource() }
+    val pressed by interactions.collectIsPressedAsState()
+    val focused by interactions.collectIsFocusedAsState()
+    val hovered by interactions.collectIsHoveredAsState()
+    val fill = when {
+        !enabled -> color
+        pressed -> tint.copy(alpha = .22f).compositeOver(color)
+        focused || hovered -> tint.copy(alpha = .13f).compositeOver(color)
+        else -> color
+    }
+    val action = if (toggle) Modifier.toggleable(value = active, enabled = enabled, role = Role.Switch,
+        interactionSource = interactions, indication = null) {
         tick()
         press()
-    } else Modifier.clickable(enabled = enabled, role = Role.Button) {
+    } else Modifier.clickable(enabled = enabled, role = Role.Button, interactionSource = interactions, indication = null) {
         if (danger) haptics.performHapticFeedback(HapticFeedbackType.LongPress) else tick()
         press()
     }
-    Column(Modifier.weight(1f).clip(RoundedCornerShape(30.dp)).then(action)
+    Column(Modifier.weight(1f).then(action)
         .semantics {
             if (description != null) {
                 contentDescription = description
@@ -255,7 +273,7 @@ internal fun RowScope.CallControl(
             }
         }, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.widthIn(max = 80.dp).fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
-            Box(Modifier.fillMaxSize().background(color, CircleShape).border(1.dp, rim, CircleShape),
+            Box(Modifier.fillMaxSize().background(fill, CircleShape).border(1.dp, rim, CircleShape),
                 contentAlignment = Alignment.Center) {
                 Icon(icon, null, Modifier.size(if (danger || answer) 36.dp else 32.dp),
                     tint = tint.copy(alpha = if (enabled || pending) 1f else .58f))

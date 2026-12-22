@@ -17,6 +17,7 @@ import android.os.Handler
 import androidx.annotation.RequiresApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 
 internal enum class OutputKind { Phone, Speaker, Wired, Bluetooth, Other }
 internal data class CallOutput(val id: Int, val kind: OutputKind, val label: String)
@@ -51,25 +52,48 @@ internal class CallAudio(
     val proximityActive get() = proximity.active
     private val state = MutableStateFlow(CallRoutes())
     val routes = state.asStateFlow()
+    private var observing = false
+    private var dialingOutput: Int? = null
+    private var privateStart = false
     private var playback: AudioRouting? = null
     private var unsubscribe: (() -> Unit)? = null
     private val trackChanged = AudioRouting.OnRoutingChangedListener { refresh() }
     private var previousOutput: Int? = null
     private val timeout = Runnable { failSwitch(state.value) }
 
+    // Discover outputs while dialing without opening the mic, changing Android's route
+    // or starting a switch timeout that could expire before the server answers.
+    fun prepare() {
+        if (observing) return
+        observing = true
+        if (Build.VERSION.SDK_INT >= 31) unsubscribe = watchCommunicationDevice()
+        manager.registerAudioDeviceCallback(this, main)
+        refresh()
+    }
+
     fun start(track: AudioRouting) {
+        prepare()
         playback = track
-        if (Build.VERSION.SDK_INT >= 31) {
-            unsubscribe = watchCommunicationDevice()
-        } else {
+        if (Build.VERSION.SDK_INT < 31) {
             track.addOnRoutingChangedListener(trackChanged, main)
             val filter = IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED)
             val sticky = context.registerReceiver(scoReceiver, filter)
             scoConnected = sticky?.scoState() == AudioManager.SCO_AUDIO_STATE_CONNECTED
             unsubscribe = { context.unregisterReceiver(scoReceiver) }
         }
-        manager.registerAudioDeviceCallback(this, main)
+        val choice = dialingOutput
+        dialingOutput = null
+        // Read the real route first so a failed request can restore it.
         refresh()
+        if (choice != null && choice != state.value.active?.id) selectOutput(choice)
+    }
+
+    // The playback thread waits for Android's routing callback, never the UI thread.
+    // A rejected private route must not play the first reply aloud on speaker.
+    suspend fun awaitInitialOutput() {
+        if (!privateStart) return
+        val route = routes.first { it.pending == null }
+        check(route.active != null && (!route.failed || route.active.kind != OutputKind.Speaker))
     }
 
     @RequiresApi(31)
@@ -99,14 +123,34 @@ internal class CallAudio(
     }
 
     private fun refresh() {
-        val track = playback ?: return
+        if (!observing) return
+        val track = playback
         val old = state.value
         val current = runCatching {
             val outputs = devices().map { it.output() }.sortedBy { it.kind }
             if (scoRequested && outputs.none { it.kind == OutputKind.Bluetooth }) stopSco()
-            val active = if (Build.VERSION.SDK_INT >= 31) manager.communicationDevice else track.routedDevice
-            old.copy(outputs = outputs, active = outputs.firstOrNull { it.id == active?.id })
+            val active = when {
+                Build.VERSION.SDK_INT >= 31 -> manager.communicationDevice?.id
+                track != null -> track.routedDevice?.id
+                else -> {
+                    val kind = when {
+                        manager.isBluetoothScoOn -> OutputKind.Bluetooth
+                        manager.isSpeakerphoneOn -> OutputKind.Speaker
+                        outputs.any { it.kind == OutputKind.Wired } -> OutputKind.Wired
+                        else -> OutputKind.Phone
+                    }
+                    outputs.firstOrNull { it.kind == kind }?.id
+                }
+            }
+            old.copy(outputs = outputs, active = outputs.firstOrNull { it.id == active })
         }.getOrDefault(old.copy(outputs = emptyList(), active = null))
+        if (track == null) {
+            val choice = current.outputs.firstOrNull { it.id == dialingOutput }
+            val removed = dialingOutput != null && choice == null
+            if (removed) dialingOutput = null
+            state.value = current.copy(active = choice ?: current.active, failed = removed || current.failed)
+            return
+        }
         proximity.setEarpiece(current.active?.kind == OutputKind.Phone)
         when {
             current.pending == null -> state.value = current
@@ -120,8 +164,15 @@ internal class CallAudio(
     }
 
     fun selectOutput(id: Int): Boolean {
-        if (playback == null) return false
+        if (!observing) return false
         val current = state.value
+        if (playback == null) {
+            val choice = current.outputs.firstOrNull { it.id == id } ?: return false
+            dialingOutput = id
+            privateStart = choice.kind != OutputKind.Speaker
+            state.value = current.copy(active = choice, failed = false)
+            return true
+        }
         if (current.pending == id) return true
         main.removeCallbacks(timeout)
         previousOutput = current.active?.id
@@ -198,13 +249,16 @@ internal class CallAudio(
     }
 
     fun close() {
-        val track = playback ?: return
+        if (!observing) return
+        observing = false
+        dialingOutput = null
+        val track = playback
         playback = null
         main.removeCallbacks(timeout)
         proximity.setEarpiece(false)
         runCatching { manager.unregisterAudioDeviceCallback(this) }
         runCatching { unsubscribe?.invoke() }
-        if (Build.VERSION.SDK_INT < 31) runCatching { track.removeOnRoutingChangedListener(trackChanged) }
+        if (Build.VERSION.SDK_INT < 31) runCatching { track?.removeOnRoutingChangedListener(trackChanged) }
         stopSco()
         state.value = CallRoutes()
     }

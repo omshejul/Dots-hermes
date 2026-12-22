@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import app.dotshermes.data.AgentLink
+import kotlinx.coroutines.runBlocking
 import okhttp3.*
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
@@ -68,6 +69,7 @@ internal class VoiceCall(
                 oldSco = manager.isBluetoothScoOn
             }
             manager.mode = AudioManager.MODE_IN_COMMUNICATION
+            audio.prepare()
             socket = client.newWebSocket(callRequest(agent), this)
             main.postDelayed(timeout, 20_000)
         }.onFailure { fail() }
@@ -118,9 +120,13 @@ internal class VoiceCall(
         mic.startRecording()
         check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING)
         audio.start(track)
+        // On older devices the playback route may only be reported after a write.
+        if (Build.VERSION.SDK_INT < 31 && routes.value.pending != null)
+            track.write(ByteArray(960), 0, 960, AudioTrack.WRITE_NON_BLOCKING)
         status(null)
         writer = thread(name = "Menaka playback") {
             runCatching {
+                runBlocking { audio.awaitInitialOutput() }
                 while (!closed) {
                     val (version, packet) = queue.take()
                     val data = packet.toByteArray()
@@ -141,9 +147,11 @@ internal class VoiceCall(
             runCatching {
                 val data = ByteArray(960)
                 while (!closed) {
+                    val startedMuted = muted
                     val n = mic.read(data, 0, data.size)
                     check(n > 0 && ws.queueSize() < BYTES_PER_SECOND * 2)
-                    if (muted) data.fill(0)
+                    // A read spanning Unmute may still contain speech from before the tap.
+                    if (startedMuted || muted) data.fill(0)
                     if (!closed) check(ws.send(data.toByteString(0, n)))
                 }
             }.onFailure { if (!closed) fail() }
