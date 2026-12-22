@@ -63,6 +63,8 @@ internal fun htmlTheme(palette: DotPalette, dark: Boolean = Ink.dark, fontScale:
 private const val GRAPHIC = ":is(svg,[role=img],.chart,.plot,.graph,.bar)"
 private const val PROSE = ":where(:not($GRAPHIC,$GRAPHIC *))"
 private val cardStyles = """
+    html::-webkit-scrollbar {width:1px; height:1px}
+    html::-webkit-scrollbar-thumb {background:var(--muted-foreground)}
     html,body {
       margin:0 !important; min-height:0 !important; height:auto !important;
       background:var(--background) !important; color:var(--foreground) !important;
@@ -120,8 +122,18 @@ private fun bootstrap(inline: Boolean) = """
         if ($inline) root.toggleAttribute('data-more-below', root.scrollHeight - scrollY > innerHeight + 1);
       };
       if ($inline) {
+        let fraction = 0;
+        const syncScroll = () => {
+          scrollTo(0, fraction * Math.max(0, root.scrollHeight - innerHeight));
+          updateFade();
+        };
+        addEventListener('message', e => {
+          if (e.source !== parent || !Number.isFinite(e.data) || e.data < 0 || e.data > 1) return;
+          fraction = e.data;
+          syncScroll();
+        });
         addEventListener('scroll', updateFade, {passive:true});
-        addEventListener('resize', updateFade);
+        addEventListener('resize', syncScroll);
       }
       const measure = () => {
         updateFade();
@@ -138,7 +150,8 @@ private fun bootstrap(inline: Boolean) = """
 // The native chat bubble already supplies its own padding. Expanding the WebView for a
 // clipboard capture removes the fade as soon as the full content fits.
 private val inlineStyles = """
-    html {padding:0 !important}
+    html {padding:0 !important; scrollbar-width:none !important; scroll-behavior:auto !important}
+    html::-webkit-scrollbar {display:none !important}
     html[data-more-below]::after {
       content:""; position:fixed; left:0; right:0; bottom:0; height:20px;
       background:linear-gradient(transparent,var(--background)); pointer-events:none; z-index:2147483647;

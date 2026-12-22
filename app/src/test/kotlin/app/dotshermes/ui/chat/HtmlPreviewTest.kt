@@ -8,10 +8,20 @@ import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -149,6 +159,71 @@ class HtmlPreviewTest {
             assertTrue(shadowOf(view).wasDestroyCalled())
             assertTrue(webViews().isEmpty())
         }
+    }
+
+    @Test fun longCardScrollsFirstThenHandsOffBothAtTheEdgeAndOnTheNextDrag() {
+        val chat = LazyListState(1)
+        val text = "~~~html-preview\n$sample\n~~~"
+        val message = ChatMessage("card", Sender.Agent, MessageContent.Text(text), Instant.EPOCH)
+        val nav = ChatNavigation(null, "owner")
+        var target: MessageTarget? = null
+        ui.setContent {
+            root = LocalView.current
+            DotsTheme(DotPalettes.Sky) {
+                val scope = rememberCoroutineScope()
+                LazyColumn(Modifier.fillMaxSize(), state = chat, reverseLayout = true) {
+                    item { Spacer(Modifier.height(900.dp)) }
+                    item {
+                        Box(Modifier.testTag("row")) {
+                            MessageRow(0, ChatRow.Bubble(message, false, false, true, false), {}, {}, {},
+                                onMenu = { target = it }, onReply = {}, replySource = null, agentName = "Menaka",
+                                nav = nav, timeReveal = remember { TimestampReveal(scope, 80f) })
+                        }
+                    }
+                    item { Spacer(Modifier.height(900.dp)) }
+                }
+            }
+        }
+        ui.runOnIdle {
+            val view = webViews().single()
+            shadowOf(view).webChromeClient.onReceivedTitle(view, "height:620")
+        }
+        val card = ui.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("row")), useUnmergedTree = true)
+        val axis = card.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+        fun top() = ui.onNodeWithTag("row").getUnclippedBoundsInRoot().top
+        fun drag(dy: Float) {
+            card.performTouchInput {
+                down(center)
+                moveBy(Offset(0f, dy))
+                advanceEventTime(180)
+                moveBy(Offset.Zero)
+                up()
+            }
+            ui.waitForIdle()
+        }
+        val start = top()
+        drag(-80f)
+        assertTrue(axis.value() > 0 && axis.value() < axis.maxValue())
+        assertEquals(start, top())
+        drag(-165f)
+        assertEquals(axis.maxValue(), axis.value(), 0f)
+        val bottom = top()
+        assertTrue(bottom < start)
+        drag(-70f)
+        val afterBottom = top()
+        assertTrue(afterBottom < bottom)
+        drag(80f)
+        assertTrue(axis.value() > 0 && axis.value() < axis.maxValue())
+        assertEquals(afterBottom, top())
+        drag(165f)
+        assertEquals(0f, axis.value(), 0f)
+        val beforeTop = top()
+        assertTrue(beforeTop > afterBottom)
+        drag(70f)
+        assertTrue(top() > beforeTop)
+        assertNull(target)
+        card.performTouchInput { longClick() }
+        ui.runOnIdle { assertNotNull(target?.copyCard) }
     }
 
     @Test fun noMarkupWhileStreamingOrIfTheRendererTimesOut() {
