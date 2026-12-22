@@ -205,8 +205,16 @@ data class UsageWindow(val from: Instant, val to: Instant, val hours: List<Usage
 sealed interface ScreenInput {
     data class Tap(val x: Float, val y: Float) : ScreenInput
     data class Scroll(val x: Float, val y: Float, val dy: Float) : ScreenInput
-    data class Type(val text: String) : ScreenInput
+    data class Type(val text: String) : ScreenInput {
+        companion object {
+            const val LIMIT = 1_000
+            // The gateway counts Unicode code points, not UTF-16 units.
+            fun fits(value: CharSequence) = value.length <= LIMIT * 2 &&
+                Character.codePointCount(value, 0, value.length) <= LIMIT
+        }
+    }
     data class Key(val key: String) : ScreenInput
+    data class Viewport(val desktop: Boolean) : ScreenInput
 }
 
 enum class CronAction(val wire: String) { Pause("pause"), Resume("resume"), Run("run") }

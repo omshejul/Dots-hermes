@@ -30,6 +30,7 @@ if agent.exists():
     subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True)
 for name in ("browser.mjs", "relay.mjs", "package.json", "package-lock.json"):
     shutil.copyfile(source / name, base / name)
+shutil.copytree(source / "live-browser", base / "live-browser", dirs_exist_ok=True)
 subprocess.run(["npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
                cwd=base, check=True)
 subprocess.run(["osacompile", "-o", app, source / "launcher.applescript"], check=True)

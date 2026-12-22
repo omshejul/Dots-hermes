@@ -87,6 +87,7 @@ fun ActivitySheet(
     onStop: () -> Unit,
     onOpenScreen: () -> Unit,
     onDismiss: () -> Unit,
+    onWatchBrowser: (() -> Unit)? = null,
 ) {
     // Les crons bougent tout seuls (prochaine exécution, statut) : on rafraîchit tant que la vue est ouverte.
     LaunchedEffect(Unit) {
@@ -112,7 +113,14 @@ fun ActivitySheet(
             SectionLabel(stringResource(R.string.activity_now))
             GroupedCard { NowCard(agentName, appearance, activity, busy, liveTools, onStop) }
 
-            if (screen.hasFrame) {
+            if (onWatchBrowser != null) {
+                SectionLabel(stringResource(R.string.activity_browser))
+                GroupedCard {
+                    Text(stringResource(R.string.activity_watch_screen),
+                        Modifier.fillMaxWidth().clickable(onClick = onWatchBrowser).padding(16.dp),
+                        color = LocalDotPalette.current.deep, style = MaterialTheme.typography.labelLarge)
+                }
+            } else if (screen.hasFrame) {
                 SectionLabel(stringResource(R.string.activity_browser))
                 GroupedCard { BrowserCard(screen, onOpenScreen) }
             }

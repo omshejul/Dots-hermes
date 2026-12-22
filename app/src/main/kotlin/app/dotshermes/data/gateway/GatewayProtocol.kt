@@ -75,6 +75,7 @@ internal object GatewayProtocol {
             is ScreenInput.Tap -> put("action", "click").put("x", input.x).put("y", input.y)
             is ScreenInput.Scroll -> put("action", "scroll").put("x", input.x).put("y", input.y).put("dy", input.dy)
             is ScreenInput.Type -> put("action", "type").put("text", input.text)
+            is ScreenInput.Viewport -> put("action", "viewport").put("desktop", input.desktop)
             is ScreenInput.Key -> put("action", "key").put("key", input.key)
         }
     }.toString()

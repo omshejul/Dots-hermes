@@ -1,0 +1,15 @@
+[Unit]
+Description=Menaka public guest browser (on-demand Chromium)
+
+[Service]
+WorkingDirectory=%h/.local/lib/menaka/live-browser
+EnvironmentFile=%h/.config/menaka-work/chrome.env
+ExecStart=/usr/bin/node vps.mjs
+UMask=0077
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+Nice=8
+
+[Install]
+WantedBy=default.target

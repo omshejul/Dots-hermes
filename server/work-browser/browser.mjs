@@ -5,6 +5,10 @@ import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import ipaddr from 'ipaddr.js'
+import { LivePage } from './live-browser/page.mjs'
+
+const vps = process.platform === 'linux'
+const chromePath = process.env.MENAKA_CHROME
 
 const profile = resolve('Profile')
 const owned = new Map()
@@ -27,6 +31,12 @@ export async function publicSite(raw, resolveName = lookup) {
 // Never discover, enumerate or fall back to other Chrome instances.
 async function connect() {
   const { chromium } = await import('playwright-core')
+  if (vps) {
+    requireThat(chromePath?.startsWith('/'), 503)
+    browser = await chromium.launch({ executablePath: chromePath, chromiumSandbox: true, headless: true })
+    browser.once('disconnected', () => { browser = null; owned.clear() })
+    return browser
+  }
   const portFile = resolve(profile, 'DevToolsActivePort')
   async function attach() {
     if (!existsSync(portFile)) return
@@ -67,6 +77,10 @@ async function close(entry) {
   owned.delete(entry.id)
   if (entry.guest) await entry.page.context().close().catch(() => {})
   else await entry.page.close().catch(() => {})
+  if (vps && browser && !owned.size) {
+    await browser.close().catch(() => {})
+    return
+  }
   // Quit only a browser we started, with just our untouched blank tab left.
   if (disposable && !owned.size && browser?.contexts().flatMap(c => c.pages()).length === 1
       && !disposable.isClosed() && disposable.url() === 'about:blank') {
@@ -86,7 +100,10 @@ export async function pause() {
   await browser?.close().catch(() => {}) // disconnect the CDP client only
 }
 
-async function openTab(url, guest) {
+async function openTab(url, guest, job, desktop) {
+  requireThat(!vps || guest)
+  requireThat(job === undefined || (typeof job === 'string' && /^[a-f0-9]{32}$/.test(job)))
+  requireThat(desktop === undefined || typeof desktop === 'boolean')
   const generation = epoch
   const active = () => requireThat(epoch === generation && !existsSync('paused'), 423)
   requireThat(typeof url === 'string' && url.length <= 4096)
@@ -104,8 +121,8 @@ async function openTab(url, guest) {
     if (guest) await context.close().catch(() => {})
     throw error
   }
-  const id = randomUUID()
-  const entry = { id, page, guest, touched: Date.now() }
+  const id = (vps ? 'v_' : '') + randomUUID()
+  const entry = { id, page, guest, job, ready: false, touched: Date.now() }
   owned.set(id, entry)
   page.on('close', () => {
     if (owned.delete(id) && guest) context.close().catch(() => {})
@@ -118,6 +135,9 @@ async function openTab(url, guest) {
     page.on('popup', popup => popup.close().catch(() => {}))
     page.on('dialog', dialog => dialog.dismiss().catch(() => {}))
     const cdp = await context.newCDPSession(page)
+    const { devices } = await import('playwright-core')
+    entry.live = new LivePage(page, cdp, devices['Pixel 7'], () => { entry.refs = null })
+    await entry.live.layout(!!desktop)
     await cdp.send('Page.setDownloadBehavior', { behavior: 'deny' })
     await cdp.send('Network.setBypassServiceWorker', { bypass: true })
     // Intercept each request, including redirect hops, on this tab only.
@@ -134,6 +154,8 @@ async function openTab(url, guest) {
     active()
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 22000 })
     await publicSite(page.url())
+    await entry.live.adapt()
+    entry.ready = true
     return { tabId: id }
   } catch (err) { await close(entry); throw err }
 }
@@ -154,14 +176,33 @@ export function controls(snapshot) {
 export async function dispatch(method, path, body) {
   if (method === 'POST' && ['/navigate', '/public-navigate'].includes(path)) {
     requireThat(owned.size < 6, 429)
-    return openTab(body.url, path === '/public-navigate')
+    return openTab(body.url, path === '/public-navigate', body.job, body.desktop)
   }
-  const match = path.match(/^\/tabs\/([a-f0-9-]{36})\/(snapshot|text|action|close)$/)
+  if (method === 'GET' && path === '/live') {
+    return {tabs: [...owned.values()].filter(e => e.ready && e.job && e.page.url().startsWith('https://'))
+      .map(e => ({id: e.id, job: e.job, work: !e.guest, ...e.live.status()}))}
+  }
+  const match = path.match(/^\/tabs\/((?:v_)?[a-f0-9-]{36})\/(snapshot|text|action|close|live|viewport|status)$/)
   const entry = match && owned.get(match[1])
-  requireThat(entry, 404)
-  const { page } = entry
+  requireThat(entry?.ready, 404)
   const op = match[2]
+  if (op === 'live') {
+    requireThat(method === 'POST' && entry.job && entry.page.url().startsWith('https://'), 404)
+    const result = await entry.live.live(body)
+    entry.touched = Date.now()
+    return result
+  }
+  if (op === 'status' && method === 'GET') return {held: !!entry.live.control.controller}
   entry.touched = Date.now()
+  return entry.live.control.agent(null, () => agent(entry, op, method, body))
+}
+
+async function agent(entry, op, method, body) {
+  const { page } = entry
+  if (method === 'POST' && op === 'viewport') {
+    await entry.live.layout(body.desktop, true)
+    return {}
+  }
   if (method === 'POST' && op === 'close') { await close(entry); return {} }
   await publicSite(page.url())
   if (method === 'GET' && op === 'text') {

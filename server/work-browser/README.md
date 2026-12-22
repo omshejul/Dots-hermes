@@ -1,19 +1,13 @@
 # Menaka Work
 
-The Mac runs signed Google Chrome with a separate data directory. The work browser shares cookies with its own manual window. A public lookup gets a new disposable context. Neither exposes a tab list, shell, arbitrary script, clipboard or file tool. The owner handles login and verification. A work login may give the assistant access to that account. Use dedicated accounts and keep unrelated sessions elsewhere.
+The Mac runs signed Google Chrome with a separate data directory. Work pages share sessions with the work window. Public pages get clean temporary contexts on Mac or VPS. Only explicitly tagged automated tabs can be viewed remotely. Manual tabs and personal Chrome remain separate. The user handles sign-in on the Mac. Use dedicated work accounts. This is profile separation, not OS isolation.
 
-One per-user LaunchAgent maintains an outbound SSH session. No inbound Mac connection or SSH forwarding is needed. Only the VPS account and its administrators can use the Unix socket. No approval lives in a site or page. The owner chat controls what Menaka should look up. This is profile separation, not an OS sandbox. As with normal Chrome, popup and site traffic can reach the network. Use a trusted Mac and VPS account.
+The [standalone live viewer](live-browser/README.md) adapts T3's MIT handoff code and Playwright's mobile emulation and JPEG screencast. Only a foreground phone watcher receives images. The Mac maintains one outbound SSH session. The VPS starts its own sandboxed Chromium only on demand. No browser ports are forwarded. The owner-only Unix sockets are accessible to the VPS account and its administrators. Use trusted hosts.
 
-From a tested clean main checkout in this directory on the VPS, run
+Install from tested fresh main checkouts, starting on the VPS. Use Node 20+ and npm on both hosts. Run `sh server/work-browser/install-vps.sh /absolute/path/to/chrome-headless-shell`. The binary must support the Chromium sandbox. This installs the user service menaka-browser.service and the owner-only CLI and SSH helper.
 
-```sh
-install -d -m 700 ~/.config/menaka-work ~/.local/lib/menaka
-install -m 700 serve-work-browser ~/.local/lib/menaka/
-install -m 700 menaka-work ~/.local/bin/
-```
+On the Mac with signed Chrome and an existing noninteractive SSH alias with verified host key, run `python3 server/work-browser/install-mac.py HOST_ALIAS`. Open Menaka Work from user Applications. Pause closes automated tabs and disconnects remote work access. Resume restores it. The Mac must be awake and the user logged in. Pause has no effect on the independent VPS guest browser.
 
-On a Mac with Google Chrome, Node 22+, npm and an existing noninteractive SSH alias with a verified host key, run `python3 install-mac.py HOST_ALIAS` here. Open Menaka Work in the user Applications folder. Pause ends remote access, leaving the local work browser available. Resume restores the connection. Quit Chrome from the work instance when done. The Mac must be awake with the user logged in.
+From the VPS, try `menaka-work public-open https://example.org`, `menaka-work text TAB` and `menaka-work close TAB` with the returned ID. Use vps-open for the VPS and open only for authorized work lookups. Use --job JOB from the current delegation to show a tab in the app. Untagged checks stay private. Agents can use desktop TAB, mobile TAB and --desktop on open. Phone takeover requires a fresh look at the page before continuing. Inactive automation tabs expire after 15 minutes.
 
-For a smoke check on the VPS, use `menaka-work public-open https://example.org`, then `menaka-work text TAB` and `menaka-work close TAB` with the returned ID. Use the separate `open` command only for authorized work lookups. Only act on refs from `snapshot TAB`. Unused automation tabs expire after 15 minutes.
-
-Check changes with `node --test --test-concurrency=1 test-browser.mjs` after `npm ci`, and `python3 -IB -m unittest discover -s .`. Stop the Mac service with `launchctl bootout gui/$(id -u)/app.menaka.work-browser` and remove its plist from the user LaunchAgents folder to prevent restart at login. Keep the profile private.
+For tests run `npm ci --ignore-scripts`, `MENAKA_TEST_CHROME=/absolute/path/to/chrome node --test --test-concurrency=1 test-*.mjs` and `python3 -IB -m unittest discover -s .` here. Stop the Mac service with `launchctl bootout gui/$(id -u)/app.menaka.work-browser` and remove its plist from the user LaunchAgents folder to prevent restart. Stop the VPS service with `systemctl --user disable --now menaka-browser`. Keep the profile private.

@@ -57,6 +57,7 @@ import app.dotshermes.voice.Dictation
 import app.dotshermes.ui.chat.AttachmentControls
 import app.dotshermes.ui.activity.ActivitySheet
 import app.dotshermes.ui.screen.ScreenViewer
+import app.dotshermes.ui.screen.LiveBrowserViewer
 import app.dotshermes.ui.connect.ConnectScreen
 import app.dotshermes.ui.agents.AgentMenu
 import app.dotshermes.ui.webpair.WebPairScreen
@@ -170,6 +171,13 @@ fun HermesApp(
         onPauseOrDispose { }
     }
     val supportLink = link?.takeIf { showChat && !demo && activeChat == MAIN_CHAT && chat.room.isEmpty() }
+    // Bind the viewer to this agent and page. Never restore control from saved UI state.
+    val browser = remember(supportLink) { supportLink?.let { AppContainer.agents.repo(it.id).browser } }
+    val browserPage = browser?.page?.collectAsStateWithLifecycle()?.value
+    var liveOpen by remember(browser, browserPage?.session, requested) { mutableStateOf(false) }
+    val watchBrowser: (() -> Unit)? = if (browserPage != null) {
+        { activityOpen = false; liveOpen = true }
+    } else null
     var supportOpen by remember(supportLink) { mutableStateOf(false) }
     var selectedMessage by remember(supportLink) { mutableStateOf<ChatMessage?>(null) }
     var needsSetup by remember(link?.id, link?.config) {
@@ -180,9 +188,9 @@ fun HermesApp(
             DeviceAccess(context, link.id).needsReview())
     }
     val showSetup = (needsSetup || review) && allowDeviceSetup && !demo && !addingAgent && !recordingActive &&
-        !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen && !webPairOpen &&
+        !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen && !liveOpen && !webPairOpen &&
         !webSessionsOpen && placeInput == null
-    val showUpdate = !showSetup && updateState.shouldPrompt(deferredVersion, recordingActive)
+    val showUpdate = !liveOpen && !showSetup && updateState.shouldPrompt(deferredVersion, recordingActive)
     // Retour des réglages « sources inconnues » : si l'accord est donné, l'installation reprend seule.
     val waiting = updateState as? UpdateState.NeedsPermission
     LifecycleResumeEffect(waiting, recordingActive) {
@@ -197,7 +205,7 @@ fun HermesApp(
     // Statistiques d'usage : l'écran au premier plan (le plus haut des panneaux ouverts).
     val analyticsScreen = when {
         webPairOpen -> "web_pair"
-        screenOpen -> "live_screen"
+        screenOpen || liveOpen -> "live_screen"
         activityOpen -> "activity"
         webSessionsOpen -> "web_sessions"
         agentSheetOpen -> if (creatingDot || look.subDot != null) "dot_editor" else "agent_settings"
@@ -227,7 +235,7 @@ fun HermesApp(
                     chatLoaded = transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
                         !transition.isRunning && showChat,
                     chatUnread = unread[activeChat] ?: 0,
-                    canRead = !demo && !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen &&
+                    canRead = !demo && !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen && !liveOpen &&
                         !webPairOpen && !webSessionsOpen && placeInput == null && !showUpdate && !showSetup,
                     updateState = if (showUpdate || recordingActive) UpdateState.Idle else updateState,
                     onUpdate = onUpdate,
@@ -258,6 +266,7 @@ fun HermesApp(
                     onOpenScreen = { screenOpen = true },
                     screen = screen,
                     browsing = browsing,
+                    onWatchBrowser = watchBrowser,
                     onLoadOlder = viewModel::loadOlder,
                     otherUnread = unread.filterKeys { it != activeChat }.values.sum(),
                     onOpenAgents = if (!demo && agentList.size > 1) ({ agentMenuOpen = true }) else null,
@@ -327,7 +336,7 @@ fun HermesApp(
         draft?.let { request ->
             if (request.agent == activeAgent && activeChat == app.dotshermes.data.model.MAIN_CHAT &&
                 (connection as? ConnectionState.Connected)?.online == true && !demo && !addingAgent &&
-                !agentSheetOpen && !activityOpen && !screenOpen && !showSetup && !showUpdate &&
+                !agentSheetOpen && !activityOpen && !screenOpen && !liveOpen && !showSetup && !showUpdate &&
                 screenshot == null && remotePlace == null && !agentMenuOpen && !webPairOpen && !webSessionsOpen) {
                 key(request) { app.dotshermes.device.DraftPrompt(request) }
             } else LaunchedEffect(request) { request.cancel() }
@@ -367,10 +376,14 @@ fun HermesApp(
                 onCron = viewModel::cronAction,
                 onStop = viewModel::stopTurn,
                 onOpenScreen = { screenOpen = true },
+                onWatchBrowser = watchBrowser,
                 onDismiss = { activityOpen = false },
             )
         }
 
+        if (liveOpen && browser != null && browserPage != null) {
+            LiveBrowserViewer(browser, browserPage.session, chat.agentName) { liveOpen = false }
+        }
         if (screenOpen) {
             val handBackAnswer = stringResource(R.string.takeover_done_answer)
             val handBackMessage = stringResource(R.string.takeover_done_message)

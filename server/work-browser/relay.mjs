@@ -32,7 +32,7 @@ function link() {
       const { method, path, body } = JSON.parse(line)
       reply = { status: 200, data: await dispatch(method, path.split('?')[0], body) }
     } catch (error) {
-      reply = { status: error.status || 503, data: {} }
+      reply = { status: error.status || 503, data: error.reason === 'humanControl' ? { held: true } : {} }
     } finally {
       busy = false
     }

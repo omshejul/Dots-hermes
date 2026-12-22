@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import runpy
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 cli = runpy.run_path(str(Path(__file__).with_name("menaka-work")))
 Connection = cli["WorkConnection"]
@@ -20,7 +20,10 @@ class WorkBrowserTests(unittest.TestCase):
                 if body is None:
                     send.assert_called_once_with("GET", path)
                 else:
-                    send.assert_called_once_with("POST", path, json.dumps(body), {"Content-Type": "application/json"})
+                    send.assert_called_once()
+                    method, target, payload, headers = send.call_args.args
+                    self.assertEqual((method, target, json.loads(payload), headers),
+                                     ("POST", path, body, {"Content-Type": "application/json"}))
 
     def test_open_contexts(self):
         url = "https://example.org/"
@@ -29,6 +32,37 @@ class WorkBrowserTests(unittest.TestCase):
             self.assertEqual(tab, "only_A-1")
             with patch.object(Connection, "request"), self.assertRaisesRegex(SystemExit, "without credentials"):
                 cli["main"]([cmd, "https://user@site.example/"])
+
+    def test_job_routes_and_cannot_replay_a_manual_handoff(self):
+        job = "a" * 32
+        url = "https://example.org"
+        for cmd, profile in [("open", "/navigate"), ("public-open", "/public-navigate"), ("vps-open", "/public-navigate")]:
+            tab = self.call([cmd, url, "--job", job, "--desktop"], profile,
+                            {"url": url, "newTab": True, "job": job, "desktop": True}, {"tabId": "v_test"})
+            self.assertEqual(tab, "v_test")
+        with patch.object(Connection, "request") as send, patch.object(Connection, "getresponse") as receive, patch("time.sleep"):
+            responses = [Mock(status=423), Mock(status=200), Mock(status=200)]
+            for response, held in zip(responses, [True, True, False]):
+                response.read.return_value = json.dumps({"held": held}).encode()
+            receive.side_effect = responses
+            with self.assertRaisesRegex(SystemExit, "Refresh the snapshot"):
+                cli["main"](["close", "v_test"])
+            self.assertEqual(send.call_args_list, [
+                call("POST", "/tabs/v_test/close", "{}", {"Content-Type": "application/json"}),
+                call("GET", "/tabs/v_test/status"),
+                call("GET", "/tabs/v_test/status")
+            ])
+
+    def test_guest_socket_follows_tab_after_open(self):
+        with patch("socket.socket") as socket, patch.object(Connection, "getresponse") as receive:
+            receive.return_value.status = 200
+            receive.return_value.read.return_value = b'{"tabId":"v_test","text":"Hello"}'
+            cli["main"](["vps-open", "https://example.org"])
+            cli["main"](["text", "v_test"])
+            cli["main"](["text", "mac_test"])
+            vps = str(cli["SOCKET"].with_name("vps.sock"))
+            self.assertEqual(socket.return_value.connect.call_args_list,
+                             [call(vps), call(vps), call(str(cli["SOCKET"]))])
 
     def test_tab_operations(self):
         nodes = [{"ref": "e1", "role": "textbox", "value": "secret"}, {"ref": "e2", "name": "", "label": "Go"}]

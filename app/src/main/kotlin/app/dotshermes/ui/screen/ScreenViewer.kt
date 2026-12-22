@@ -35,9 +35,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.rounded.Backspace
@@ -45,6 +48,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -70,11 +75,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import app.dotshermes.data.model.ScreenInput
 import app.dotshermes.data.model.ScreenState
 import app.dotshermes.ui.DotAppearance
@@ -120,10 +127,12 @@ fun ScreenViewer(
     val bitmap = rememberScreenBitmap(screen)
     val palette = LocalDotPalette.current
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(
+        usePlatformDefaultWidth = false, decorFitsSystemWindows = false, securePolicy = SecureFlagPolicy.SecureOn,
+    )) {
         Column(Modifier.fillMaxSize().background(Color(0xFF111114)).statusBarsPadding().navigationBarsPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                RoundButton(Icons.Rounded.Close, stringResource(R.string.action_close), onClose)
+                RoundButton(Icons.Rounded.Close, stringResource(R.string.action_close), onClick = onClose)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(if (takeover) stringResource(R.string.screen_you_drive) else stringResource(R.string.screen_of, agentName), style = MaterialTheme.typography.titleSmall, color = Color.White)
@@ -155,7 +164,7 @@ fun ScreenViewer(
             }
 
             if (takeover) {
-                TakeoverControls(onInput, onDone = {
+                TakeoverControls({ onInput(it); true }, onDone = {
                     takeover = false
                     onHandBack()
                     onClose()
@@ -183,7 +192,7 @@ fun ScreenViewer(
 
 /** L'image de la page ; en prise en main, tap = clic (avec un cercle à l'endroit touché) et glisser = défiler. */
 @Composable
-private fun PageImage(bitmap: ImageBitmap, takeover: Boolean, onInput: (ScreenInput) -> Unit, highlight: Color) {
+internal fun PageImage(bitmap: ImageBitmap, takeover: Boolean, onInput: (ScreenInput) -> Unit, highlight: Color) {
     val scope = rememberCoroutineScope()
     var tapAt by remember { mutableStateOf<Offset?>(null) }
     val ripple = remember { Animatable(1f) }
@@ -197,7 +206,7 @@ private fun PageImage(bitmap: ImageBitmap, takeover: Boolean, onInput: (ScreenIn
                 if (!takeover) Modifier else Modifier
                     .pointerInput(Unit) {
                         detectTapGestures { offset ->
-                            onInput(ScreenInput.Tap(offset.x / size.width, offset.y / size.height))
+                            onInput(ScreenInput.Tap((offset.x / size.width).coerceIn(0f, 1f), (offset.y / size.height).coerceIn(0f, 1f)))
                             tapAt = offset
                             scope.launch {
                                 ripple.snapTo(0f)
@@ -212,7 +221,7 @@ private fun PageImage(bitmap: ImageBitmap, takeover: Boolean, onInput: (ScreenIn
                             onVerticalDrag = { change, delta ->
                                 dragged -= delta / size.height
                                 if (kotlin.math.abs(dragged) > 0.04f) {
-                                    onInput(ScreenInput.Scroll(change.position.x / size.width, change.position.y / size.height, dragged))
+                                    onInput(ScreenInput.Scroll((change.position.x / size.width).coerceIn(0f, 1f), (change.position.y / size.height).coerceIn(0f, 1f), dragged.coerceIn(-1f, 1f)))
                                     dragged = 0f
                                 }
                             },
@@ -232,40 +241,55 @@ private fun PageImage(bitmap: ImageBitmap, takeover: Boolean, onInput: (ScreenIn
 
 /** Frappe et touches envoyées à la page de l'agent, et le bouton pour lui rendre la main. */
 @Composable
-private fun TakeoverControls(onInput: (ScreenInput) -> Unit, onDone: () -> Unit) {
+internal fun TakeoverControls(onInput: (ScreenInput) -> Boolean, onDone: () -> Unit) {
     val palette = LocalDotPalette.current
-    var text by remember { mutableStateOf("") }
-    fun sendText() {
-        if (text.isNotEmpty()) onInput(ScreenInput.Type(text))
-        text = ""
+    // Password keyboard, no copy/cut and no saved-state restoration, even when text is revealed.
+    val field = remember { TextFieldState() }
+    var reveal by remember { mutableStateOf(false) }
+    var tooLong by remember { mutableStateOf(false) }
+    val limit = remember {
+        InputTransformation {
+            tooLong = !ScreenInput.Type.fits(asCharSequence())
+            if (tooLong) revertAllChanges()
+            if (length == 0) reveal = false
+        }
+    }
+    fun sendText(enter: Boolean) {
+        val value = field.text.toString()
+        if (tooLong || value.isEmpty() || !onInput(ScreenInput.Type(value))) return
+        if (enter) onInput(ScreenInput.Key("Enter"))
+        reveal = false
+        field.clearText()
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            stringResource(R.string.screen_type_hint),
-            style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.55f),
+            if (tooLong) stringResource(R.string.screen_type_limit, ScreenInput.Type.LIMIT) else stringResource(R.string.screen_type_hint),
+            style = MaterialTheme.typography.labelSmall, color = if (tooLong) Color(0xFFFFA5A5) else Color.White.copy(alpha = 0.7f),
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = 0.1f)).padding(horizontal = 16.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                if (text.isEmpty()) Text(stringResource(R.string.screen_type_placeholder), style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.4f))
-                BasicTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    singleLine = true,
+                if (field.text.isEmpty()) Text(stringResource(R.string.screen_type_placeholder), style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.4f))
+                BasicSecureTextField(
+                    state = field,
+                    inputTransformation = limit,
+                    textObfuscationMode = if (reveal) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
                     cursorBrush = SolidColor(palette.base),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
-                    keyboardActions = KeyboardActions(onSend = { sendText() }),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    onKeyboardAction = { sendText(enter = false) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            Spacer(Modifier.width(8.dp))
-            RoundButton(Icons.AutoMirrored.Rounded.KeyboardReturn, stringResource(R.string.cd_send_enter)) {
-                sendText()
-                onInput(ScreenInput.Key("Enter"))
-            }
+            Spacer(Modifier.width(6.dp))
+            RoundButton(if (reveal) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                stringResource(if (reveal) R.string.screen_hide_text else R.string.screen_show_text),
+                enabled = field.text.isNotEmpty()) { reveal = !reveal }
+            Spacer(Modifier.width(6.dp))
+            RoundButton(Icons.AutoMirrored.Rounded.KeyboardReturn, stringResource(R.string.cd_send_enter),
+                enabled = field.text.isNotEmpty() && !tooLong) { sendText(enter = true) }
             Spacer(Modifier.width(6.dp))
             RoundButton(Icons.Rounded.Backspace, stringResource(R.string.cd_erase)) { onInput(ScreenInput.Key("Backspace")) }
         }
@@ -297,9 +321,10 @@ private fun AddressBar(url: String) {
 }
 
 @Composable
-private fun RoundButton(icon: ImageVector, description: String, onClick: () -> Unit) {
-    Box(Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.12f)).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(icon, description, tint = Color.White, modifier = Modifier.size(19.dp))
+internal fun RoundButton(icon: ImageVector, description: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.12f))
+        .clickable(enabled = enabled, onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(icon, description, tint = Color.White.copy(alpha = if (enabled) 1f else 0.35f), modifier = Modifier.size(19.dp))
     }
 }
 

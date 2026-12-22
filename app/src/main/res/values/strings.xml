@@ -206,8 +206,11 @@
     <string name="screen_of">%1$s\'s screen</string>
     <string name="screen_empty">No browser open yet.\nAsk it to visit a site: the screen will show up here live.</string>
     <string name="screen_take_over_hint">To sign in, get past a captcha or a banner: you act directly on its page.</string>
-    <string name="screen_type_hint">Tap a field on the page, then type here: the text goes straight to its page, not into the conversation.</string>
+    <string name="screen_type_hint">Tap a field, then type here to send text directly to the page.</string>
     <string name="screen_type_placeholder">Type on the page…</string>
+    <string name="screen_type_limit">Edit too long. Use up to %1$d characters at a time.</string>
+    <string name="screen_show_text">Show typed text</string>
+    <string name="screen_hide_text">Hide typed text</string>
     <string name="screen_hand_back">Hand back</string>
     <string name="key_tab">Tab</string>
     <string name="key_escape">Esc</string>
@@ -497,4 +500,9 @@
     <string name="color_hue">Hue</string>
     <string name="color_spectrum">Saturation and brightness</string>
     <string name="color_apply">Apply</string>
+    <string name="browser_releasing">Handing back…</string>
+    <string name="browser_fit">Fit to screen</string>
+    <string name="browser_enlarge">Enlarge page</string>
+    <string name="browser_mobile">Use mobile view</string>
+    <string name="browser_desktop">Use desktop view</string>
 </resources>

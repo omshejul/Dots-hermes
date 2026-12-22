@@ -1,15 +1,16 @@
 #!/usr/bin/python3 -I
-"""Use the dedicated Mac work browser through its private SSH tunnel."""
+"""Operate one page of the Mac or VPS browser without direct browser access."""
 from http.client import HTTPConnection, HTTPException
 import json
 from pathlib import Path
 import re
 import socket
 import sys
+import time
 from urllib.parse import urlsplit
 
-USAGE = ("Usage: menaka-work open https://... | public-open https://... | snapshot TAB | text TAB | "
-         "click TAB REF | fill TAB REF 'nonsecret search' | close TAB")
+USAGE = ("Usage: menaka-work open|public-open|vps-open https://... [--job JOB] [--desktop] | snapshot TAB | text TAB | "
+         "click TAB REF | fill TAB REF 'nonsecret search' | desktop TAB | mobile TAB | close TAB")
 SOCKET = Path.home() / ".config/menaka-work/browser.sock"
 TAB = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 
@@ -18,11 +19,12 @@ class WorkConnection(HTTPConnection):
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
-        self.sock.connect(str(SOCKET))
+        self.sock.connect(str(self.endpoint))
 
 
-def request(path, body=None):
+def request(path, body=None, *, vps=False):
     conn = WorkConnection("localhost", timeout=55)
+    conn.endpoint = SOCKET.with_name("vps.sock") if vps or path.startswith("/tabs/v_") else SOCKET
     try:
         if body is None:
             conn.request("GET", path)
@@ -30,9 +32,13 @@ def request(path, body=None):
             conn.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
         res = conn.getresponse()
         if res.status == 423:
+            if json.loads(res.read(1024) or b"{}").get("held") and path.startswith("/tabs/"):
+                # Never monopolize the relay during manual input, or repeat an interrupted click.
+                conn.close()
+                wait_for_release(path.split("/")[2])
             sys.exit("Work browser paused on the Mac. Wait for local resume.")
         if res.status == 503:
-            sys.exit("Mac work browser unavailable. Check before repeating an action.")
+            sys.exit("Browser unavailable. Check before repeating an action.")
         if not 200 <= res.status < 300:
             sys.exit(f"Work browser refused the request (HTTP {res.status}).")
         return json.loads(res.read(262144) or b"{}")
@@ -40,16 +46,33 @@ def request(path, body=None):
         conn.close()
 
 
+def wait_for_release(tab):
+    deadline = time.monotonic() + 900
+    while time.monotonic() < deadline:
+        time.sleep(1)
+        if not request(f"/tabs/{tab}/status")["held"]:
+            sys.exit("Control returned. Refresh the snapshot and recheck the page before continuing.")
+    sys.exit("Phone still controls this page. No action was sent.")
+
+
 def main(args):
     if len(args) < 2:
         sys.exit(USAGE)
     cmd, target, *extra = args
-    if cmd in ("open", "public-open") and not extra:
+    if cmd in ("open", "public-open", "vps-open"):
         url = urlsplit(target)
         if url.scheme != "https" or not url.hostname or url.username is not None:
             sys.exit("Use an HTTPS URL without credentials.")
-        path = "/public-navigate" if cmd == "public-open" else "/navigate"
-        tab = request(path, {"url": target, "newTab": True})["tabId"]
+        path = "/public-navigate" if cmd != "open" else "/navigate"
+        body = {"url": target, "newTab": True}
+        if "--desktop" in extra:
+            extra.remove("--desktop")
+            body["desktop"] = True
+        if extra:
+            if len(extra) != 2 or extra[0] != "--job" or not re.fullmatch(r"[a-f0-9]{32}", extra[1]):
+                sys.exit(USAGE)
+            body["job"] = extra[1]
+        tab = request(path, body, vps=cmd == "vps-open")["tabId"]
         if not TAB.fullmatch(tab):
             sys.exit("Unexpected tab ID.")
         return tab
@@ -66,6 +89,9 @@ def main(args):
     elif cmd == "text" and not extra:
         data = request(path + "text?mode=raw&maxChars=8000")
         result = data["text"]
+    elif cmd in ("desktop", "mobile") and not extra:
+        request(path + "viewport", {"desktop": cmd == "desktop"})
+        return "OK"
     elif cmd == "close" and not extra:
         request(path + "close", {})
         return "OK"
@@ -85,6 +111,6 @@ if __name__ == "__main__":
     try:
         print(main(sys.argv[1:]))
     except (OSError, HTTPException):
-        sys.exit("Mac work browser offline or paused. Check before repeating an action.")
+        sys.exit("Browser offline or paused. Check before repeating an action.")
     except (ValueError, TypeError, KeyError, AttributeError):
         sys.exit("Invalid work browser request or response.")

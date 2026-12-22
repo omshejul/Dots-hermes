@@ -207,6 +207,7 @@ fun ChatScreen(
     updateState: UpdateState = UpdateState.Idle,
     onUpdate: () -> Unit = {},
     onReport: ((ChatMessage) -> Unit)? = null,
+    onWatchBrowser: (() -> Unit)? = null,
 ) {
     val palette = LocalDotPalette.current
     val context = LocalContext.current
@@ -686,9 +687,10 @@ fun ChatScreen(
                 }
             }
             BrowsingPill(
-                visible = nav.destination == null && !appearance.zenMode && browsing && screen.hasFrame,
+                visible = nav.destination == null && !selecting && (onWatchBrowser != null ||
+                    !appearance.zenMode && browsing && screen.hasFrame),
                 agentName = state.agentName,
-                onClick = onOpenScreen,
+                onClick = onWatchBrowser ?: onOpenScreen,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = composerHeight + 4.dp),
             )
             Column(
@@ -1170,7 +1172,7 @@ private fun BrowsingPill(visible: Boolean, agentName: String, onClick: () -> Uni
             Spacer(Modifier.width(8.dp))
             Icon(Icons.Rounded.Language, null, tint = palette.deep, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.chat_browsing, agentName), style = MaterialTheme.typography.labelLarge, color = Ink.Primary)
+            Text(stringResource(R.string.chat_browsing, agentName), style = MaterialTheme.typography.labelLarge, color = Ink.Primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

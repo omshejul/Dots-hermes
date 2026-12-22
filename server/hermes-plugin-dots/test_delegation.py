@@ -73,7 +73,11 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertIn("gpt-6.3-astra", self.command.call_args.args)
         self.assertIn("reasoningEffort=low", self.command.call_args.args)
         body = self.command.call_args.kwargs["body"]
-        self.assertIn('profileId="incognito"', body)
+        self.assertNotIn("preview_open", body)
+        self.assertIn(f"menaka-work vps-open https://… --job {job}", body)
+        self.assertIn(f"menaka-work public-open https://… --job {job}", body)
+        self.assertIn("Start mobile", body)
+        self.assertIn("desktop TAB", body)
         self.assertIn("menaka-work public-open", body)
         self.assertNotIn("menaka-work open", body)
         self.command.return_value = self.response(job)
@@ -97,7 +101,8 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertIn("gpt-6.3-astra", self.command.call_args.args)
         self.assertIn("reasoningEffort=low", self.command.call_args.args)
         body = self.command.call_args.kwargs["body"]
-        self.assertIn("~/.local/bin/menaka-work open", body)
+        self.assertIn(f"~/.local/bin/menaka-work open https://… --job {job}", body)
+        self.assertNotIn("vps-open", body)
         self.assertNotIn("public-open", body)
         self.assertNotIn("preview_open", body)
         duplicate = await d.work(self.r, dict(args, kind="browser"))

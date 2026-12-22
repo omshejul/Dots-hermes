@@ -1106,6 +1106,7 @@ class DotsAdapter(BasePlatformAdapter):
             self.reminders = Reminders(self, runner, get_hermes_home())
             self._reminder_loop = asyncio.create_task(self.reminders.run())
             from . import delegation
+            self._live_browser = delegation.LiveBrowser(self.reminders)
             self._work_loop = asyncio.create_task(delegation.returns(self.reminders))
             from . import followups
             self._followup_loop = asyncio.create_task(followups.run(self.reminders))
@@ -1132,6 +1133,9 @@ class DotsAdapter(BasePlatformAdapter):
         self._end_work()
         if getattr(self, "_work_loop", None):
             self._work_loop.cancel()
+        if getattr(self, "_live_browser", None):
+            await self._live_browser.shutdown()
+            self._live_browser = None
         if getattr(self, "places", None):
             self.places.close()
         if getattr(self, "_reminder_loop", None):
@@ -1244,6 +1248,8 @@ class DotsAdapter(BasePlatformAdapter):
                 await self._on_frame(frame, ws)
         finally:
             self._clients.pop(ws, None)
+            if getattr(self, "_live_browser", None):
+                await self._live_browser.presence(ws)
             if getattr(self, "places", None):
                 self.places.disconnected(ws)
             logger.info("[%s] App disconnected (%d open)", self.name, len(self._clients))
@@ -1389,6 +1395,12 @@ class DotsAdapter(BasePlatformAdapter):
                         await self._push({"type": "read", "id": message_id}, ws)
             if self._clients[ws]["profile_reminders"] and hasattr(self, "reminders"):
                 await self._push(self.reminders.profile(), ws)
+            if getattr(self, "_live_browser", None):
+                self._clients[ws]["browser_live"] = frame.get("browser_live") is True
+                await self._live_browser.presence(ws)
+        elif kind in ("browser_watch", "browser_input"):
+            if getattr(self, "_live_browser", None):
+                await self._live_browser.receive(ws, frame)
         elif kind == "notification_card":
             client = self._clients.get(ws, {})
             ref, ident, seq, chat = (frame.get(k) for k in ("ref", "id", "seq", "chat"))
@@ -1585,6 +1597,8 @@ class DotsAdapter(BasePlatformAdapter):
             resolve_gateway_clarify(str(frame.get("clarify_id", "")), str(frame.get("response", "")))
         elif kind == "presence":
             self._clients[ws]["foreground"] = bool(frame.get("foreground"))
+            if getattr(self, "_live_browser", None):
+                await self._live_browser.presence(ws)
         elif kind == "push_token":
             if self._clients[ws].get("web") is None:  # FCM tokens are the phone's business
                 self._push_sender.register(str(frame.get("token") or ""))

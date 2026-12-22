@@ -186,7 +186,15 @@ class GatewayChatRepository(
     /** Cet agent est celui affiché (voir [setShown]). */
     @Volatile private var shown = true
 
-    fun setShown(shown: Boolean) { this.shown = shown }
+    fun setShown(shown: Boolean) {
+        if (!shown) browser.stop()
+        this.shown = shown
+    }
+
+    internal val browser = LiveBrowserClient(enabled = { foreground && activeMainChat() }) { frame ->
+        !retired && config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL &&
+            socket?.send(frame) == true
+    }
     @Volatile private var pushToken: String? = null
 
     private val _screen = MutableStateFlow(ScreenState())
@@ -344,6 +352,7 @@ class GatewayChatRepository(
             return
         }
         requestedChat = null
+        if (chat != MAIN_CHAT) browser.stop()
         _activeChat.value = chat
         requestFirstPage(chat)
     }
@@ -358,6 +367,7 @@ class GatewayChatRepository(
     }
 
     override fun setRoom(dots: List<String>) {
+        if (dots.isNotEmpty()) browser.stop()
         val chat = _activeChat.value
         val known = _dots.value.mapTo(HashSet()) { it.id }
         updateChat(chat) { it.copy(room = dots.distinct().filter { id -> id in known && id != chat }) }
@@ -833,6 +843,10 @@ class GatewayChatRepository(
     }
 
     override fun setForeground(foreground: Boolean) {
+        if (!foreground) {
+            browser.stop()
+            browser.reset()
+        }
         this.foreground = foreground
         socket?.send(GatewayProtocol.presence(foreground))
     }
@@ -914,6 +928,7 @@ class GatewayChatRepository(
         reactionRetry?.cancel()
         socket?.close(1000, null)
         socket = null
+        browser.reset()
         cancelDownloads()
     }
 
@@ -936,6 +951,7 @@ class GatewayChatRepository(
             helloSentAt = SystemClock.elapsedRealtime()
             val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken)).put("revision", revision)
             if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
+                hello.put("browser_live", true)
                 hello.put("places", true).put("profile_reminders", true).put("device_info", true).put("drafts", true).put("one_time", true).put("chat_consent", true)
                 hello.put("routines", sharingRoutines()).put("timing", sharingTiming())
             }
@@ -952,8 +968,12 @@ class GatewayChatRepository(
             if (webSocket !== socket) return
             try {
                 val frame = JSONObject(text)
-                if (frame.optString("type") == "chat_search") chatSearch.receive(frame)
-                else if (frame.optString("type") == "device_request") deviceInfo(webSocket, frame)
+                val type = frame.optString("type")
+                if (type == "browser_active" || type == "browser_frame") {
+                    if (foreground && webSocket === socket && !retired &&
+                        config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) browser.receive(frame)
+                } else if (type == "chat_search") chatSearch.receive(frame)
+                else if (type == "device_request") deviceInfo(webSocket, frame)
                 else scope.launch(serial) {
                     if (webSocket !== socket || retired) return@launch
                     try {
@@ -996,6 +1016,7 @@ class GatewayChatRepository(
         consent?.result?.complete(false)
         DraftReview.pending.value?.takeIf { it.agent == localAgent }?.cancel()
         socket = null
+        browser.reset()
         cancelDownloads()
         receiptTimeout?.cancel()
         reactionRetry?.cancel()

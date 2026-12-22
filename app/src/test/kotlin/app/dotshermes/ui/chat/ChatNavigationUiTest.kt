@@ -75,6 +75,7 @@ class ChatNavigationUiTest {
         Notifications.requestedChat.value = null
     }
 
+    private var watchBrowser: (() -> Unit)? = null
     private fun open(onLoadOlder: () -> Unit = {}) {
         ui.setContent {
             val hidden by receipts.hidden.collectAsState()
@@ -88,7 +89,7 @@ class ChatNavigationUiTest {
                         ConnectionState.Connected("fixture", 4), DotAppearance(zenMode = true),
                         {}, { _, _ -> }, { _, _ -> }, { _, _ -> }, {},
                         VoiceControls(mutableStateOf(null), Playback(), { true }, {}, {}, {}, { _, _ -> }),
-                        canRead = true, onLoadOlder = onLoadOlder,
+                        canRead = true, onLoadOlder = onLoadOlder, onWatchBrowser = watchBrowser,
                         attachments = AttachmentControls(load = { id ->
                             if (id == "local-7") app.cacheDir.resolve("a.txt").apply { writeText("Opened content") }
                             else null
@@ -100,6 +101,14 @@ class ChatNavigationUiTest {
                 }
             }
         }
+    }
+
+    @Test fun zenModeOffersWatchBeforeTheFirstFrame() {
+        var opened = false
+        watchBrowser = { opened = true }
+        open()
+        ui.onNodeWithText("Watch the screen", substring = true).assertIsDisplayed().performClick()
+        ui.runOnIdle { assertTrue(opened) }
     }
 
     private fun click(label: String) = ui.onNodeWithContentDescription(label).performClick()
