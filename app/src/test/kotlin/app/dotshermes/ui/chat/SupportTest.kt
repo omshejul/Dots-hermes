@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import app.dotshermes.AppContainer
 import app.dotshermes.BuildConfig
 import app.dotshermes.data.AgentLink
+import app.dotshermes.data.gateway.GatewayProtocol
 import app.dotshermes.data.model.*
 import app.dotshermes.device.PhoneSend
 import app.dotshermes.device.supportPayload
@@ -125,8 +126,47 @@ class SupportTest {
         rule.onNodeWithText("Cancel").assertIsNotEnabled()
         rule.runOnIdle { receipt.complete("sent") }
         rule.onNodeWithText("Sent to Menaka", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Problem report sent", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Close").performClick()
         assertEquals(listOf(""), sent)
+    }
+
+    @Test fun definitelyUnavailableKeepsDraftForRetryAndNeverClaimsSuccessEarly() {
+        val attempts = mutableListOf<String>()
+        rule.setContent {
+            DotsTheme(DotAppearance().palette) {
+                SupportDialog(null, {}) {
+                    attempts += it
+                    if (attempts.size == 1) "unavailable" else "sent"
+                }
+            }
+        }
+        rule.onNodeWithText("What would you change?").performTextInput("Larger text")
+        rule.onNodeWithText("Send").performClick()
+        rule.onNodeWithText("Nothing was sent", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Larger text").assertExists()
+        rule.onNodeWithText("Change request sent", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Send").assertIsEnabled().performClick()
+        rule.onNodeWithText("Change request sent", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Send").assertDoesNotExist()
+        assertEquals(listOf("Larger text", "Larger text"), attempts)
+    }
+
+    @Test fun supportReceiptsUseTheExistingActionFeedInBothChatModes() {
+        val records = listOf("Change request sent", "Problem report sent").mapIndexed { index, label ->
+            val event = JSONObject().put("type", "action").put("chat", MAIN_CHAT)
+                .put("id", "action-support-$index").put("seq", index + 1).put("ts", 123456L + index)
+                .put("label", label).put("detail", "Details $index")
+            GatewayProtocol.toMessage(event)!!
+        }
+        for (zen in listOf(false, true)) {
+            val rows = buildChatRows(records, AgentActivity.Idle, zenMode = zen)
+            val receipts = rows.filterIsInstance<ChatRow.Action>()
+            assertEquals(listOf("Problem report sent", "Change request sent"), receipts.map { it.record.label })
+            assertEquals(listOf("Details 1", "Details 0"), receipts.map { it.record.detail })
+            assertTrue(rows.none { it is ChatRow.Bubble })
+            assertNull(rows.withUnread(setOf(1L, 2L)).divider)
+        }
     }
 
     @Test fun settingsRequiresTextAndKeepsItOnBusyOrOffline() {
@@ -160,6 +200,8 @@ class SupportTest {
         rule.onNodeWithText("Reconnect", substring = true).assertExists()
         rule.onNodeWithText("Send").performClick()
         rule.onNodeWithText("Couldn’t confirm", substring = true).assertExists()
+        rule.onNodeWithText("Larger text").assertIsDisplayed()
+        rule.onNodeWithText("Check your chat", substring = true).assertExists()
         rule.onNodeWithText("Send").assertDoesNotExist()
         assertEquals(List(3) { "Larger text" }, sent)
     }

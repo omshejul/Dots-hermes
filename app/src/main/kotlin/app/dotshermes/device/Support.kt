@@ -70,5 +70,5 @@ internal suspend fun sendSupport(context: Context, link: AgentLink, message: Cha
     if (!current()) return "offline"
     val frame = JSONObject().put("type", "support").put("payload", raw).put("proof", proof)
     // Dedicated, ref-matched one-shot request. Never enqueue as chat or retry on reconnect.
-    return QuickReply.request(link.id, frame, 35_000)?.optString("status") ?: "unknown"
+    return QuickReply.request(link.id, frame, 35_000, expected = link.config)?.optString("status") ?: "unknown"
 }

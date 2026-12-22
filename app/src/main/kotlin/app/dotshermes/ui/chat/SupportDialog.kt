@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,6 +20,7 @@ import kotlinx.coroutines.launch
 internal fun SupportDialog(preview: String?, onDismiss: () -> Unit, send: suspend (String) -> String) {
     val scope = rememberCoroutineScope()
     val problem = preview != null
+    val receipt = if (problem) "Problem report sent" else "Change request sent"
     var comment by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
@@ -54,14 +56,17 @@ internal fun SupportDialog(preview: String?, onDismiss: () -> Unit, send: suspen
                 }
                 result?.let {
                     Text(when (it) {
-                        "sent" -> "Sent to Menaka’s private technical thread for review."
+                        "sent" -> "Sent to Menaka’s technical thread. Tap “$receipt” in chat for details."
                         "busy" -> "The technical thread is busy. Nothing was sent. Try again later."
                         "offline" -> "Reconnect in your private chat to send this."
                         "unpaired" -> "Couldn’t verify this phone. Nothing was sent."
                         "invalid" -> "Check for passwords or codes and make sure the message is still available."
-                        "skipped" -> "Support is unavailable right now. Nothing was sent."
-                        else -> "Couldn’t confirm delivery. It may have been sent. Please don’t send it again."
+                        "skipped", "unavailable" -> "Nothing was sent. Try again later."
+                        else -> "Couldn’t confirm delivery. Check your chat for “$receipt” and don’t resend yet."
                     }, color = if (finished) Ink.Primary else MaterialTheme.colorScheme.error)
+                    if (it == "unknown" && comment.isNotBlank()) {
+                        SelectionContainer { Text(comment.trim(), color = Ink.Secondary) }
+                    }
                 }
             }
         },
@@ -78,7 +83,7 @@ internal fun SupportDialog(preview: String?, onDismiss: () -> Unit, send: suspen
                 scope.launch {
                     result = try {
                         when (val status = send(input)) {
-                            "sent", "busy", "offline", "unpaired", "invalid", "skipped" -> status
+                            "sent", "busy", "offline", "unpaired", "invalid", "skipped", "unavailable" -> status
                             else -> "unknown"
                         }
                     } catch (e: CancellationException) {

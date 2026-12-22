@@ -25,14 +25,15 @@ data class TurnSummary(
 )
 
 /**
- * Les derniers tours, du plus récent au plus ancien. Un tour = un message de l'utilisateur
- * (clé : son id distant, que le gateway reporte sur les outils et réponses comme `turn`).
+ * Recent user turns and confirmed support receipts, newest first. Keep receipt details
+ * in the private chat's tap-to-open record, never in the activity list.
  */
 fun summarizeTurns(messages: List<ChatMessage>, tools: List<ToolCall>, limit: Int = 12): List<TurnSummary> {
     val toolsByTurn = tools.filter { it.turn != null }.groupBy { it.turn!! }
     val answered = messages.filter { it.sender == Sender.Agent }.mapNotNullTo(HashSet()) { it.turn }
     return messages.asReversed()
-        .filter { it.sender == Sender.User }
+        .filter { it.sender == Sender.User ||
+            (it.content is MessageContent.Action && it.remoteId?.startsWith("action-support-") == true) }
         .take(limit)
         .map { message ->
             val key = message.remoteId ?: message.id
@@ -67,6 +68,7 @@ fun currentTurnTools(messages: List<ChatMessage>, tools: List<ToolCall>, busy: B
 fun isBrowsingNow(currentTools: List<ToolCall>): Boolean = currentTools.lastOrNull()?.kind == ToolKind.Web
 
 private fun requestLabel(content: MessageContent): String = when (content) {
+    is MessageContent.Action -> content.label
     is MessageContent.Text -> content.text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim()
     is MessageContent.Voice -> content.transcript?.let { "🎙️ $it" }.orEmpty()
     is MessageContent.File -> content.caption.ifBlank { "📎 ${content.name}" }

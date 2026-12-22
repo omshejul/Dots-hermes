@@ -50,6 +50,25 @@ class TurnSummariesTest {
     }
 
     @Test
+    fun `confirmed support receipts appear in Recent without creating turns or exposing details`() {
+        fun receipt(id: String, label: String, min: Long) = ChatMessage(
+            id, Sender.Agent, MessageContent.Action(label, "Private comment"), t0.plusSeconds(min * 60), remoteId = id,
+        )
+        val messages = listOf(
+            user("a", MessageContent.Text("First question"), 0),
+            receipt("action-support-1", "Change request sent", 1),
+            receipt("action-other", "Change request sent", 2),
+            ChatMessage("action-support-2", Sender.Agent, MessageContent.Text("Problem report sent"), t0.plusSeconds(150)),
+            receipt("action-support-3", "Problem report sent", 3),
+        )
+        val recent = summarizeTurns(messages, emptyList())
+        assertEquals(listOf("Problem report sent", "Change request sent", "First question"), recent.map { it.request })
+        assertEquals(listOf("action-support-3", "action-support-1"), summarizeTurns(messages, emptyList(), 2).map { it.id })
+        assertFalse(recent.last().answered)
+        assertEquals(t0.plusSeconds(180), recent.first().at)
+    }
+
+    @Test
     fun `a voice note without transcript leaves the label to the screen`() {
         val turns = summarizeTurns(listOf(user("a", MessageContent.Voice(3000, emptyList()), 0)), emptyList())
         assertEquals("", turns.single().request)
