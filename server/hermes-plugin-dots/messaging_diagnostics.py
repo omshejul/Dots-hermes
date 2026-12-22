@@ -1,7 +1,9 @@
 """Private technical requests and best-effort, code-only protocol evidence."""
 import asyncio
 import fcntl
+import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -33,6 +35,9 @@ def _selected(history, uid):
     if kind == "voice":
         return "Voice message"
     if kind is None:
+        call = event.get("audio_call")
+        if isinstance(call, dict) and event["role"] == "agent" and event.get("final") is True:
+            return "Missed audio call" if call.get("missed") is True else "Audio call"
         # Reply and reminder quotes can contain another message. Match the exact phone preview.
         lines = event.get("text", "").split("\n")
         return "\n".join(line for line in lines if not line.lstrip().startswith(">")).strip()[:1200]
@@ -68,18 +73,31 @@ async def support(adapter, frame, ws):
         if (set(data) != fields or not isinstance(data["comment"], str) or len(data["comment"]) > 1000
                 or adapter._token in data["comment"] or adapter._token in data.get("message", "")):
             raise ValueError
+        status = "unknown"  # Only the broker can confirm it stopped before dispatch.
         result = await asyncio.to_thread(technical_request, dict(action="support", payload=raw, proof=proof))
         value = result.get("status")
-        status = value if value in ("sent", "busy", "invalid", "skipped") else "unknown"
+        if value in ("sent", "busy", "invalid", "skipped", "unavailable"):
+            status = value
     except (ValueError, KeyError, AttributeError, TypeError, RecursionError):
         pass
-    if status == "sent" and hasattr(adapter, "reminders"):
-        import hashlib
-        problem = data["action"] == "problem"
-        await adapter.reminders.confirmed("Problem reported" if problem else "Change requested",
-            data["comment"].strip() or "You sent the selected message for review.",
-            "support-" + hashlib.sha256(raw.encode()).hexdigest())
-    await adapter._push(dict(type="mobile_result", ref=ref, status=status), ws)
+    # A slow feed broadcast must not delay the phone's receipt. A disconnected
+    # phone still needs its confirmation in history on reconnect.
+    try:
+        await adapter._push(dict(type="mobile_result", ref=ref, status=status), ws)
+    finally:
+        if status == "sent" and hasattr(adapter, "reminders"):
+            receipt = result.get("id")
+            if not isinstance(receipt, str) or not re.fullmatch("[a-f0-9]{64}", receipt):
+                receipt = hashlib.sha256(raw.encode()).hexdigest()  # Legacy broker.
+            label = "Problem report sent" if data["action"] == "problem" else "Change request sent"
+            # Android accepts 600 UTF-16 units, even when every character is an emoji.
+            detail = data["comment"].strip() or "You sent the selected message for review."
+            if len(detail) > 300:
+                detail = detail[:299] + "…"
+            try:
+                await adapter.reminders.confirmed(label, detail, "support-" + receipt)
+            except Exception:
+                logging.getLogger(__name__).warning("Could not record support confirmation")
 
 
 def report(code: str) -> None:
@@ -152,4 +170,5 @@ def technical_request(args):
                 return {k: reply[k] for k in ("status", "id", "advice") if k in reply}
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         pass
-    return {"status": "unavailable"}
+    # Missing subprocess output does not establish whether the request was sent.
+    return {"status": "unknown" if args.get("action") == "support" else "unavailable"}

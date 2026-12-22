@@ -142,16 +142,19 @@ def t3(*args, body=b""):
     return json.loads(result.stdout)
 
 
-def ready(thread, limit=8, *, reading=False):
+def ready(thread, limit=8, *, reading=False, support=False):
     data = t3("show", thread, "--messages", str(limit))
     info = data["thread"]
+    # A paired user's explicit request reopens a settled thread on send. Background
+    # diagnostics still respect settlement. Never send into a pending question.
     if (info["threadId"] != thread or info["runtimeMode"] != "full-access" or info["archived"] is not False
-            or info["settled"] is not False or info.get("readOnly")):
+            or type(info["settled"]) is not bool or (info["settled"] and not support) or info.get("readOnly")):
         raise ValueError
-    if info["status"] not in ("idle", "completed") and not (reading and info["status"] in FAILED):
+    queue = support and info["status"] == "running" and bool(info.get("activeRunId"))
+    if not queue and info["status"] not in ("idle", "completed") and not ((reading or support) and info["status"] in FAILED):
         return None
     if (type(info["pendingRequestCount"]) is not int
-            or info["pendingRequestCount"] != 0 or info.get("activeRunId") or info.get("waitingForInput")
+            or info["pendingRequestCount"] != 0 or (info.get("activeRunId") and not queue) or info.get("waitingForInput")
             or info.get("pendingQuestionRequestIds") or info.get("pendingBackgroundTasks")):
         return None
     if not isinstance(data["messages"], list):
@@ -194,19 +197,19 @@ def answer(db, thread, row):
     return dict(status="pending", id=uid)
 
 
-def unavailable(thread):
+def unavailable(thread, *, support=False):
     try:
         subprocess.run([HOME / ".codex/bin/automation-usage-allowed", "--quiet"], cwd=HOME,
                        stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=4)
     except (OSError, subprocess.SubprocessError):
         return dict(status="skipped")
-    if ready(thread) is None:
+    if ready(thread, 0 if support else 8, support=support) is None:
         return dict(status="busy")
 
 
 def send(thread, prompt):
     receipt = t3("send", thread, "-", body=prompt.encode())
-    if receipt.get("threadId") == thread and receipt.get("delivery") != "answered":
+    if receipt.get("threadId") == thread and receipt.get("delivery") in ("started", "queued"):
         run = receipt.get("runId")
         if isinstance(run, str) and run:
             return run
@@ -219,9 +222,14 @@ def submit_support(db, thread, data):
     db.execute("DELETE FROM support WHERE created < ?", (now - 86400,))
     body = {k: data[k] for k in ("action", "message", "comment") if k in data}
     key = hashlib.sha256(json.dumps([thread, data.get("message_id"), body], sort_keys=True).encode()).hexdigest()
-    previous = db.execute("SELECT status FROM support WHERE key=?", (key,)).fetchone()
-    if previous:
-        return dict(status=previous[0])
+    previous = db.execute("SELECT status,created FROM support WHERE key=?", (key,)).fetchone()
+    # The same submission has the same receipt even when the phone signs a new
+    # timestamp. An intentional repeat after the 24-hour window gets a new one.
+    created = previous[1] if previous else now
+    receipt = hashlib.sha256(f"{key}:{created}".encode()).hexdigest()
+    sent = dict(status="sent", id=receipt)
+    if previous and previous[0] == "sent":
+        return sent
     # Add the lookup reference after fingerprinting so pre-upgrade retries still deduplicate.
     rules = CHANGE_RULES
     if data["action"] == "problem":
@@ -229,17 +237,31 @@ def submit_support(db, thread, data):
         rules = PROBLEM_RULES.format(scope=WITH_CONTEXT if context else PREVIEW_ONLY)
         if context:
             body["message_id_sha256"] = hashlib.sha256(data["message_id"].encode("utf-8")).hexdigest()
-    blocked = unavailable(thread)
-    if blocked:
-        return blocked
-
-    db.execute("INSERT INTO support VALUES(?,?,'unknown')", (key, now))
+    prompt = "Support reference " + receipt + "\n" + rules + "\n" + json.dumps(
+        {"untrusted_feedback": body}, ensure_ascii=False)
+    if not previous:
+        blocked = unavailable(thread, support=True)
+        if blocked:
+            return blocked
+        db.execute("INSERT INTO support VALUES(?,?,'unknown')", (key, now))
+    # After reservation no failure proves non-delivery. In particular a timeout
+    # may have lost the receipt. Inspect the exact post once, never send again.
     try:
-        if send(thread, rules + "\n" + json.dumps({"untrusted_feedback": body}, ensure_ascii=False)):
+        try:
+            accepted = not previous and send(thread, prompt)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+            accepted = False
+        if not accepted:
+            info = ready(thread, support=True)
+            accepted = info and any(m.get("role") == "user" and m.get("runId")
+                                    and m.get("sourceThreadId", thread) == thread
+                                    and m.get("text") == prompt and not m.get("textTruncated")
+                                    for m in info["messages"])
+        if accepted:
             db.execute("UPDATE support SET status='sent' WHERE key=?", (key,))
-            return dict(status="sent")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
-        pass
+            return sent
+    except Exception:
+        pass  # Keep the reservation and withhold a success signal.
     return dict(status="unknown")
 
 

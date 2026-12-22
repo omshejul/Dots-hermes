@@ -138,6 +138,18 @@ class MessagingDiagnostics(unittest.TestCase):
 
 class TechnicalRequest(unittest.TestCase):
     @patch("subprocess.run")
+    def test_support_process_failure_is_not_proof_of_non_delivery(self, run):
+        request = dict(action="support", payload="synthetic", proof="a" * 64)
+        run.return_value.stdout = b'{"status":"unavailable"}'
+        self.assertEqual(diagnostics.technical_request(request), {"status": "unavailable"})
+        for output in (b"", b"{", b"{}", b'{"status":false}'):
+            run.return_value.stdout = output
+            self.assertEqual(diagnostics.technical_request(request), {"status": "unknown"})
+        for error in (subprocess.TimeoutExpired("synthetic", 28), subprocess.CalledProcessError(1, "synthetic")):
+            run.side_effect = error
+            self.assertEqual(diagnostics.technical_request(request), {"status": "unknown"})
+
+    @patch("subprocess.run")
     def test_direct_case_handler_and_reply_limits(self, run):
         args = {"action": "status", "id": "a" * 32}
         reply = dict(status="answered", id=args["id"], advice="Try a synthetic example.")
@@ -203,10 +215,54 @@ class PrivateSupport(unittest.IsolatedAsyncioTestCase):
             await self.send(bad)
             self.request.assert_not_called()
             self.assert_reply("invalid")
-        for status in ("busy", "skipped", "unavailable", "answered"):
+        self.adapter.reminders = SimpleNamespace(confirmed=AsyncMock())
+        for status in ("busy", "skipped", "unavailable", "invalid", "unknown", "answered"):
             self.request.return_value = dict(status=status, advice="private")
             await self.send(change)
-            self.assert_reply(status if status in ("busy", "skipped") else "unknown")
+            self.assert_reply(status if status != "answered" else "unknown")
+        self.adapter.reminders.confirmed.assert_not_awaited()
+
+    async def test_confirmed_change_uses_one_feed_key_per_delivery(self):
+        record = AsyncMock()
+        self.adapter.reminders = SimpleNamespace(confirmed=record)
+        change = dict(action="change", agent_id="app", chat="owner", comment="Larger buttons")
+        # A fresh phone timestamp and signature can still return the same broker receipt.
+        for ts, receipt in enumerate(("1" * 64, "1" * 64, "2" * 64)):
+            self.request.return_value = dict(status="sent", id=receipt)
+            await self.send(dict(change, ts=ts))
+            self.assert_reply("sent")
+            record.assert_awaited_with("Change request sent", change["comment"], "support-" + receipt)
+        await self.send(dict(change, ts=3, comment="🔊" * 350))
+        self.assertEqual(record.await_args.args[1], "🔊" * 299 + "…")
+
+    async def test_private_call_report_uses_phone_label_and_omits_summary_from_feed(self):
+        record = AsyncMock()
+        self.adapter.reminders = SimpleNamespace(confirmed=record)
+        self.event.update(role="agent", final=True, text="Audio call · 1:12",
+                          audio_call=dict(direction="outgoing", duration_s=72, summary="Private"))
+        await self.send(dict(self.data, message="Missed audio call"))
+        self.assert_reply("invalid")
+        await self.send(dict(self.data, message="Audio call"))
+        self.assert_reply("sent")
+        label, detail, key = record.await_args.args
+        self.assertEqual(label, "Problem report sent")
+        self.assertNotIn("Private", detail)
+        self.assertRegex(key, "^support-[a-f0-9]{64}$")  # Older broker without a receipt ID.
+
+    async def test_history_failure_cannot_swallow_the_receipt(self):
+        self.adapter.reminders = SimpleNamespace(confirmed=AsyncMock(side_effect=RuntimeError("offline")))
+        with self.assertLogs(diagnostics.__name__, level="WARNING"):
+            await self.send()
+        self.adapter.reminders.confirmed.assert_awaited_once()
+        self.assert_reply("sent")
+
+    async def test_lost_mobile_receipt_does_not_prevent_feed_confirmation(self):
+        record = AsyncMock()
+        self.adapter.reminders = SimpleNamespace(confirmed=record)
+        self.adapter._push.side_effect = ConnectionResetError()
+        with self.assertRaises(ConnectionResetError):
+            await self.send()
+        record.assert_awaited_once()
 
     async def test_reject_browser_wrong_context_stale_message_and_extra_fields(self):
         for changes in (dict(native=False), dict(web="web"), dict(foreground=False)):
