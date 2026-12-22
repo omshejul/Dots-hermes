@@ -261,8 +261,8 @@ def ready_after(db, now):
         SELECT (SELECT max(sent) FROM nudges WHERE sent BETWEEN ? AND ?),
                (SELECT max(due) FROM tasks WHERE urgent=1 AND wake_span IS NOT NULL
                 AND wake_released=0 AND due BETWEEN ? AND ?),
-               (SELECT until FROM reminder_pause WHERE id=1)
-        """, (now-PACE, now, now-PACE, now)).fetchone()
+               (SELECT until FROM reminder_pause WHERE id=1 AND until BETWEEN ? AND ?)
+        """, (now-PACE, now, now-PACE, now, now, now+PACE)).fetchone()
     return max(last + PACE if last else 0, wake + PACE if wake else 0, pause or 0)
 
 
@@ -477,12 +477,16 @@ def schedule(db, now):
                          WHERE urgent=0 AND next IS NOT NULL ORDER BY next,rowid""")
     queue = [(after_sleep(max(floor, n if e else max(n, earliest))), -p, i, t, e, tries)
              for i, t, n, p, e, tries in rows]
-    queue.sort(key=lambda row: (max(now, row[0]), not row[4], row[1]))
+    # A private battery check may be discarded. Reserve time only once it
+    # actually sends, and prefer a requested reminder if both are ready.
+    checks = {key for key, in db.execute("SELECT task FROM planned WHERE source GLOB 'battery:*' AND task IS NOT NULL")}
+    queue.sort(key=lambda row: (max(now, row[0]), row[2] in checks, not row[4], row[1]))
     result = []
-    for at, *item in queue:
+    for at, priority, ident, title, explicit, tries in queue:
         slot = after_sleep(max(at, floor))
-        result.append((slot, *item))
-        floor = slot + PACE
+        result.append((slot, priority, ident, title, explicit, tries))
+        if ident not in checks:
+            floor = slot + PACE
     return result
 
 
