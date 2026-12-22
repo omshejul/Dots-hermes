@@ -30,6 +30,8 @@ def init(db):
         db.execute("ALTER TABLE followups ADD COLUMN since_seq INTEGER")
     if "call_number" not in columns:
         db.execute("ALTER TABLE followups ADD COLUMN call_number TEXT")
+    if "wake_hold" not in columns:
+        db.execute("ALTER TABLE followups ADD COLUMN wake_hold INTEGER NOT NULL DEFAULT 0")
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_check_per_topic ON followups(commitment)")
 
 
@@ -105,7 +107,7 @@ def save(db, args, now, *, source=None, commitment=None, cursor=None):
             VALUES(?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET source=excluded.source,message=excluded.message,
             second=excluded.second,phone_until=excluded.phone_until,due=excluded.due,
-            created=excluded.created,revision=excluded.revision,call_number=excluded.call_number""",
+            created=excluded.created,revision=excluded.revision,call_number=excluded.call_number,wake_hold=0""",
             (key, owner[0], message, second if mode == "both" else "", until, due, now, uuid.uuid4().hex, number))
     except Exception:
         db.execute("ROLLBACK TO save_followup")
@@ -115,8 +117,21 @@ def save(db, args, now, *, source=None, commitment=None, cursor=None):
     return dict(status="saved", id=key, mode=mode, at=iso(due), phone_until=iso(until))
 
 
+def _hold(db, now):
+    from .reminders import wake_until
+    until = wake_until(db, now)
+    # A timed check has only a 15 minute delivery window. Move it once when due
+    # during sleep. Leave phone-only expiries and checks scheduled later alone.
+    if until:
+        db.execute("""UPDATE followups SET due=?,wake_hold=1 WHERE due>? AND due!=?
+                      AND (due<=? OR wake_hold=1)""", (until, now-GAP, until, now))
+    else:
+        db.execute("UPDATE followups SET due=min(due,?),wake_hold=0 WHERE wake_hold=1", (now,))
+    return until
+
+
 def candidate(r, now, phone):
-    if r.busy():
+    if _hold(r.db, now) or r.busy():
         return None
     if phone:
         if not 8 <= datetime.fromtimestamp(now, IST).hour < 22:
@@ -225,6 +240,9 @@ async def deliver(r, row, phone):
     previous = r.hist.seq
     r.db.execute("BEGIN IMMEDIATE")
     try:
+        if _hold(r.db, now):
+            r.db.execute("COMMIT")
+            return False
         if phone and due:
             changed = r.db.execute("""UPDATE followups SET phone_until=0,message=?,second='',revision=?
                 WHERE revision=?""", (second or message, uuid.uuid4().hex, rev))

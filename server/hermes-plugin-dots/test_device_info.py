@@ -162,3 +162,43 @@ class DeviceInfo(IsolatedAsyncioTestCase):
             request.return_value = dict(status={"error": "sharing_off"})
             denied = await personal_tools.app.call_tool("get_device_info", {})
             self.assertIn("sharing_off", denied[0].text)
+
+    async def test_private_hints_are_projected_and_never_return_text_or_ids(self):
+        sections = ["activity", "sleep", "call_state", "notifications", "bluetooth"]
+        args = dict(tool="get_device_info", sections=sections)
+        self.assertIn("error", await self.bridge.call(args))
+        self.clients[self.phone].update(native=True, foreground=True)
+        self.adapter._rooms = {"owner": object()}
+        self.assertIn("error", await self.bridge.call(args))
+        self.adapter._rooms.clear()
+        values = dict(activity={"state":"walking","trail":"private"},
+                      sleep={"state":"asleep","last_sleep_start":"2026-12-21T18:00:00Z"},
+                      call_state={"state":"busy","number":"private"},
+                      notifications={"active":[dict(kind="delivery",package="org.example",age_minutes=8,text="private"),
+                                               dict(kind="untrusted",package="private",age_minutes=1)]},
+                      bluetooth={"enabled": True,"connected_kinds":["watch","private"],"address":"private"},
+                      screenshot_jpeg="private", usage={"private": True})
+        async def answer(frame, target):
+            self.bridge.receive(target, dict(ref=frame["ref"], type="device_result", result=values.copy()))
+        self.adapter._push = answer
+        result = await self.bridge.call(args)
+        self.assertEqual(set(result), set(sections))
+        self.assertNotIn("private", json.dumps(result))
+        self.assertEqual(result["call_state"], {"state":"busy"})
+        self.assertEqual(result["bluetooth"]["connected_kinds"], ["watch"])
+        self.assertEqual(result["notifications"]["active"], [dict(kind="delivery",package="org.example",age_minutes=8)])
+        self.assertEqual(result["sleep"], values["sleep"])
+        with patch.object(personal_tools, "_request", return_value=result) as request:
+            response = await personal_tools.app.call_tool("get_device_info", {"sections":sections})
+            self.assertEqual(json.loads(response[0].text), result)
+            request.assert_called_once_with(args)
+        response = await self.bridge.call(dict(tool="get_device_info", sections=["status"]))
+        self.assertFalse(set(response) & set(sections))
+
+    async def test_hint_request_cancelled_when_room_opens(self):
+        self.clients[self.phone].update(native=True)
+        async def answer(frame, target):
+            self.adapter._rooms = {"owner": object()}
+            self.bridge.receive(target, dict(ref=frame["ref"], type="device_result", result={"call_state":{"state":"busy"}}))
+        self.adapter._push = answer
+        self.assertIn("error", await self.bridge.call(dict(tool="get_device_info", sections=["call_state"])))

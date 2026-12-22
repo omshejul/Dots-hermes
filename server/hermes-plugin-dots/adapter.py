@@ -1339,6 +1339,7 @@ class DotsAdapter(BasePlatformAdapter):
         if kind in ("hello", "routine_access"):
             client = self._clients[ws]
             # Rotate on every change so an in-flight read cannot outlive consent.
+            client["timing"] = object() if client.get("native") and frame.get("timing") is True else None
             client["routines"] = object() if client.get("native") and frame.get("routines") is True else None
             if kind == "routine_access":
                 return
@@ -2637,6 +2638,8 @@ class DotsAdapter(BasePlatformAdapter):
         if kind == "reminder" and event_id.startswith("alarm-"):
             alarm = self._history.get(event_id)
             if alarm:
+                if alarm.get("wake_up"):
+                    data.update(wake_up="true", wake_released="true" if alarm.get("wake_released") else "false")
                 data.update(urgent="true", period=str(alarm.get("period",0)), checkin=alarm.get("checkin", ""), description=alarm.get("description", ""), at=str(alarm["at"]))
         elif kind == "reminder":
             event = self._history.get(event_id)

@@ -146,6 +146,28 @@ class PersonalToolsTest(unittest.TestCase):
             self.assertEqual(request.call_args.args[0]["checkin"], tools.checkin(**choices))
             self.assertFalse(request.call_args.args[0]["urgent"])
 
+    def test_wake_hold_and_early_release_survive_separate_tool_calls(self):
+        from reminders import stamp
+        now = stamp("2030-02-01T07:00")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tools, "HOME", Path(tmp)), patch("time.time", return_value=now):
+            folder = Path(tmp) / ".hermes/platforms/dots"
+            folder.mkdir(parents=True)
+            db = sqlite3.connect(folder / "history.db")
+            init(db)
+            db.commit()
+            db.close()
+            with self.assertRaises(ValueError):
+                tools.phone_reminder("add", "Wake", "now", wake_up=True)
+            alarm = tools.phone_reminder("add", "Wake", "2030-02-01T09:00", urgent=True, wake_up=True, sleep_from="now")
+            self.assertTrue(alarm["wake_up"])
+            self.assertEqual(stamp(alarm["sleep_from"]), now)
+            alert = tools.phone_reminder("add", "Keys", "2030-02-01T08:00")
+            self.assertEqual(alert["postponed_until"], alarm["at"])
+            self.assertEqual(tools.phone_reminder("awake"), {"updated":1})
+            current = {t["id"]: t for t in tools.phone_reminder("list")["tasks"]}
+            self.assertTrue(current[alarm["id"]]["wake_released"])
+            self.assertNotIn("postponed_until", current[alert["id"]])
+
 
 class TicketSourcesTest(unittest.TestCase):
     pdf = b"%PDF-1.7\nsynthetic\n%%EOF\n"

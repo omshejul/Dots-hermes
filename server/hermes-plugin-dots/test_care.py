@@ -64,6 +64,12 @@ class Care(IsolatedAsyncioTestCase):
             self.assertFalse(await care.prepare(self.r, True))
         self.reply.assert_not_called()
 
+    async def test_wake_window_prevents_night_check_even_on_an_unlock(self):
+        reminders.manage(self.db, dict(action="add", title="Morning", at="2030-01-01T08:00",
+                                       urgent=True, wake_up=True))
+        self.assertFalse(await care.prepare(self.r, True))
+        self.reply.assert_not_called()
+
     def test_day_and_context(self):
         self.assertTrue(care.available(self.r,self.now+36000,False,[]))
         self.rows.extend([dict(role="agent",type="message",personal_check=True,text="How was it?"),

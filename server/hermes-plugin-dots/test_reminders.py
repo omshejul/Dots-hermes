@@ -201,6 +201,110 @@ class Tests(IsolatedAsyncioTestCase):
         self.compose.assert_not_called()
         self.assertEqual("Reminder: Call mum", self.a._notify.call_args.args[-1])
 
+    def wake(self, **changes):
+        return r.manage(self.db, dict(dict(action="add", title="Get up", at="2030-02-01T10:30",
+                                           urgent=True, wake_up=True), **changes))
+
+    async def test_explicit_wake_holds_old_and_new_reminders_but_not_alarms(self):
+        first = self.add("First", explicit=True)
+        wake = self.wake()
+        self.assertEqual(self.wake(), dict(wake, status="matched"))
+        self.assertEqual(wake["sleep_from"], "2030-01-31T23:00:00+05:30")
+        second = self.add("Second", explicit=True)
+        self.assertEqual(second["postponed_until"], wake["at"])
+        tasks = {t["id"]: t for t in r.manage(self.db, {"action":"list"})["tasks"]}
+        self.assertEqual(tasks[first["id"]]["postponed_until"], wake["at"])
+        self.assertEqual(tasks[first["id"]]["at"], first["at"])
+        self.assertEqual(self.s.hint(), r.stamp(wake["at"])*1000)
+        alarm = self.wake(title="Urgent", wake_up=False, at="2030-02-01T09:02")
+        self.now += 120
+        await self.s.tick(True)
+        self.a._notify.assert_called_once_with("reminder", f"alarm-{alarm['id']}-{self.now}", "Urgent")
+        self.assertNotIn("wake_up", self.a._push.await_args.args[0])
+        self.now = r.stamp(wake["at"])
+        for _ in range(3):
+            await self.s.tick(False)
+        events = [c.args[0] for c in self.a._push.await_args_list]
+        self.assertTrue(events[1]["wake_up"])
+        self.assertCountEqual([e["text"] for e in events[2:]], ["Reminder: First", "Reminder: Second"])
+        self.assertEqual(self.s.hint(), 0)
+
+    async def test_early_wake_leaves_daily_alarm_intact_and_resets_next_night(self):
+        wake = self.wake(repeat="daily")
+        self.add(explicit=True)
+        await self.s.tick(False)
+        self.a._notify.assert_not_called()
+        self.assertEqual(r.manage(self.db, dict(action="awake")), {"updated":1})
+        self.assertEqual(r.manage(self.db, dict(action="awake")), {"updated":0})
+        self.assertIsNone(r.wake_until(self.db, self.now))
+        await self.s.tick(False)
+        self.a._notify.assert_called_once()
+        alarm, = self.s.profile()["items"]
+        self.assertTrue(alarm["wake_released"])
+        self.now = r.stamp(wake["at"])
+        await self.s.tick(False)
+        self.assertTrue(self.a._push.await_args.args[0]["wake_up"])
+        self.assertTrue(r.respond(self.db, self.a._notify.call_args.args[1], "done", self.now))
+        self.assertIsNone(r.wake_until(self.db, self.now))
+        alarm, = self.s.profile()["items"]
+        self.assertFalse(alarm["wake_released"])
+        self.assertEqual(r.wake_until(self.db, self.now+23*3600), self.now+86400)
+
+    def test_wake_recalculates_on_edit_and_cancel_and_survives_restart(self):
+        item = self.wake()
+        r.init(self.db)
+        later = "2030-02-01T11:00"
+        r.manage(self.db, dict(action="later", id=item["id"], at=later))
+        self.assertEqual(r.wake_until(self.db, self.now), r.stamp(later))
+        old, = self.s.profile()["items"]
+        old.pop("wake_up")
+        old.pop("wake_released")
+        sooner = self.now + 600
+        self.assertTrue(self.s.edit(dict(title=old["title"], original=old, time_ms=sooner*1000)))
+        self.assertEqual(r.wake_until(self.db, self.now), sooner)
+        r.manage(self.db, dict(action="cancel", id=item["id"]))
+        self.assertIsNone(r.wake_until(self.db, self.now))
+
+    async def test_distant_alarm_leaves_daytime_alone_and_explicit_nap_can_start_now(self):
+        wake = self.wake(at="2030-02-02T09:00")
+        self.add(explicit=True)
+        await self.s.tick(False)
+        self.a._notify.assert_called_once()
+        future = r.manage(self.db, dict(action="add", title="Morning keys", at="2030-02-02T08:00", explicit=True))
+        self.assertEqual(future["postponed_until"], wake["at"])
+        self.assertEqual(self.s.hint(), r.stamp(wake["at"])*1000)
+        self.now = r.stamp("2030-02-01T13:00")
+        nap = self.wake(at="2030-02-01T15:30", sleep_from="now")
+        self.assertEqual(r.stamp(nap["sleep_from"]), self.now)
+        self.assertEqual(r.wake_until(self.db, self.now), r.stamp(nap["at"]))
+        r.manage(self.db, dict(action="later", id=nap["id"], at="2030-02-01T16:00"))
+        self.assertEqual(r.wake_until(self.db, self.now), r.stamp("2030-02-01T16:00"))
+        self.assertIsNone(r.wake_until(self.db, self.now+4*3600))
+        self.assertEqual(r.wake_until(self.db, self.now+17*3600), r.stamp("2030-02-02T09:00"))
+
+    def test_wake_requires_explicit_alarm_and_bounded_sleep(self):
+        self.wake(wake_up=False)
+        self.assertIsNone(r.wake_until(self.db, self.now))
+        for change in (dict(urgent=False), dict(wake_up=False, sleep_from="now"),
+                       dict(sleep_from="2030-01-31T22:00"), dict(sleep_from="2030-02-01T10:31")):
+            with self.assertRaises(ValueError):
+                self.wake(**change)
+        self.assertTrue(self.wake()["wake_up"])
+        self.assertEqual(len(self.s.profile()["items"]), 1)
+
+    async def test_wake_request_during_composition_holds_pending_task(self):
+        self.add()
+        async def simulate(fn, *args):
+            if fn is self.compose:
+                self.wake()
+            return fn(*args)
+
+        with patch.object(asyncio, "to_thread", simulate):
+            await self.s.tick(True)
+        self.compose.assert_called_once()
+        self.a._notify.assert_not_called()
+        self.assertEqual(self.s.hint(), r.stamp("2030-02-01T10:30")*1000)
+
     async def test_evening_and_morning_do_not_force_retries(self):
         self.add()
         await self.s.tick(True)
@@ -369,6 +473,15 @@ class Tests(IsolatedAsyncioTestCase):
         r.manage(self.db, dict(action="list"))
         self.s.profile()
         self.assertEqual([("Daily alarm set",)], self.db.execute("SELECT label FROM chat_actions").fetchall())
+
+    def test_new_sharing_actions_accept_only_permission_names(self):
+        frame = dict(type="phone_action", id=str(r.uuid.uuid4()), ref="test", ts=self.now*1000,
+                     code="permissions", item="+share_call_state,+share_activity,-share_sleep,+share_notifications,-share_bluetooth")
+        self.assertFalse(r.phone_action(self.db, dict(frame, item="+share_call_state,private number")))
+        self.assertTrue(r.phone_action(self.db, frame))
+        detail, = self.db.execute("SELECT detail FROM chat_actions").fetchone()
+        for label in ("live call status", "activity sharing", "sleep estimates", "notification sharing", "Bluetooth connections"):
+            self.assertIn(label, detail)
 
     def test_done_never_follows_a_failed_or_repeated_tap(self):
         task = self.add(explicit=True)

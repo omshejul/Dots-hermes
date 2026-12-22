@@ -28,7 +28,7 @@ SCHEMA = {
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["list", "add", "done", "later", "cancel", "follow_up", "track"],
+                "enum": ["list", "add", "done", "later", "cancel", "follow_up", "track", "awake"],
             },
             "id": {"type": "string"},
             "title": {"type": "string"},
@@ -39,6 +39,8 @@ SCHEMA = {
             "mode": {"type": "string", "enum": ["phone_use","time","both","review","none"],
                      "description": "For track or follow_up. Use at for the timed check, or optional expiry for phone_use. Both allows an earlier phone check at least 15 minutes before at."},
             "urgent": {"type": "boolean", "default": False},
+            "wake_up": {"type": "boolean", "description": "Only for a requested wake-up alarm. Holds ordinary reminders during sleep. Use action awake when she says she's up early."},
+            "sleep_from": {"type": "string", "description": "Optional explicit bedtime for wake_up, ISO datetime or now, up to 12 hours before the alarm."},
             "repeat": {"type": "string", "enum": ["once", "daily", "weekly"]},
             "description": {"type": "string"},
             "question": {"type": "string", "description": "Optional with reply options on a reminder. Ask after Stop for an alarm. For both, use this as the second question if the phone check was sent."},
@@ -73,6 +75,10 @@ def init(db):
         db.execute("ALTER TABLE tasks ADD COLUMN checkin TEXT NOT NULL DEFAULT ''")
     if "description" not in columns:
         db.execute("ALTER TABLE tasks ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+    if "wake_span" not in columns:
+        db.execute("ALTER TABLE tasks ADD COLUMN wake_span INTEGER")
+    if "wake_released" not in columns:
+        db.execute("ALTER TABLE tasks ADD COLUMN wake_released INTEGER NOT NULL DEFAULT 0")
     commitments.init(db)
 
 
@@ -114,7 +120,7 @@ def advance(db, ident, due, period, now):
     # IST is fixed-offset. Always anchor to the scheduled time, never dismissal.
     step = period * 86400
     following = due + max(1, (now - due) // step + 1) * step
-    return db.execute("UPDATE tasks SET due=?,next=?,batch=NULL,tries=0 WHERE id=? AND due=? AND period=?",
+    return db.execute("UPDATE tasks SET due=?,next=?,batch=NULL,tries=0,wake_released=0 WHERE id=? AND due=? AND period=?",
                       (following, following, ident, due, period))
 
 
@@ -142,6 +148,8 @@ _ACCESS = {
     "notifications": "notifications", "alarms": "exact alarms", "mic": "microphone access",
     "sms": "SMS access", "share_status": "phone status sharing", "share_calls": "call reminder checks",
     "share_usage": "app usage sharing",
+    "share_activity": "activity sharing", "share_sleep": "sleep estimates", "share_call_state": "live call status",
+    "share_notifications": "notification sharing", "share_bluetooth": "Bluetooth connections",
     "share_screen": "screenshot requests", "share_location": "location sharing",
     "share_places": "saved place sharing", "share_background": "background device sharing",
 }
@@ -206,15 +214,61 @@ def _before(db, ident):
     return db.execute("SELECT title,due,urgent,period,explicit FROM tasks WHERE id=?", (ident,)).fetchone()
 
 
-def _task(ident, title, due, priority, explicit, urgent, description, period):
-    return dict(id=ident, title=title, at=datetime.fromtimestamp(due, IST).isoformat(),
+def _wake_start(due, span):
+    # NULL is a regular alarm. Zero follows the local clock on each occurrence.
+    if span:
+        return due - span
+    local = datetime.fromtimestamp(due, IST)
+    if local.hour >= 12:
+        return due - 90 * 60
+    return max(due - 12 * 3600, int(midnight(due).timestamp()) - 3600)
+
+
+def _wake_windows(db, now):
+    return [(ident, _wake_start(due, span), due) for ident, due, span in db.execute(
+        """SELECT id,due,wake_span FROM tasks WHERE urgent=1 AND batch IS NULL
+           AND wake_span IS NOT NULL AND wake_released=0 AND due>?""", (now,))]
+
+
+def _hold_until(windows, at):
+    return max((end for _, start, end in windows if start <= at < end), default=0)
+
+
+def _moved_span(db, ident, due, now):
+    # “Another hour” changes the end of this nap, not when it began.
+    for key, start, _ in _wake_windows(db, now):
+        if key == ident and start <= now and 0 < due - start <= 12 * 3600:
+            return due - start
+    return None
+
+
+def wake_until(db, now):
+    """End of the active sleep hold. Never infer a wake alarm from its title."""
+    return _hold_until(_wake_windows(db, now), now) or None
+
+
+def _task(ident, title, due, priority, explicit, urgent, description, period, span, released, *, windows, now):
+    item = dict(id=ident, title=title, at=followups.iso(due),
                 repeat={0:"once",1:"daily",7:"weekly"}[period], priority=priority,
                 urgent=bool(urgent), description=description, explicit=bool(explicit))
+    if urgent and span is not None:
+        item.update(wake_up=True, sleep_from=followups.iso(_wake_start(due, span)), wake_released=bool(released))
+    if not urgent and (until := _hold_until(windows, max(now, due))):
+        item.update(postponed_until=followups.iso(until))
+    return item
 
 
 def manage(db, args):
     action = args["action"]
     now = int(time.time())
+    wake = args.get("wake_up") is True
+    start = args.get("sleep_from")
+    if (start and not wake) or (wake and action not in ("add", "later")):
+        raise ValueError("Use sleep_from only with wake_up on a requested ringing alarm")
+    if action == "awake":
+        windows = [(key, end) for key, start, end in _wake_windows(db, now) if start <= now]
+        changed = db.executemany("UPDATE tasks SET wake_released=1 WHERE id=? AND due=? AND wake_released=0", windows)
+        return {"updated": changed.rowcount}
     if action == "track":
         return commitments.apply(db, args, now)
     if action == "follow_up":
@@ -240,14 +294,15 @@ def manage(db, args):
         return {"updated": 1}
     if action == "list":
         rollover(db, now)
+        windows = _wake_windows(db, now)
         return {
             "now": datetime.now(IST).isoformat(),
             "followups": followups.plans(db, now),
             "commitments": [commitments.public(item) for item in commitments.snapshot(db, now).values()],
             "tasks": [
-                dict(_task(*item), last_reminded=last)
+                dict(_task(*item, windows=windows, now=now), last_reminded=last)
                 for *item, last in db.execute(
-                    "SELECT id,title,due,priority,explicit,urgent,description,period,last FROM tasks WHERE next IS NOT NULL ORDER BY last DESC,due"
+                    "SELECT id,title,due,priority,explicit,urgent,description,period,wake_span,wake_released,last FROM tasks WHERE next IS NOT NULL ORDER BY last DESC,due"
                 )
             ],
         }
@@ -258,6 +313,19 @@ def manage(db, args):
         explicit = int(
             args.get("explicit", action == "later") is True and len(args["at"]) > 10
         )
+        span = None
+        if wake:
+            ringing = args.get("urgent") is True if action == "add" else db.execute(
+                "SELECT 1 FROM tasks WHERE id=? AND urgent=1", (args.get("id"),)).fetchone()
+            if not ringing or due <= now or len(args["at"]) <= 10:
+                raise ValueError("A wake-up needs a future ringing alarm")
+            span = 0
+            if start:
+                if start != "now" and len(start) <= 10:
+                    raise ValueError("Choose a bedtime or use now")
+                span = due - (now if start == "now" else stamp(start))
+                if not 0 < span <= 12 * 3600:
+                    raise ValueError("Choose a bedtime within 12 hours before waking")
     if action == "add":
         title = args["title"].strip()
         if not 0 < len(title) <= 120:
@@ -273,8 +341,8 @@ def manage(db, args):
                    (due=? OR (period>0 AND period=? AND (due-?) % (period*86400)=0))"""
         params = (title, due, period, due)
         saved = db.execute(
-            f"""INSERT INTO tasks(id,title,due,priority,explicit,next,urgent,description,checkin,period)
-                   SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE {match})""",
+            f"""INSERT INTO tasks(id,title,due,priority,explicit,next,urgent,description,checkin,period,wake_span)
+                   SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE {match})""",
             (
                 ident,
                 title,
@@ -282,7 +350,7 @@ def manage(db, args):
                 min(2, max(0, int(args.get("priority", 1)))),
                 int(urgent or explicit),
                 due, int(urgent), args.get("description", "").strip()[:500],
-                checkin(args.get("question"), args.get("options")), period,
+                checkin(args.get("question"), args.get("options")), period, span,
                 *params,
             ),
         ).rowcount
@@ -298,14 +366,18 @@ def manage(db, args):
                        AND (period!=? OR urgent!=1 OR explicit!=1 OR next IS NOT due)""",
                     (period, ident, period),
                 ).rowcount
+            if wake and existing_due == due:
+                saved |= db.execute("""UPDATE tasks SET wake_span=? WHERE id=? AND urgent=1
+                                       AND wake_span IS NULL AND batch IS NULL""", (span, ident)).rowcount
         if saved:
             _task_outcome(db, ident, action, previous)
         rollover(db, now)
         *item, scheduled = db.execute(
-            "SELECT id,title,due,priority,explicit,urgent,description,period,next IS NOT NULL FROM tasks WHERE id=?",
+            "SELECT id,title,due,priority,explicit,urgent,description,period,wake_span,wake_released,next IS NOT NULL FROM tasks WHERE id=?",
             (ident,),
         ).fetchone()
-        return dict(_task(*item), status="saved" if saved else "matched", scheduled=bool(scheduled))
+        return dict(_task(*item, windows=_wake_windows(db, now) if scheduled else (), now=now),
+                    status="saved" if saved else "matched", scheduled=bool(scheduled))
     previous = _before(db, args.get("id"))
     if action == "done":
         row = db.execute("SELECT due,period FROM tasks WHERE id=? AND period>0", (args["id"],)).fetchone()
@@ -319,9 +391,12 @@ def manage(db, args):
     if action in ("done", "cancel"):
         cur = db.execute("DELETE FROM tasks WHERE id=?", (args["id"],))
     elif action == "later":
+        if not start:
+            span = _moved_span(db, args["id"], due, now) or span
         cur = db.execute(
-            "UPDATE tasks SET next=?,due=?,explicit=?,batch=NULL,tries=0 WHERE id=?",
-            (due, due, explicit, args["id"]),
+            """UPDATE tasks SET next=?,due=?,explicit=?,batch=NULL,tries=0,wake_released=0,
+               wake_span=coalesce(?,wake_span) WHERE id=?""",
+            (due, due, explicit, span, args["id"]),
         )
         if cur.rowcount:
             commitments.defer(db, args["id"], due, now)
@@ -365,8 +440,13 @@ def schedule(db, now):
     earliest = max(start + 8 * 3600, (last or 0) + 7200)
     if (count or 0) >= 3 or max(now, earliest) >= start + 22 * 3600:
         earliest = start + 32 * 3600
+    windows = _wake_windows(db, now)
+
+    def delivery(at):
+        return _hold_until(windows, max(now, at)) or at
+
     return sorted(
-        (max(n, earliest) if not e else n, -p, i, t, e, tries)
+        (delivery(n if e else max(n, earliest)), -p, i, t, e, tries)
         for i, t, n, p, e, tries in db.execute(
             "SELECT id,title,next,priority,explicit,tries FROM tasks WHERE urgent=0 AND next IS NOT NULL"
         )
@@ -476,8 +556,12 @@ class Reminders:
             {"id": ident, "title": title, "next_ms": at * 1000, "exact": bool(explicit)}
             for at, _, ident, title, explicit, _ in schedule(self.db, int(time.time()))
         ]
-        for i,t,d,q,period in self.db.execute("SELECT id,title,due,checkin,period FROM tasks WHERE urgent=1"):
-            items.append(dict(id=i, title=t, next_ms=d*1000, exact=True, checkin=q, period=period))
+        for i,t,d,q,period,span,released in self.db.execute(
+                "SELECT id,title,due,checkin,period,wake_span,wake_released FROM tasks WHERE urgent=1"):
+            item = dict(id=i, title=t, next_ms=d*1000, exact=True, checkin=q, period=period)
+            if span is not None:
+                item.update(wake_up=True, wake_released=bool(released))
+            items.append(item)
         items = [item for item in items if item["id"] not in pending]
         for item in items:
             urgent, description = extra[item["id"]]
@@ -491,6 +575,8 @@ class Reminders:
         current = next((i for i in self.profile()["items"] if i["id"] == old.get("id")), None)
         if current and current.get("urgent"):
             old = {"checkin":current["checkin"], "period":current["period"], **old}
+            if current.get("wake_up"):
+                old = {"wake_up":True, "wake_released":current["wake_released"], **old}
         if not 0 < len(title) <= 120 or old != current:
             return False
         due = frame.get("time_ms")
@@ -510,8 +596,11 @@ class Reminders:
             cur = self.db.execute("UPDATE tasks SET title=?,description=?,period=? WHERE id=? AND title=?",
                                   (title, desc, period, old["id"], old["title"]))
         else:
-            cur = self.db.execute("UPDATE tasks SET title=?,description=?,period=?,urgent=?,next=?,due=?,explicit=1,batch=NULL,tries=0 WHERE id=? AND title=?",
-                                  (title, desc, period, urgent, due//1000, due//1000, old["id"], old["title"]))
+            span = _moved_span(self.db, old["id"], due // 1000, int(time.time())) if urgent else None
+            cur = self.db.execute("""UPDATE tasks SET title=?,description=?,period=?,urgent=?,next=?,due=?,
+                explicit=1,batch=NULL,tries=0,wake_released=0,wake_span=CASE WHEN ? THEN coalesce(?,wake_span) END
+                WHERE id=? AND title=?""", (title, desc, period, urgent, due//1000, due//1000,
+                                             urgent, span, old["id"], old["title"]))
         if cur.rowcount:
             if urgent:
                 self.db.execute("DELETE FROM commitments WHERE id=?", (old["id"],))
@@ -683,8 +772,9 @@ class Reminders:
             if not 0 <= now - sent <= 900:
                 with self._transaction():
                     self._discard_battery(ident)
-        for ident, title, desc, due, q, period in self.db.execute(
-            "SELECT id,title,description,due,checkin,period FROM tasks WHERE urgent=1 AND batch IS NULL AND due<=?", (now,)
+        for ident, title, desc, due, q, period, span, released in self.db.execute(
+            """SELECT id,title,description,due,checkin,period,wake_span,wake_released
+               FROM tasks WHERE urgent=1 AND batch IS NULL AND due<=?""", (now,)
         ).fetchall():
             if ident in pending:
                 continue
@@ -693,8 +783,9 @@ class Reminders:
                 if not self.db.execute("UPDATE tasks SET batch=?,last=? WHERE id=? AND due=? AND urgent=1 AND batch IS NULL",
                                        (batch, now, ident, due)).rowcount:
                     continue
+                wake = dict(wake_up=True, wake_released=bool(released)) if span is not None else {}
                 event = self.hist.add(dict(type="message", id=batch, role="agent", chat="owner", text=title,
-                                           ts=now*1000, final=True, reminder=True, urgent=True, description=desc, checkin=q, period=period, at=due*1000))
+                                           ts=now*1000, final=True, reminder=True, urgent=True, description=desc, checkin=q, period=period, at=due*1000, **wake))
             self.a._notify("reminder", batch, title)
             await self.a._push(dict(event, reminder_group=False))
         if self.busy():

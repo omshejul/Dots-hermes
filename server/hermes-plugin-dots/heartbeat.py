@@ -218,7 +218,7 @@ def _planner_output(raw, originals):
 async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     import yaml
     from .reminder_voice import isolated_reply
-    from .reminders import checkin, stamp, quiet_since
+    from .reminders import checkin, stamp, quiet_since, wake_until
     from .morning import notes
     from . import care, initiative, followups, commitments, delegation
     db = r.db
@@ -280,7 +280,26 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
                     eligible[src] = m["seq"]
     since = quiet_since(db, int(midnight(now).timestamp()))
     count, last = db.execute("SELECT sum(sent>=?),max(sent) FROM nudges WHERE casual=1", (since,)).fetchone()
-    can_nudge = not (pending or (count or 0) >= 3 or now-(last or 0) < 7200
+    seq = r.hist.seq
+    bridge = getattr(r.a, "places", None)
+    timing = bridge.phone_consent("timing") if hasattr(bridge, "phone_consent") else None
+    hints = {}
+    if timing:
+        from .place_bridge import TIMING
+        try:
+            response = await asyncio.wait_for(bridge.call(dict(tool="get_device_info", sections=list(TIMING))), 2)
+        except (TimeoutError, OSError, RuntimeError):
+            response = {}
+        if r.busy() or r.hist.seq != seq or bridge.phone_consent("timing") is not timing:
+            return
+        for key, known_states in TIMING.items():
+            value = response.get(key)
+            if isinstance(value, dict) and value.get("state") in known_states:
+                hints[key] = value["state"]
+    until = wake_until(db, now)
+    if until:
+        hints["wake_at"] = datetime.fromtimestamp(until, IST).isoformat()
+    can_nudge = not (pending or until or hints.get("call_state") == "busy" or hints.get("sleep") == "asleep" or (count or 0) >= 3 or now-(last or 0) < 7200
             or any(now-m.get("ts",0)/1000 < 180 for m in recent if m.get("type") == "message")
             or not 8 <= datetime.fromtimestamp(now, IST).hour < 22
             or any(start <= now < end for start,end in getattr(results.get("calendar"), "busy", [])))
@@ -340,8 +359,8 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
                     for m in recent if m.get("daily_note")][-3:]
         state["note_context"] = dict(previous=previous, response_windows=initiative.response_windows(recent, now))
 
-    seq = r.hist.seq
-    bridge = getattr(r.a, "places", None)
+    if hints:
+        state["phone_now"] = hints
     consent = bridge.routine_consent() if bridge else None
     routine_source = "routine:" + today.isoformat()
     battery_source = "battery:" + today.isoformat()
@@ -379,6 +398,7 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     def valid():
         return (not r.busy() and r.hist.seq == seq and (not team or (epoch == team.epoch
                 and "owner" not in getattr(r.a, "_rooms", {}) and getattr(r.a, "_running", True)))
+                and (not timing or bridge.phone_consent("timing") is timing)
                 and ("routines" not in state or bridge.routine_consent() is consent))
 
     model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
@@ -1048,7 +1068,9 @@ async def tick(r):
         seen.update(s.partition(":")[2] for s, in db.execute("SELECT source FROM decisions"))
     if not urgent_item and any(now - m.get("ts", 0)/1000 < 180 for m in recent if m.get("type") == "message"):
         return
-    from .reminders import quiet_since
+    from .reminders import quiet_since, wake_until
+    if not urgent_item and wake_until(db, now):
+        return
     count, last = db.execute("SELECT sum(sent>=?),max(sent) FROM nudges WHERE casual=1",
                              (quiet_since(db, int(midnight(now).timestamp())),)).fetchone()
     casual = ((count or 0) < 3 and now - (last or 0) >= 7200 and not any(

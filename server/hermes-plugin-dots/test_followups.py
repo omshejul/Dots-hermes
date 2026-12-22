@@ -155,6 +155,34 @@ class FollowUps(IsolatedAsyncioTestCase):
         await f.prepare(self.r, False)
         self.a._notify.assert_called_once()
 
+    async def test_timed_followup_waits_through_sleep_without_expiring(self):
+        self.save("both")
+        until = self.now + 3 * 3600
+        reminders.manage(self.db, dict(action="add", title="End nap", at=f.iso(until),
+                                       urgent=True, wake_up=True, sleep_from="now"))
+        self.now += 120
+        self.assertFalse(await f.prepare(self.r, True))
+        self.now += 2280
+        await f.prepare(self.r, False)
+        self.a._notify.assert_not_called()
+        self.assertEqual(f.plans(self.db, self.now)[0]["at"], f.iso(until))
+        self.now = until
+        await f.prepare(self.r, False)
+        await f.prepare(self.r, False)
+        self.a._notify.assert_called_once()
+
+    async def test_waking_early_releases_due_followup_only(self):
+        self.save("time")
+        reminders.manage(self.db, dict(action="add", title="End nap", at=f.iso(self.now+7200),
+                                       urgent=True, wake_up=True, sleep_from="now"))
+        self.now += 2400
+        await f.prepare(self.r, False)
+        self.a._notify.assert_not_called()
+        self.now += 1800
+        reminders.manage(self.db, dict(action="awake"))
+        await f.prepare(self.r, False)
+        self.a._notify.assert_called_once()
+
     async def test_cancel_does_not_touch_daily_alarm_or_replay_ticket(self):
         reminders.manage(self.db, dict(action="add", title="Ring", at=f.iso(self.now+3600),
                                        urgent=True, repeat="daily"))

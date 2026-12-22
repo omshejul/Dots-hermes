@@ -144,6 +144,40 @@ def routine_summary(result, focus):
     return dict(summary, window_days=30) if summary else {}
 
 
+TIMING = {"call_state": ("busy", "idle"), "sleep": ("asleep", "awake"),
+          "activity": ("walking", "running", "cycling", "in_vehicle", "still")}
+EXTRA = set(TIMING) | {"bluetooth", "notifications"}
+
+
+def phone_hint(key, data):
+    """Project only known, bounded values into a private tool reply."""
+    unknown = {"state": "unknown"}
+    if not isinstance(data, dict):
+        return unknown
+    if "error" in data:
+        error = data["error"]
+        return {"error": error if error in ("sharing_off", "open_menaka", "android_permission_required",
+                "android_notification_access_required", "notification_listener_unavailable",
+                "bluetooth_unavailable", "bluetooth_changed") else "unavailable"}
+    if key in TIMING:
+        state = data.get("state")
+        out = {"state": state} if state in TIMING[key] else unknown
+        for field in ("observed_at", "last_sleep_start", "last_sleep_end"):
+            if (field == "observed_at" or key == "sleep") and isinstance(value := data.get(field), str) and re.fullmatch(
+                    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z", value):
+                out[field] = value
+        return out
+    if key == "bluetooth" and isinstance(data.get("connected_kinds"), list) and type(data.get("enabled")) is bool:
+        return dict(enabled=data["enabled"], partial=data.get("partial") is not False, connected_kinds=[
+            x for x in ("car_audio", "headphones", "watch", "other") if x in data["connected_kinds"]])
+    if key == "notifications" and isinstance(data.get("active"), list):
+        return {"active": [{k: item[k] for k in ("kind", "package", "age_minutes")} for item in data["active"][:8]
+                if isinstance(item, dict) and item.get("kind") in ("cab_arrival","delivery","missed_call","payment","important")
+                and isinstance(item.get("package"), str) and re.fullmatch(r"[A-Za-z0-9_.]{1,120}", item["package"])
+                and type(item.get("age_minutes")) is int and 0 <= item["age_minutes"] <= 120]}
+    return unknown
+
+
 class PlaceBridge:
     def __init__(self, adapter):
         self.adapter = adapter
@@ -152,12 +186,15 @@ class PlaceBridge:
         self.draft_turn = None
 
     def routine_consent(self):
+        return self.phone_consent("routines")
+
+    def phone_consent(self, key):
         if "owner" in getattr(self.adapter, "_rooms", {}):
             return None
         phones = [c for ws, c in self.adapter._clients.items()
                   if c.get("web") is None and c.get("device_info") and not ws.closed]
         if len(phones) == 1 and phones[0].get("native"):
-            return phones[0].get("routines")
+            return phones[0].get(key)
 
     def owner_turn(self, ws, event_id):
         client = self.adapter._clients.get(ws, {})
@@ -320,6 +357,9 @@ class PlaceBridge:
         if args.get("tool") == "remind_now":
             return await self.adapter.reminders.immediate(args)
         device = args.get("tool") == "get_device_info"
+        extra = EXTRA.intersection(args.get("sections", [])) if device else set()
+        if extra and "owner" in getattr(self.adapter, "_rooms", {}):
+            return {"error": "Open Menaka's private chat."}
         routines = device and "routines" in args.get("sections", [])
         if routines:
             consent = self.routine_consent()
@@ -360,6 +400,8 @@ class PlaceBridge:
             if len(phones) != 1:
                 return {"error": "Open the updated Menaka chat on one phone and retry."}
             ws = phones[0]
+            if extra and not self.adapter._clients[ws].get("native"):
+                return {"error": "Paired Android phone required."}
         ref = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
         kind = "draft" if draft else "device" if device else "place"
@@ -409,6 +451,17 @@ class PlaceBridge:
                         return {"error": "Routine sharing changed."}
                     return {"routines": routine_summary(result, focus)}
                 result.pop("routines", None)
+                if extra and "owner" in getattr(self.adapter, "_rooms", {}):
+                    return {"error": "Phone session changed."}
+                for key in EXTRA:
+                    raw = result.pop(key, None)
+                    if key in extra and raw is not None:
+                        result[key] = phone_hint(key, raw)
+                if extra:
+                    allowed = set(args["sections"]) | {"checked_at", "error", "settings"}
+                    if "screen" in allowed:
+                        allowed.add("screenshot_jpeg")
+                    result = {key: value for key, value in result.items() if key in allowed}
                 if checking_call:
                     status = "unknown" if "owner" in getattr(self.adapter, "_rooms", {}) else call_status(result)
                     return {"calls": {"status": status}}

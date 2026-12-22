@@ -85,6 +85,26 @@ class Check(IsolatedAsyncioTestCase):
         await h.plan(self.r, {}, [], now)
         self.assertNotIn("routines", h.json.loads(reply.call_args.args[1]))
 
+    @patch.object(reminder_voice, "isolated_reply", return_value="{}")
+    async def test_timing_coarse_only_live_revocable_and_no_sleep_history(self, reply):
+        self.setup_planner()
+        token = object()
+        bridge = self.r.a.places = SimpleNamespace(routine_consent=lambda: None, phone_consent=Mock(return_value=token),
+            call=AsyncMock(return_value={"activity":{"state":"walking"}, "call_state":{"state":"busy","number":"private"},
+                "sleep":{"state":"asleep","last_sleep_start":"private"}, "notifications":{"active":["private"]}}))
+        await h.plan(self.r, {"calendar":[]}, [], self.now.timestamp())
+        payload = h.json.loads(reply.call_args.args[1])
+        self.assertEqual(set(bridge.call.call_args.args[0]["sections"]), {"activity","call_state","sleep"})
+        self.assertEqual(payload["phone_now"], dict(activity="walking", call_state="busy", sleep="asleep"))
+        self.assertNotIn("private", str(payload["phone_now"]))
+        self.assertFalse(payload["can_nudge"])
+        self.assertNotIn("note_context", payload)
+        self.assertNotIn("walking", "".join(self.db.iterdump()))
+        reply.reset_mock()
+        bridge.phone_consent.side_effect = [token, None]
+        await h.plan(self.r, {}, [], self.now.timestamp())
+        reply.assert_not_called()
+
     def test_short_keys_never_replace_evidence_or_human_text(self):
         chat, task, mail = [kind + ":" + h.key(kind) for kind in ("chat", "task", "gmail")]
         evidence = [["tomorrow", chat, task], ["today", "Menaka", "chat:1"]]
