@@ -18,6 +18,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -27,6 +29,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dotshermes.ui.DotAppearance
+import app.dotshermes.ui.chat.rememberChatConfirm
 import app.dotshermes.ui.chat.rememberChatTick
 import app.dotshermes.ui.displayName
 
@@ -36,6 +39,9 @@ internal fun ActiveCallScreen(
     onMute: () -> Unit, onEnd: () -> Unit, onSelect: (Int) -> Boolean,
 ) {
     val connected = state == null
+    // VoiceCall reports ready only after the microphone and playback track have started.
+    val confirm = rememberChatConfirm()
+    LaunchedEffect(connected) { if (connected) confirm() }
     val active = routes.active
     val hasPicker = routes.outputs.size > 2
     // A disappearing headset closes the picker, including its Back interception.
@@ -193,6 +199,7 @@ internal fun RowScope.CallControl(
     danger: Boolean = false, answer: Boolean = false, description: String? = null,
     toggle: Boolean = false, pending: Boolean = false, press: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     val tick = rememberChatTick()
     val color = when {
         danger -> Color(0xFFDB090F)
@@ -204,7 +211,10 @@ internal fun RowScope.CallControl(
     val action = if (toggle) Modifier.toggleable(value = active, enabled = enabled, role = Role.Switch) {
         tick()
         press()
-    } else Modifier.clickable(enabled = enabled, role = Role.Button) { tick(); press() }
+    } else Modifier.clickable(enabled = enabled, role = Role.Button) {
+        if (danger) haptics.performHapticFeedback(HapticFeedbackType.LongPress) else tick()
+        press()
+    }
     Column(Modifier.weight(1f).clip(RoundedCornerShape(30.dp)).then(action)
         .semantics {
             if (description != null) {

@@ -27,6 +27,7 @@ import app.dotshermes.places.ReminderEditor
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.chat.AttachmentViewer
 import app.dotshermes.ui.chat.fileIcon
+import app.dotshermes.ui.chat.rememberChatTick
 import app.dotshermes.ui.displayName
 import app.dotshermes.ui.theme.DotsTheme
 import app.dotshermes.ui.theme.ThemeMode
@@ -61,6 +62,7 @@ class ShareActivity : ComponentActivity() {
 
 @Composable
 internal fun SharePreview(name: String, review: ShareReview, close: () -> Unit) {
+    val tick = rememberChatTick()
     var preview by remember { mutableStateOf<ImportedFile?>(null) }
     ReminderEditor(
         onDismissRequest = { if (!review.sending) close() },
@@ -90,7 +92,7 @@ internal fun SharePreview(name: String, review: ShareReview, close: () -> Unit) 
         },
         dismissButton = { TextButton(onClick = close, enabled = !review.sending) { Text("Cancel") } },
         confirmButton = {
-            Button(onClick = review::send, enabled = review.canSend) {
+            Button(onClick = { tick(); review.send() }, enabled = review.canSend) {
                 Text(if (review.sending) "Sending…" else "Send")
             }
         },

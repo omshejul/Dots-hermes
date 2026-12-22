@@ -14,6 +14,9 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -47,6 +50,7 @@ class CameraCaptureTest {
     @get:Rule val rule = createComposeRule()
     private val app get() = RuntimeEnvironment.getApplication()
     private val sent = mutableListOf<Pair<Uri, String>>()
+    private val ticks = mutableListOf<HapticFeedbackType>()
     private var request = -1
     private var unavailable = false
     private var grantOnRequest = false
@@ -78,8 +82,11 @@ class CameraCaptureTest {
         else shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
         val owner = object : ActivityResultRegistryOwner { override val activityResultRegistry = registry }
         val restoration = StateRestorationTester(rule)
+        val haptics = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) { ticks += hapticFeedbackType }
+        }
         restoration.setContent {
-            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner, LocalHapticFeedback provides haptics) {
                 DotsTheme(DotAppearance().palette, dark = true) {
                     ChatScreen(ChatUiState(), ConnectionState.Connected("test", 0), DotAppearance(zenMode = zen),
                         { error("Sent as text") }, { _, _ -> }, { _, _ -> }, { _, _ -> }, {},
@@ -122,13 +129,16 @@ class CameraCaptureTest {
         rule.onNode(hasSetTextAction()).performTextInput("Look")
         launch()
         assertTrue(output.isFile)
+        ticks.clear()
         restore.emulateSavedInstanceStateRestore()
         result(true)
         rule.onNodeWithText("Photo").assertIsDisplayed()
         rule.onNode(hasSetTextAction()).assertTextEquals("Look").performTextInput(" here")
         assertTrue(sent.isEmpty())
+        assertTrue(ticks.isEmpty())
         val size = output.length()
         rule.onNodeWithContentDescription("Send").performClick()
+        assertEquals(listOf(HapticFeedbackType.TextHandleMove), ticks)
         assertEquals(uri to "Look here", sent.single())
         rule.onNode(hasSetTextAction()).assertTextEquals("")
         val imported = runBlocking { Attachments(app).import(uri) { fail() } }!!

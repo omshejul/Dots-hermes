@@ -278,11 +278,6 @@ fun ChatScreen(
             else prefs.edit().putString("draft-$agent", draft).apply()
         }
     }
-    LaunchedEffect(revision, agent, activeChat) {
-        if (activeChat == MAIN_CHAT && agent != null) {
-            draft = Dictation.takeDraft(context, agent!!, draft)
-        }
-    }
     var attachmentsOpen by remember(agent, activeChat) { mutableStateOf(false) }
     // Keep both the camera result and its review scoped to the conversation that opened it.
     var photo by key(agent, activeChat) { rememberSaveable { mutableStateOf<java.io.File?>(null) } }
@@ -415,6 +410,19 @@ fun ChatScreen(
         nav.browser == null && !selecting && nav.destination == null
 
     val visible = canRead && headerVisible
+    // Only a tap in this visible composer can earn a completion signal. Don't replay
+    // it when a saved transcript comes back after switching chats or resuming.
+    var awaitingTranscript by remember(agent, activeChat, visible) { mutableStateOf(false) }
+    val confirm = rememberChatConfirm()
+    LaunchedEffect(revision, agent, activeChat) {
+        if (activeChat == MAIN_CHAT && agent != null) {
+            val merged = Dictation.takeDraft(context, agent!!, draft)
+            val added = merged != draft
+            draft = merged
+            if (added && visible && awaitingTranscript) confirm()
+            if (added || phase == DictationPhase.Idle || phase == DictationPhase.Failed) awaitingTranscript = false
+        }
+    }
     val attention = remember(agent, activeChat) { PortraitAttention(scope) }
     val receiveExpressions = visible && activeChat == MAIN_CHAT && state.room.isEmpty() &&
         appearance.species == DotSpecies.Menaka
@@ -637,7 +645,7 @@ fun ChatScreen(
             }
             if (selecting) SelectionBar(nav, selection, receipts != null, Modifier.onSizeChanged { headerHeightPx = it.height })
             else ChatHeader(
-                state.agentName, state.activity, connection, appearance, onOpenAgent,
+                state.agentName, state.activity, connection, appearance, { tick(); onOpenAgent() },
                 onCall = if (activeChat == MAIN_CHAT && connection?.demo == false && voice.recording.value == null) ({
                     tick()
                     context.startActivity(app.dotshermes.voice.VoiceCallActivity.intent(context, agentId = agent))
@@ -738,12 +746,17 @@ fun ChatScreen(
                             draft = it
                         },
                         agentName = state.agentName,
-                        onSend = { if (file == null) submit(it) else sendPhoto(file) },
+                        onSend = {
+                            tick()
+                            if (file == null) submit(it) else sendPhoto(file)
+                        },
                         voice = voice,
                         phase = if (file == null) phase else DictationPhase.Idle,
                         canDictate = file == null && activeChat == MAIN_CHAT,
                         caption = file != null,
+                        onDictationTap = { tick(); awaitingTranscript = true },
                         onDiscard = {
+                            awaitingTranscript = false
                             if (phase == DictationPhase.Recording || phase == DictationPhase.Finishing) voice.onCancelRecording()
                             else agent?.let { Dictation.discard(context, it) }
                         },
@@ -823,6 +836,7 @@ fun ChatScreen(
         if (request == null || state.room.isNotEmpty()) {
             LaunchedEffect(target) { followUp = null }
         } else FollowUpDialog(action, target, request, dismiss = { followUp = null }) { done ->
+            tick()
             // A separate follow-up never inherits the draft, quote or a visible review.
             fun saved(ok: Boolean) {
                 done(ok)
@@ -1040,6 +1054,7 @@ private fun Composer(
     voice: VoiceControls,
     phase: DictationPhase,
     canDictate: Boolean,
+    onDictationTap: () -> Unit,
     onDiscard: () -> Unit,
     onRetry: () -> Unit,
     caption: Boolean = false,
@@ -1079,7 +1094,7 @@ private fun Composer(
             Column(
                 Modifier.weight(1f).shadow(3.dp, RoundedCornerShape(20.dp)).background(Ink.Fill),
             ) {
-                DictationHeader(phase, voice.recording, onDiscard, onRetry)
+                DictationHeader(phase, voice.recording, onDiscard) { onDictationTap(); onRetry() }
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = ComposerButtonSize)
                         .padding(start = 16.dp, end = if (canRecord || recording) 0.dp else 16.dp),
@@ -1130,6 +1145,7 @@ private fun Composer(
                                 Box(
                                     Modifier.size(ComposerButtonSize).clip(CircleShape)
                                         .clickable(enabled = target == phase, role = Role.Button) {
+                                            onDictationTap()
                                             if (stop) voice.onSendRecording() else startRecording()
                                         },
                                     contentAlignment = Alignment.Center,

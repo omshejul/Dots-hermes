@@ -62,6 +62,7 @@ internal fun ChatBrowser(
     search: ChatSearch? = null,
 ) {
     val filter = nav.browser ?: return
+    val tick = rememberChatTick()
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
@@ -185,7 +186,7 @@ internal fun ChatBrowser(
                 }
             }
             if (ai != null) {
-                SearchOptions(session, query, online, ::submit, refine = {
+                SearchOptions(session, query, online, submit = { tick(); submit() }, refine = {
                     session.previous = Refinement((session.previous.queries + query.trim()).takeLast(3),
                         ranked?.messages?.firstOrNull()?.seq)
                     edit("")

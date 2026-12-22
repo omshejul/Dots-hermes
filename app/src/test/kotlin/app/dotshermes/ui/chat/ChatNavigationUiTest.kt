@@ -4,11 +4,14 @@ import android.app.Application
 import android.app.DatePickerDialog
 import android.content.DialogInterface
 import android.content.ClipboardManager
+import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.compose.runtime.*
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -23,6 +26,8 @@ import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.theme.DotPalettes
 import app.dotshermes.ui.theme.DotsTheme
 import app.dotshermes.voice.Playback
+import app.dotshermes.voice.Dictation
+import app.dotshermes.voice.RecordingState
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -178,6 +183,70 @@ class ChatNavigationUiTest {
         expectTicks(1)
         ui.onNode(hasSetTextAction()).performTextInput("draft")
         expectTicks(0)
+        click("Send")
+        expectTicks(1)
+    }
+
+    @Test fun searchSettingsAndCallEachTickOnce() {
+        open()
+        click("Search chat")
+        expectTicks(1)
+        click("Close search")
+        ui.onNodeWithText("Menaka").performClick()
+        expectTicks(1)
+        click("Attachments and settings")
+        ui.onNodeWithText("Settings").performClick()
+        expectTicks(1)
+        click("Call Menaka")
+        expectTicks(1)
+    }
+
+    @Test fun dictationConfirmsOnlyOnceForTheCurrentVisibleRecording() {
+        val signals = mutableListOf<Int>()
+        val recording = mutableStateOf<RecordingState?>(null)
+        var visible by mutableStateOf(true)
+        val prefs = Dictation.prefs(app)
+        prefs.edit().putString("text-$agent", "Restored").apply()
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        ui.setContent {
+            val context = LocalView.current.context
+            val receiver = remember { object : View(context) {
+                override fun performHapticFeedback(effect: Int) = signals.add(effect)
+            }.also { android.widget.FrameLayout(context).addView(it) } }
+            CompositionLocalProvider(LocalView provides receiver, LocalHapticFeedback provides haptics) {
+                DotsTheme(DotPalettes.Sky) {
+                    ChatScreen(ChatUiState(), ConnectionState.Connected("test", 0), DotAppearance(),
+                        {}, { _, _ -> }, { _, _ -> }, { _, _ -> }, {},
+                        VoiceControls(recording, Playback(), { recording.value = RecordingState(owner = agent); true },
+                            { recording.value = recording.value?.copy(finishing = true) }, {}, {}, { _, _ -> }),
+                        canRead = visible)
+                }
+            }
+        }
+        val editor = ui.onNode(hasSetTextAction())
+        editor.assertTextEquals("Restored")
+        expectTicks(0)
+        fun record(text: String, background: Boolean) {
+            val file = java.io.File.createTempFile("speech", ".pcm", app.cacheDir)
+            click("Continue dictating")
+            expectTicks(1)
+            ui.runOnIdle { prefs.edit().putString("audio-$agent", file.name).apply() }
+            click("Stop and transcribe")
+            expectTicks(1)
+            if (background) ui.runOnIdle { visible = false }
+            ui.runOnIdle {
+                recording.value = null
+                Dictation.complete(app, agent, file, text)
+            }
+            ui.runOnIdle { visible = true; Dictation.change() }
+            expectTicks(0)
+        }
+        record("first", background = true)
+        editor.assertTextEquals("Restored first")
+        assertTrue(signals.isEmpty())
+        record("second", background = false)
+        editor.assertTextEquals("Restored first second")
+        assertEquals(listOf(HapticFeedbackConstants.CONFIRM), signals)
     }
 
     @Test fun checklistOnlyTicksWhenTheUserChangesIt() {

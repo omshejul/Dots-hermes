@@ -34,11 +34,12 @@ import kotlinx.coroutines.delay
 
 @Composable
 internal fun NavigationButtons(nav: ChatNavigation) {
+    val tick = rememberChatTick()
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        CircleIconButton(Icons.Rounded.Search, "Search chat", { nav.browser = ChatFilter.All },
+        CircleIconButton(Icons.Rounded.Search, "Search chat", { tick(); nav.browser = ChatFilter.All },
             Modifier.shadow(2.dp, CircleShape))
         if (nav.pins.isNotEmpty()) {
-            CircleIconButton(Icons.Rounded.PushPin, "Pinned messages", { nav.browser = ChatFilter.Pinned },
+            CircleIconButton(Icons.Rounded.PushPin, "Pinned messages", { tick(); nav.browser = ChatFilter.Pinned },
                 Modifier.shadow(2.dp, CircleShape))
         }
     }

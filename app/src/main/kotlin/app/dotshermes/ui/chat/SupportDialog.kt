@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun SupportDialog(preview: String?, onDismiss: () -> Unit, send: suspend (String) -> String) {
     val scope = rememberCoroutineScope()
+    val tick = rememberChatTick()
     val problem = preview != null
     val receipt = if (problem) "Problem report sent" else "Change request sent"
     var comment by remember { mutableStateOf("") }
@@ -77,6 +78,7 @@ internal fun SupportDialog(preview: String?, onDismiss: () -> Unit, send: suspen
             if (finished) TextButton(onClick = onDismiss) { Text("Close") }
             else TextButton(enabled = allowed, onClick = {
                 if (sending) return@TextButton
+                tick()
                 sending = true
                 result = null
                 val input = comment.trim()

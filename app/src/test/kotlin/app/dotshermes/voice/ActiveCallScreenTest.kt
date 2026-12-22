@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
+import android.view.HapticFeedbackConstants
 import androidx.compose.runtime.*
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -144,7 +145,7 @@ class ActiveCallScreenTest {
         ui.onNodeWithText("Bluetooth").performClick()
         ui.onNodeWithText("End").performClick()
         assertTrue(ended)
-        assertEquals(List(6) { HapticFeedbackType.TextHandleMove }, feedback)
+        assertEquals(List(5) { HapticFeedbackType.TextHandleMove } + HapticFeedbackType.LongPress, feedback)
     }
 
     @Config(qualifiers = "w320dp-h540dp-mdpi")
@@ -169,6 +170,26 @@ class ActiveCallScreenTest {
         ui.onNodeWithText("End").performClick()
         assertTrue(ended)
         assertEquals(1, feedback.size)
+    }
+
+    @Test fun successOnlyOnceWhenAudioIsReadyAndNeverOnConnectionFailure() {
+        val signals = mutableListOf<Int>()
+        status = "Connecting…"
+        ui.setContent {
+            val context = LocalView.current.context
+            val receiver = remember { object : View(context) {
+                override fun performHapticFeedback(effect: Int): Boolean = signals.add(effect)
+            } }
+            CompositionLocalProvider(LocalView provides receiver) {
+                ActiveCallScreen(DotAppearance(), status, 0, muted, routes, { muted = !muted }, {}, { false })
+            }
+        }
+        ui.runOnIdle { status = "Couldn’t connect" }
+        ui.runOnIdle { assertTrue(signals.isEmpty()); status = null }
+        ui.onNodeWithText("Mute").performClick()
+        ui.runOnIdle { routes = routes.copy(active = bluetooth) }
+        ui.runOnIdle { status = "Call ended" }
+        ui.runOnIdle { assertEquals(listOf(HapticFeedbackConstants.CONFIRM), signals) }
     }
 
     @Test fun onlyTemporaryProximityStopsCanKeepTheMicOpen() {

@@ -59,6 +59,7 @@ internal fun ComposerMenu(
     onAlbum: (List<Uri>) -> Unit,
     onCamera: (() -> Unit)?,
 ) {
+    val tick = rememberChatTick()
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
         if (it.size == 1) onAttach(it.first()) else if (it.isNotEmpty()) onAlbum(it)
     }
@@ -119,6 +120,7 @@ internal fun ComposerMenu(
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 66.dp)
                                 .clickable(enabled = expanded, role = Role.Button) {
+                                    tick()
                                     onExpandedChange(false)
                                     click()
                                 }.padding(horizontal = 22.dp, vertical = 8.dp),
