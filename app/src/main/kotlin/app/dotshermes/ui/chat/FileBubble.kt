@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -171,7 +172,8 @@ fun FileBubble(
         }
         if (excerpt != null) Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) { excerpt() }
         if (!attachment.isImage || attachment.caption.isNotBlank() || footer != null) {
-            Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 7.dp)) {
+            val inset = Modifier.padding(horizontal = 14.dp)
+            Column(inset) {
                 linkCards()
                 if (displayCaption.isNotBlank()) {
                     val caption = remember(displayCaption, fromUser, ink, palette.deep) {
@@ -180,9 +182,11 @@ fun FileBubble(
                     LinkText(caption, style = MaterialTheme.typography.bodyMedium, color = ink,
                         modifier = Modifier.padding(top = 6.dp))
                 }
-                if (inlineHtml && canExpand) HtmlFooter(footer, avoidJump) { fullScreen.value = true }
-                else footer?.invoke()
             }
+            val bottom = inset.padding(bottom = 7.dp)
+            if (inlineHtml && canExpand) Box(bottom) { HtmlFooter(footer, avoidJump) { fullScreen.value = true } }
+            else if (footer != null) BubbleFooter(footer, bottom)
+            else Spacer(Modifier.height(7.dp))
         }
     }
 }

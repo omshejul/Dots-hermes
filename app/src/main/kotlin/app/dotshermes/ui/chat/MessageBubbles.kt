@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -466,11 +467,17 @@ private fun TextBubble(
                         modifier = Modifier.clickable { pending = !expanded; expanded = !expanded }.padding(top = 10.dp, bottom = 4.dp, end = 12.dp))
                 }
                 if (html && copyCard != null) HtmlFooter(footer, avoidJump) { fullScreen.value = true }
-                else footer?.invoke()
             }
+            if (!html || copyCard == null) BubbleFooter(footer, Modifier.padding(horizontal = 14.dp))
         }
         if (reactions.isNotEmpty()) ReactionBadge(reactions)
     }
+}
+
+// Align against the bubble itself, even when the caption is shorter than the preview.
+@Composable
+internal fun ColumnScope.BubbleFooter(footer: (@Composable () -> Unit)?, modifier: Modifier = Modifier) {
+    if (footer != null) Box(modifier.align(AbsoluteAlignment.Right)) { footer() }
 }
 
 @Composable

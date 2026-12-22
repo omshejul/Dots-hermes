@@ -123,7 +123,7 @@ fun VoiceBubble(
                 Spacer(Modifier.width(10.dp))
                 Text(formatClock(remaining), style = MaterialTheme.typography.labelMedium, color = ink.copy(alpha = 0.85f))
             }
-            if (footer != null) Box(Modifier.padding(start = 8.dp)) { footer() }
+            BubbleFooter(footer, Modifier.padding(start = 8.dp))
         }
         AnimatedVisibility(visible = !voice.transcript.isNullOrBlank(), enter = expandVertically() + fadeIn()) {
             Text(

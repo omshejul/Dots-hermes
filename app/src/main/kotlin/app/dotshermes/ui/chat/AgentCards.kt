@@ -89,7 +89,7 @@ fun TaskCard(task: MessageContent.Task, modifier: Modifier = Modifier, footer: (
             modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
         )
         task.steps.forEach { StepRow(it) }
-        footer?.invoke()
+        BubbleFooter(footer)
     }
 }
 
@@ -157,7 +157,7 @@ fun ApprovalCard(approval: MessageContent.Approval, onAnswer: (Boolean) -> Unit,
                 ApprovalStatus.Declined -> StatusLine(Icons.Rounded.Cancel, stringResource(R.string.approval_declined), Ink.Secondary)
             }
         }
-        footer?.invoke()
+        BubbleFooter(footer)
     }
 }
 
@@ -187,7 +187,7 @@ fun ClarifyCard(clarify: MessageContent.Clarify, onAnswer: (String) -> Unit, mod
                 }
             }
         }
-        footer?.invoke()
+        BubbleFooter(footer)
     }
 }
 
@@ -228,6 +228,6 @@ fun TakeoverCard(takeover: MessageContent.Takeover, onTakeover: () -> Unit, modi
         } else {
             StatusLine(Icons.Rounded.CheckCircle, stringResource(R.string.takeover_resumed), Ink.Success)
         }
-        footer?.invoke()
+        BubbleFooter(footer)
     }
 }

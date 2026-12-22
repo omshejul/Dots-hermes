@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import app.dotshermes.AppContainer
+import app.dotshermes.R
 import app.dotshermes.data.AgentLink
 import app.dotshermes.data.gateway.LinkPreviews
 import app.dotshermes.data.gateway.previewLinks
@@ -235,10 +236,11 @@ class LinkCardsTest {
 
     @Test fun longSharedUrlStillRendersAboveItsShortCaptionAfterSending() {
         val target = "$url?tracking=" + "x".repeat(440)
-        val message = ChatMessage("shared", Sender.User, MessageContent.Text("$target\n\nSee this."), Instant.EPOCH)
+        val message = ChatMessage("shared", Sender.User, MessageContent.Text("$target\n\nSee this."), Instant.EPOCH,
+            delivery = Delivery.Read)
         ui.setContent {
             DotsTheme(DotAppearance().palette) {
-                MessageRow(0, ChatRow.Bubble(message, false, false, true, false), {}, {}, {},
+                MessageRow(0, ChatRow.Bubble(message, false, false, true, true), {}, {}, {},
                     replySource = null, agentName = "Menaka", nav = ChatNavigation(null, "owner"), onMenu = {}, onReply = {},
                     timeReveal = remember { TimestampReveal(scope, 60f) }, previews = previews)
             }
@@ -248,6 +250,11 @@ class LinkCardsTest {
         val card = ui.onNodeWithText("Report").fetchSemanticsNode().boundsInRoot
         val caption = ui.onNodeWithText("See this.", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertTrue("Preview $card should precede caption $caption", card.bottom <= caption.top)
+        val bubble = ui.onNodeWithText("See this.").fetchSemanticsNode().boundsInRoot
+        val receipt = ui.onNodeWithText(app.getString(R.string.receipt_read),
+            substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(bubble.right - 14f, receipt.right, 0.5f) // mdpi
+        assertTrue(receipt.top >= caption.bottom && receipt.bottom < bubble.bottom)
     }
 
     @Test fun mapsDraftFetchesPhotoAndDetailsBeforeSendAndSentCardReusesThem() {

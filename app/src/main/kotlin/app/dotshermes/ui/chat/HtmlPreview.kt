@@ -49,7 +49,7 @@ internal fun HtmlFooter(footer: (@Composable () -> Unit)?, avoidJump: Boolean, e
     // With the bubble's 14 dp inset this clears the floating 48 dp jump button by 6 dp.
     Row(Modifier.fillMaxWidth().padding(end = if (avoidJump) 40.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) { footer?.invoke() }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { footer?.invoke() }
         IconButton(onClick = expand, modifier = Modifier.size(48.dp)) {
             Box(Modifier.size(34.dp).background(Ink.Primary.copy(alpha = .08f), CircleShape),
                 contentAlignment = Alignment.Center) {

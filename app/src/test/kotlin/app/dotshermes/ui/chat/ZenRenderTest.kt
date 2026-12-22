@@ -501,7 +501,7 @@ class ZenRenderTest {
                 val pill = rule.onNodeWithText(text).getUnclippedBoundsInRoot()
                 val body = rule.onNodeWithText(text, useUnmergedTree = true).getUnclippedBoundsInRoot()
                 val footer = rule.onNodeWithText(label, useUnmergedTree = true).getUnclippedBoundsInRoot()
-                Assert.assertEquals(body.left, footer.left)
+                Assert.assertEquals(pill.right - 14.dp, footer.right)
                 Assert.assertTrue(footer.top >= body.bottom && footer.bottom < pill.bottom && footer.left > pill.left)
             }
             checkFooter("Perfect!", "$next · $read")
@@ -582,7 +582,8 @@ class ZenRenderTest {
         val times = messages.map { clock.format(java.util.Date.from(it.sentAt)) }
         val file = rule.onNodeWithText("Tickets.pdf").getUnclippedBoundsInRoot()
         val stamp = rule.onNodeWithText(times[0], useUnmergedTree = true).getUnclippedBoundsInRoot()
-        Assert.assertTrue(stamp.left > file.left && stamp.left < file.left + 20.dp && stamp.bottom < file.bottom)
+        Assert.assertEquals(file.right - 14.dp, stamp.right)
+        Assert.assertTrue(stamp.left > file.left && stamp.bottom < file.bottom)
         rule.onNodeWithText(times[1]).assertIsDisplayed()
         rule.onNodeWithText("${times[2]} · ${app.getString(R.string.receipt_read)}").assertIsDisplayed()
         captureView(view, "times-media")
