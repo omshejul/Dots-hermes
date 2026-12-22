@@ -472,6 +472,126 @@ class Tests(IsolatedAsyncioTestCase):
             self.assertEqual(self.s.a.heartbeat_schedule.interval(self.now),120)
             self.assertFalse(self.s.profile()["items"])
 
+    def test_ordinary_profile_retains_reply_choices_through_legacy_edit(self):
+        r.manage(self.db, dict(action="add", title="Keys", at="2030-02-01T11:30", explicit=True,
+                               question="Ready?", options=["Yes", "Later"]))
+        old, = self.s.profile()["items"]
+        prompt = old.pop("checkin")
+        self.assertEqual(json.loads(prompt)["options"], ["Yes", "Later"])
+        self.assertTrue(self.s.edit(dict(original=old, title="House keys", period=0)))
+        item, = self.s.profile()["items"]
+        self.assertEqual(item["checkin"], prompt)
+        self.assertFalse(self.s.edit(dict(original=dict(item, checkin=""), title="Stale")))
+
+    async def test_daily_chimes_keep_both_slots_through_conversion_delivery_and_done(self):
+        for clock in ("10:30", "21:30"):
+            args = dict(action="add", title="Tablets", at="2030-02-01T"+clock, repeat="daily",
+                        priority=2, description="Routine", question="All set?", options=["Done", "Later"])
+            alarm = r.manage(self.db, dict(args, urgent=True))
+            old = next(i for i in self.s.profile()["items"] if i["id"] == alarm["id"])
+            self.assertTrue(self.s.edit(dict(original=old, title=old["title"], urgent=False, period=1)))
+            self.assertEqual(r.manage(self.db, args), dict(alarm, status="matched", urgent=False))
+        for day in ("01", "02"):
+            for clock in ("10:30", "21:30"):
+                self.now = r.stamp(f"2030-02-{day}T{clock}") + 80
+                await self.s.tick(False)
+                r.init(self.db)
+                await self.s.tick(True)
+                event = self.a._push.await_args.args[0]
+                self.assertTrue(event["reminder"])
+                self.assertFalse(event.get("urgent") or event["id"].startswith("alarm-"))
+                self.assertEqual(event["text"], "Reminder: Tablets\nRoutine\nAll set?")
+                self.assertEqual(json.loads(event["checkin"])["options"], ["Done", "Later"])
+                plan, = r.followups.plans(self.db, self.now)
+                self.assertEqual(plan["title"], r.commitments.NEUTRAL_CHECK)
+                if clock == "10:30":
+                    self.assertTrue(r.respond(self.db, event["id"], "done", self.now))
+                    self.assertFalse(r.respond(self.db, event["id"], "done", self.now))
+                else:
+                    self.assertEqual(r.manage(self.db, dict(action="done", id=plan["commitment"])), {"updated": 1})
+                self.assertFalse(r.followups.plans(self.db, self.now))
+        self.assertEqual(self.a._notify.call_count, 4)
+        self.compose.assert_not_called()
+        items = self.s.profile()["items"]
+        self.assertEqual([i["next_ms"] for i in items],
+                         [r.stamp("2030-02-03T"+t)*1000 for t in ("10:30", "21:30")])
+        self.assertTrue(all(i["exact"] and not i["urgent"] and i["period"] == 1 for i in items))
+
+    def test_legacy_alarm_downgrade_preserves_repeat_unless_intentionally_changed(self):
+        for independent in (False, True):
+            task = r.manage(self.db, dict(action="add", title=f"Alarm {independent}",
+                                          at="2030-02-01T10:30", urgent=True, repeat="daily"))
+            old = next(i for i in self.s.profile()["items"] if i["id"] == task["id"])
+            edit = dict(original=old, title=old["title"], urgent=False, period=0)
+            if independent:
+                edit["independent_repeat"] = True
+            self.assertTrue(self.s.edit(edit))
+            current = next(i for i in self.s.profile()["items"] if i["id"] == task["id"])
+            self.assertFalse(current.get("urgent"))
+            self.assertEqual(current.get("period", 0), 0 if independent else 1)
+
+    async def test_sleep_spanning_two_slots_only_shows_the_latest_one(self):
+        self.wake(at="2030-02-01T22:00", sleep_from="2030-02-01T10:00")
+        for clock in ("10:30", "21:30"):
+            r.manage(self.db, dict(action="add", title="Tablets", description=clock,
+                                   at="2030-02-01T"+clock, repeat="daily"))
+        for clock in ("20:30", "21:30"):
+            self.now = r.stamp("2030-02-01T"+clock)
+            await self.s.tick(True)
+        self.a._notify.assert_not_called()
+        r.manage(self.db, dict(action="awake"))
+        for _ in range(2):
+            self.now += r.PACE
+            await self.s.tick(False)
+        self.a._notify.assert_called_once()
+        self.assertEqual(self.a._notify.call_args.args[-1], "Reminder: Tablets\n21:30")
+        self.assertEqual([i["next_ms"] for i in self.s.profile()["items"] if not i.get("urgent")],
+                         [r.stamp("2030-02-02T"+t)*1000 for t in ("10:30", "21:30")])
+
+    async def test_weekly_chime_waits_through_sleep_without_moving_the_series(self):
+        self.wake(at="2030-02-01T12:00", sleep_from="now")
+        args = dict(action="add", title="Practice", at="2030-02-01T09:10", repeat="weekly")
+        first = r.manage(self.db, args)
+        self.assertTrue(first["explicit"])
+        self.assertEqual(r.manage(self.db, dict(args, at="2030-02-08T09:10")), dict(first, status="matched"))
+        self.now = r.stamp("2030-02-01T11:45")
+        await self.s.tick(True)
+        self.a._notify.assert_not_called()
+        self.assertEqual(r.manage(self.db, dict(action="awake")), {"updated": 1})
+        self.now += r.PACE
+        await self.s.tick(False)
+        self.a._notify.assert_called_once()
+        item = next(i for i in self.s.profile()["items"] if i["id"] == first["id"])
+        self.assertEqual((item["period"], item["next_ms"]), (7, r.stamp("2030-02-08T09:10")*1000))
+        self.assertTrue(self.s.edit(dict(original=item, title="Weekly class", period=7)))
+        self.assertFalse(r.followups.plans(self.db, self.now))
+        self.now = r.stamp("2030-02-10T09:00")
+        item = next(i for i in self.s.profile()["items"] if i["id"] == first["id"])
+        self.assertEqual(item["next_ms"], r.stamp("2030-02-15T09:10")*1000)
+        self.assertTrue(self.s.edit(dict(original=item, title=item["title"], period=0, urgent=False)))
+        item = next(i for i in self.s.profile()["items"] if i["id"] == first["id"])
+        self.assertNotIn("period", item)
+
+    async def test_chime_retry_rolls_back_occurrence_and_rejects_repeating_voice_calls(self):
+        args = dict(action="add", title="Practice", at="2030-02-01T09:01", repeat="daily", explicit=True)
+        with self.assertRaises(ValueError):
+            r.manage(self.db, dict(args, voice_call=True))
+        task = r.manage(self.db, args)
+        with self.assertRaises(ValueError):
+            r.manage(self.db, dict(args, repeat="once", voice_call=True))
+        self.now += 60
+        with patch.object(self.hist, "add", side_effect=sqlite3.IntegrityError), self.assertRaises(sqlite3.IntegrityError):
+            await self.s.tick(False)
+        self.assertEqual(self.db.execute("SELECT id,next FROM tasks").fetchall(), [(task["id"], self.now)])
+        self.assertFalse(r.followups.plans(self.db, self.now))
+        await self.s.tick(False)
+        self.a._notify.assert_called_once()
+        r.manage(self.db, dict(action="cancel", id=task["id"]))
+        self.assertFalse(r.followups.plans(self.db, self.now))
+        self.assertFalse(self.s.profile()["items"])
+        self.assertEqual([row[0] for row in self.db.execute("SELECT label FROM chat_actions ORDER BY rowid")],
+                         ["Daily reminder set", "Recurring reminder cancelled"])
+
     async def test_twice_daily_dismiss_retry_and_cancel(self):
         for clock in ("10:30","21:30"):
             args = dict(action="add",title="Tablets",urgent=True,at="2030-02-01T"+clock)
@@ -658,6 +778,61 @@ class ReminderChat(IsolatedAsyncioTestCase):
         self.a._notify.assert_called_once_with("reminder", event["id"], event["text"])
         self.assertEqual(self.db.execute("SELECT * FROM chat_actions").fetchall(), [])
         self.assertEqual(self.s.hint(), 0)
+
+    async def test_snooze_moves_only_one_occurrence_of_a_daily_reminder(self):
+        task = r.manage(self.db, dict(action="add", at="2030-02-01T09:01", repeat="daily", **self.args))
+        self.now += 60
+        await self.s.tick(False)
+        batch = self.a._notify.call_args.args[1]
+        for _ in range(2):
+            self.assertTrue((await self.snooze(batch))["ok"])
+        r.init(self.db)
+        snoozed, series = self.s.profile()["items"]
+        self.assertEqual(snoozed["next_ms"], self.until)
+        self.assertNotIn("period", snoozed)
+        self.assertEqual((series["id"], series["period"], series["next_ms"]),
+                         (task["id"], 1, (self.now+86400)*1000))
+        self.assertFalse(r.followups.plans(self.db, self.now))
+        self.now = self.until // 1000
+        await self.s.tick(False)
+        await self.s.tick(False)
+        self.assertEqual(self.a._notify.call_count, 2)
+        self.assertEqual(self.s.profile()["items"], [series])
+        self.assertTrue(r.respond(self.db, self.a._notify.call_args.args[1], "done", self.now))
+        self.assertEqual(self.s.profile()["items"], [series])
+        self.assertFalse(r.followups.plans(self.db, self.now))
+
+    async def test_close_slots_keep_snooze_but_do_not_add_an_overlapping_check(self):
+        for clock in ("09:01", "10:01"):
+            r.manage(self.db, dict(action="add", at="2030-02-01T"+clock, repeat="daily", **self.args))
+        self.now += 60
+        await self.s.tick(False)
+        batch = self.a._notify.call_args.args[1]
+        r.followups.maintain(self.db, self.now)
+        self.assertFalse(r.followups.plans(self.db, self.now))
+        ident, = self.db.execute("SELECT id FROM tasks WHERE batch=?", (batch,)).fetchone()
+        self.assertEqual(r.manage(self.db, dict(action="later", id=ident, at="2030-02-01T10:01")), {"updated": 0})
+        for action in ("later", "tomorrow"):
+            self.assertFalse(r.respond(self.db, batch, action, self.now))
+        self.assertFalse((await self.snooze(batch, until=(self.now+3600)*1000))["ok"])
+        self.assertTrue((await self.snooze(batch))["ok"])
+        item = self.s.profile()["items"][0]
+        self.assertFalse(self.s.edit(dict(original=item, title=item["title"], time_ms=(self.now+3600)*1000)))
+        self.assertEqual(self.s.hint(), self.until)
+
+    async def test_late_track_replacement_preserves_fallback(self):
+        for clock in ("09:01", "13:01"):
+            r.manage(self.db, dict(action="add", at="2030-02-01T"+clock, repeat="daily", **self.args))
+        self.now += 60
+        await self.s.tick(False)
+        plan, = r.followups.plans(self.db, self.now)
+        self.hist.add(dict(type="message", chat="owner", role="user", id="u", text="Later", ts=self.now*1000))
+        args = dict(action="track", id=plan["commitment"], mode="time", question="Found the keys?")
+        with self.assertRaisesRegex(ValueError, "before the next reminder"):
+            r.manage(self.db, dict(args, at="2030-02-01T13:01"))
+        self.assertEqual(r.followups.plans(self.db, self.now), [plan])
+        result = r.manage(self.db, dict(args, at="2030-02-01T12:00"))
+        self.assertEqual(r.stamp(result["follow_up"]["at"]), r.stamp("2030-02-01T12:00"))
 
     async def test_timed_snooze_retries_keep_one_linked_reply_and_one_alert(self):
         task = r.manage(self.db, dict(action="add", at="2030-02-01T09:00", explicit=True, **self.args))

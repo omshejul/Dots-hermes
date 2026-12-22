@@ -40,7 +40,7 @@ SCHEMA = {
             "mode": {"type": "string", "enum": ["phone_use","time","both","review","none"],
                      "description": "For track or follow_up. Use at for the timed check, or optional expiry for phone_use. Both allows an earlier phone check at least 15 minutes before at."},
             "voice_call": {"type": "boolean", "description": "One-off in-app voice call to the owner only, using add without urgent."},
-            "urgent": {"type": "boolean", "default": False},
+            "urgent": {"type": "boolean", "default": False, "description": "Leave false for routine alerts, including daily and weekly repeats. Ring only for requested alarms or truly time-critical events."},
             "wake_up": {"type": "boolean", "description": "Only for a requested wake-up alarm. Holds ordinary reminders during sleep. Use action awake when she says she's up early."},
             "sleep_from": {"type": "string", "description": "Optional explicit bedtime for wake_up, ISO datetime or now, up to 12 hours before the alarm."},
             "repeat": {"type": "string", "enum": ["once", "daily", "weekly"]},
@@ -104,8 +104,8 @@ def reminder_text(body, description, prompt):
     return body
 
 
-def _one_shot(db, title, due, description, prompt):
-    ident = uuid.uuid4().hex[:16]
+def _one_shot(db, title, due, description, prompt, *, ident=None):
+    ident = ident or uuid.uuid4().hex[:16]
     db.execute("""INSERT INTO tasks(id,title,due,priority,explicit,next,description,checkin)
                   VALUES(?,?,?,1,1,?,?,?)""", (ident, title, due, due, description, prompt))
     return ident
@@ -130,9 +130,19 @@ def advance(db, ident, due, period, now):
 
 
 def rollover(db, now):
-    # After downtime, avoid replaying stale alarms. Keep the latest if still recent.
-    for ident,due,period in db.execute("SELECT id,due,period FROM tasks WHERE period>0 AND due<=?", (now-7200,)).fetchall():
-        advance(db, ident, due, period, now-7200)
+    # After downtime avoid stale alerts, but don't mistake a sleep hold for downtime.
+    for ident,due,period,urgent in db.execute("""SELECT id,due,period,urgent FROM tasks
+            WHERE period>0 AND next<=?""", (now-7200,)).fetchall():
+        if not urgent and due + period*86400 > now and (wake_until(db, now) or ready_after(db, now) > now):
+            # Keep the original due time as the anchor even through a long hold.
+            db.execute("UPDATE tasks SET next=? WHERE id=? AND due=? AND urgent=0", (now, ident, due))
+        else:
+            advance(db, ident, due, period, now-7200)
+    # A hold can span both daily slots. Only the latest still applies.
+    for ident,due,period,title in db.execute("""SELECT id,due,period,title FROM tasks
+            WHERE urgent=0 AND period>0 AND due<=?""", (now,)).fetchall():
+        if _next_matching(db, title, due, period) <= now:
+            advance(db, ident, due, period, now)
 
 
 def record_action(db, label, detail, *, key=None, ts=None):
@@ -201,17 +211,17 @@ def _task_outcome(db, ident, action, previous=None, *, by_phone=False):
     if action == "done":
         label = "Alarm stopped" if urgent else "You marked it done" if by_phone else "Task completed"
     elif action == "cancel":
-        label = ("Recurring alarm" if period else noun) + " cancelled"
+        label = ("Recurring " + noun.lower() if period else noun) + " cancelled"
     else:
         label = noun + (" set" if previous is None else " rescheduled" if previous[1] != due else " updated")
         if period and previous is None:
-            label = ("Daily" if period == 1 else "Weekly") + " alarm set"
+            label = ("Daily " if period == 1 else "Weekly ") + noun.lower() + " set"
     detail = title
     if row and action != "done":
         when = datetime.fromtimestamp(due, IST).strftime("%d %b %Y, %I:%M %p IST")
         detail += "\n" + ("" if exact else "Eligible from ") + when + {0:"",1:" · Daily",7:" · Weekly"}[period]
     elif action == "done" and period:
-        detail += "\nThe recurring alarm is still on."
+        detail += "\nThe recurring " + noun.lower() + " is still on."
     record_action(db, label, detail)
 
 
@@ -363,8 +373,8 @@ def manage(db, args):
         if urgent and (len(args["at"]) <= 10 or due <= now):
             raise ValueError("An alarm needs a future time")
         period = PERIOD.get(args.get("repeat","once"))
-        if period is None or (period and not urgent):
-            raise ValueError("Daily and weekly ringing alarms require urgent=true")
+        if period is None or (period and (call or len(args["at"]) <= 10 or due <= now)):
+            raise ValueError("Daily and weekly reminders need a future time and cannot be voice calls")
         ident = uuid.uuid4().hex[:16]
         match = """title=? COLLATE NOCASE AND
                    (due=? OR (period>0 AND period=? AND (due-?) % (period*86400)=0))"""
@@ -377,7 +387,7 @@ def manage(db, args):
                 title,
                 due,
                 min(2, max(0, int(args.get("priority", 1)))),
-                int(urgent or explicit),
+                int(urgent or explicit or bool(period)),
                 due, int(urgent), args.get("description", "").strip()[:500],
                 checkin(args.get("question"), args.get("options")), period, span,
                 *params,
@@ -391,15 +401,16 @@ def manage(db, args):
             if period and existing_due == due:
                 previous = _before(db, ident)
                 saved = db.execute(
-                    """UPDATE tasks SET period=?,urgent=1,explicit=1,next=due WHERE id=?
-                       AND (period!=? OR urgent!=1 OR explicit!=1 OR next IS NOT due)""",
-                    (period, ident, period),
+                    """UPDATE tasks SET period=?,urgent=?,explicit=1,next=due WHERE id=?
+                       AND voice_call=0 AND batch IS NULL AND (wake_span IS NULL OR ?)
+                       AND (period!=? OR urgent!=? OR explicit!=1 OR next IS NOT due)""",
+                    (period, urgent, ident, urgent, period, urgent),
                 ).rowcount
             if wake and existing_due == due:
                 saved |= db.execute("""UPDATE tasks SET wake_span=? WHERE id=? AND urgent=1
                                        AND wake_span IS NULL AND batch IS NULL""", (span, ident)).rowcount
         if call:
-            db.execute("UPDATE tasks SET voice_call=1 WHERE id=? AND urgent=0 AND next IS NOT NULL", (ident,))
+            db.execute("UPDATE tasks SET voice_call=1 WHERE id=? AND urgent=0 AND period=0 AND next IS NOT NULL", (ident,))
         if saved:
             _task_outcome(db, ident, action, previous)
         rollover(db, now)
@@ -427,10 +438,12 @@ def manage(db, args):
     if action in ("done", "cancel"):
         cur = db.execute("DELETE FROM tasks WHERE id=?", (args["id"],))
     elif action == "later":
+        if commitments.overlaps_next(db, args["id"], due):
+            return {"updated": 0}
         if not start:
             span = _moved_span(db, args["id"], due, now) or span
         cur = db.execute(
-            """UPDATE tasks SET next=?,due=?,explicit=?,batch=NULL,tries=0,wake_released=0,
+            """UPDATE tasks SET next=?,due=?,explicit=(period>0 OR ?),batch=NULL,tries=0,wake_released=0,
                wake_span=coalesce(?,wake_span) WHERE id=?""",
             (due, due, explicit, span, args["id"]),
         )
@@ -511,6 +524,14 @@ def occurrence_key(batch):
     return "c-" + uuid.uuid5(uuid.NAMESPACE_URL, "menaka:" + batch).hex[:16]
 
 
+def _next_matching(db, title, due, period):
+    # A second daily slot supersedes the first slot's unanswered check.
+    another, = db.execute("""SELECT min(due) FROM tasks WHERE (urgent=1 OR period>0)
+                             AND due>? AND title=? COLLATE NOCASE""", (due, title)).fetchone()
+    following = due + period * 86400 if period else 0
+    return min(following or another, another) if another else following
+
+
 def arm_occurrence(db, batch, title, now, *, due=None, period=0, description="", checkin=""):
     title = " ".join(title.split())[:120]
     expires = 0
@@ -522,13 +543,7 @@ def arm_occurrence(db, batch, title, now, *, due=None, period=0, description="",
             title = " ".join(description.split())[:120]
             if not title:
                 return
-        expires = due + period * 86400 if period else 0
-        # Two daily slots for the same task must not leave yesterday's question
-        # active when the other slot rings.
-        another, = db.execute("""SELECT min(due) FROM tasks WHERE urgent=1 AND due>?
-                                  AND title=? COLLATE NOCASE""", (due, title)).fetchone()
-        if another:
-            expires = min(expires or another, another)
+        expires = _next_matching(db, title, due, period)
         if expires and expires <= now:
             return
     medical = commitments.medicine_check(title, description, checkin)
@@ -538,11 +553,12 @@ def arm_occurrence(db, batch, title, now, *, due=None, period=0, description="",
 
 def _close_alarm_checks(db, ident, previous, now, *, done=False):
     _, due, urgent, period, _ = previous
-    if not urgent:
+    if not urgent and not period:
         return
-    # Stop advances a recurring series, leaving the last occurrence's check open.
+    # Stop or automatic delivery advances a series, leaving the last check open.
+    prefix = "alarm" if urgent else "reminder"
     for slot in {due, due - period * 86400}:
-        commitments.finish(db, occurrence_key(f"alarm-{ident}-{slot}"),
+        commitments.finish(db, occurrence_key(f"{prefix}-{ident}-{slot}"),
                            "completed" if done else "no_longer_relevant", now)
 
 
@@ -579,8 +595,10 @@ def respond(db, batch, action, now):
             if action == "later"
             else int(midnight(now).timestamp()) + 33 * 3600
         )
+        if any(commitments.overlaps_next(db, key, due) for key in keys):
+            return False
         cur = db.execute(
-            "UPDATE tasks SET next=?,due=?,batch=NULL,explicit=0,tries=0 WHERE batch=?",
+            "UPDATE tasks SET next=?,due=?,batch=NULL,explicit=0,tries=0 WHERE batch=? AND urgent=0",
             (due, due, batch),
         )
         for key in keys:
@@ -650,7 +668,8 @@ class Reminders:
     def profile(self):
         rollover(self.db, int(time.time()))
         pending = self._battery_plans()
-        extra = {i: (bool(u), desc) for i,u,desc in self.db.execute("SELECT id,urgent,description FROM tasks")}
+        extra = {i: (bool(u), desc, period, call, prompt) for i,u,desc,period,call,prompt in self.db.execute(
+            "SELECT id,urgent,description,period,voice_call,checkin FROM tasks")}
         items = [
             {"id": ident, "title": title, "next_ms": at * 1000, "exact": bool(explicit)}
             for at, _, ident, title, explicit, _ in schedule(self.db, int(time.time()))
@@ -663,17 +682,24 @@ class Reminders:
             items.append(item)
         items = [item for item in items if item["id"] not in pending]
         for item in items:
-            urgent, description = extra[item["id"]]
+            urgent, description, period, call, prompt = extra[item["id"]]
             if urgent or description:
                 item.update(urgent=urgent, description=description)
+            if prompt:
+                item["checkin"] = prompt
+            if period:
+                item["period"] = period
+            if call:
+                item["voice_call"] = True
         return {"type":"profile_reminders", "items": sorted(items, key=lambda t:t["next_ms"])}
 
     def edit(self, frame):
         title = frame["title"].strip()
         old = frame["original"]
         current = next((i for i in self.profile()["items"] if i["id"] == old.get("id")), None)
-        if current and current.get("urgent"):
-            old = {"checkin":current["checkin"], "period":current["period"], **old}
+        if current:
+            # Older phones omitted these on ordinary reminders.
+            old = {**{k: current[k] for k in ("period", "voice_call", "checkin") if k in current}, **old}
             if current.get("wake_up"):
                 old = {"wake_up":True, "wake_released":current["wake_released"], "sleep_ms":current["sleep_ms"], **old}
         if not 0 < len(title) <= 120 or old != current:
@@ -682,13 +708,21 @@ class Reminders:
         if due is not None and (type(due) is not int or not time.time()*1000 < due < 253402300800000):
             return False
         urgent = frame.get("urgent", old.get("urgent", False)) is True
-        period = frame.get("period",old.get("period",0)) if urgent else 0
+        period = frame.get("period",old.get("period",0))
         if type(period) is not int or period not in PERIOD.values():
             return False
+        if (frame.get("independent_repeat") is not True and not urgent and not period
+                and (old.get("urgent") or "period" not in frame["original"])):
+            # Legacy phones always sent zero when turning ringing off.
+            period = old.get("period", 0)
+        if current.get("voice_call") and (urgent or period):
+            return False
         desc = frame.get("description", old.get("description", "")).strip()[:500]
-        if urgent != old.get("urgent", False) and due is None:
+        if due is None and (urgent != old.get("urgent", False) or (period and not old["exact"])):
             due = old["next_ms"]
-        if urgent and (due or old["next_ms"]) <= time.time()*1000:
+        if due is not None and commitments.overlaps_next(self.db, old["id"], due // 1000):
+            return False
+        if (urgent or period) and (due or old["next_ms"]) <= time.time()*1000:
             return False
         previous = _before(self.db, old["id"])
         if due is None:
@@ -702,7 +736,7 @@ class Reminders:
                                              urgent, span, old["id"], old["title"]))
         if cur.rowcount:
             _close_alarm_checks(self.db, old["id"], previous, int(time.time()))
-            if urgent:
+            if urgent or period:
                 self.db.execute("DELETE FROM commitments WHERE id=?", (old["id"],))
             else:
                 self.db.execute("UPDATE commitments SET title=?,version=? WHERE id=?", (title,uuid.uuid4().hex,old["id"]))
@@ -829,6 +863,8 @@ class Reminders:
                 if len(rows) != 1 or rows[0][1:] != (0, 0, None):
                     return {"ok": False}
                 ident = rows[0][0]
+                if commitments.overlaps_next(self.db, ident, due):
+                    return {"ok": False}
                 self.db.execute("UPDATE tasks SET next=?,due=?,explicit=1,batch=NULL,tries=0 WHERE id=?",
                                 (due, due, ident))
                 commitments.defer(self.db, ident, due, now // 1000)
@@ -841,7 +877,17 @@ class Reminders:
 
     def _record(self, ident, title, body, now, explicit, *, battery=False):
         batch = uuid.uuid4().hex
-        description, prompt = self.db.execute("SELECT description,checkin FROM tasks WHERE id=?", (ident,)).fetchone()
+        description, prompt, due, period = self.db.execute(
+            "SELECT description,checkin,due,period FROM tasks WHERE id=?", (ident,)).fetchone()
+        expires = 0
+        if period:
+            # Keep the schedule independent of this delivery's Done, Snooze or reply.
+            # Both writes and the chat message share the same transaction.
+            advance(self.db, ident, due, period, now)
+            self.db.execute("UPDATE tasks SET last=? WHERE id=?", (now, ident))
+            expires = _next_matching(self.db, title, due, period)
+            ident = _one_shot(self.db, title, due, description, prompt,
+                              ident=occurrence_key(f"reminder-{ident}-{due}"))
         if battery:
             # Keep the daily receipt. A later snooze belongs to the owner.
             self.db.execute("UPDATE planned SET task=NULL WHERE source GLOB 'battery:*' AND task=?", (ident,))
@@ -849,7 +895,7 @@ class Reminders:
         self.db.execute("UPDATE tasks SET batch=?,last=?,next=NULL,tries=tries+1,explicit=? WHERE id=?",
                         (batch, now, int(battery), ident))
         if not battery:
-            commitments.handed_off(self.db, ident, title, now, True)
+            commitments.handed_off(self.db, ident, title, now, True, expires=expires)
         self.db.execute("INSERT INTO nudges VALUES(?,?,?)", (batch, now, int(battery or not explicit)))
         self.db.execute("DELETE FROM nudges WHERE sent<?", (now - 7 * 86400,))
         if self.db.execute("UPDATE tasks SET voice_call=2 WHERE id=? AND voice_call=1", (ident,)).rowcount:

@@ -56,6 +56,11 @@ def _next(db, key, now, *, question="", since=None):
         return
     title, checks, expires, once = row
     due = next_slot(now, checks)
+    if now < expires <= due and not checks and db.execute(
+            "SELECT 1 FROM tasks WHERE id=? AND batch IS NOT NULL", (key,)).fetchone():
+        # No room for a follow-up before the next slot. Keep this notification's
+        # Done and Snooze actions valid until then, including across restarts.
+        return
     if (once and checks) or (expires and due >= expires):
         finish(db,key,"no_longer_relevant",now)
         return
@@ -124,7 +129,14 @@ def finish(db, key, state, now):
     db.execute("""UPDATE commitments SET state=?,changed=?,note='',review_at=NULL,retry_until=NULL,version=?
                   WHERE id=? AND state NOT IN ('completed','no_longer_relevant')""",
                (state, now, uuid.uuid4().hex, key))
-    db.execute("DELETE FROM tasks WHERE id=? AND urgent=0", (key,))
+    db.execute("DELETE FROM tasks WHERE id=? AND urgent=0 AND period=0", (key,))
+
+
+def overlaps_next(db, key, due):
+    # A later slot supersedes this occurrence. Never acknowledge a move that
+    # maintenance would silently discard before it could be delivered.
+    return db.execute("SELECT 1 FROM commitments WHERE id=? AND retry_until>0 AND retry_until<=?",
+                      (key, due)).fetchone() is not None
 
 
 def defer(db, key, due, now):
@@ -133,7 +145,7 @@ def defer(db, key, due, now):
                (due, now, uuid.uuid4().hex, key))
 
 
-def handed_off(db, key, title, now, sent):
+def handed_off(db, key, title, now, sent, *, expires=0):
     db.execute("""INSERT INTO commitments(id,title,state,review_at,changed,last_sent,version)
         VALUES(?,?,'pending',0,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,
         state='pending',review_at=0,changed=excluded.changed,last_sent=excluded.last_sent,
@@ -147,8 +159,8 @@ def handed_off(db, key, title, now, sent):
             question = json.loads(prompt)["question"]
         except (ValueError, KeyError, TypeError):
             pass
-    db.execute("UPDATE commitments SET retry_until=0,one_off=?,checks=0 WHERE id=?",
-               (int(medicine_check(title,desc,prompt)),key))
+    db.execute("UPDATE commitments SET retry_until=coalesce(retry_until,?),one_off=?,checks=0 WHERE id=?",
+               (expires,int(medicine_check(title,desc,prompt)),key))
     _next(db, key, now, question=question)
 
 
@@ -248,6 +260,9 @@ def apply(db, args, now, *, evidence=None, prior=None, cursor=None):
             plan = dict(mode=mode,title=args.get("question",""),at=at,question=args.get("second",""),
                         call_number=args.get("call_number"))
             result["follow_up"] = followups.save(db,plan,now,commitment=key,cursor=cursor)
+            scheduled = result["follow_up"].get("at")
+            if scheduled and overlaps_next(db, key, datetime.fromisoformat(scheduled).timestamp()):
+                raise ValueError("Choose a check before the next reminder")
         return result
     except Exception:
         db.execute("ROLLBACK TO change_commitment")
