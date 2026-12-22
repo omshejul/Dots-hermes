@@ -106,7 +106,10 @@ class SecretInputTest {
         val raw = requireNotNull(secretPayload("save", info, "", marker))
         val key = "d".repeat(64)
         val answer = JSONObject().put("status", "saved").toString()
-        val reply = JSONObject().put("answer", answer).put("proof", PhoneSend.sign(key, "vault-reply:$raw\n$answer"))
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(key.toByteArray(), "HmacSHA256"))
+        val proof = mac.doFinal("vault-reply:$raw\n$answer".toByteArray()).joinToString("") { "%02x".format(it) }
+        val reply = JSONObject().put("answer", answer).put("proof", proof)
         assertEquals("saved", PhoneSend.secretReceipt(key, raw, reply)?.getString("status"))
         assertNull(PhoneSend.verifiedAnswer(key, raw, reply))
         val retry = requireNotNull(secretPayload("save", info, "", marker))

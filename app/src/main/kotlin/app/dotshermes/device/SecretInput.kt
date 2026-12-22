@@ -6,7 +6,6 @@ import app.dotshermes.BuildConfig
 import app.dotshermes.data.AgentLink
 import app.dotshermes.data.model.ConnectionState
 import app.dotshermes.data.model.MAIN_CHAT
-import app.dotshermes.push.QuickReply
 import app.dotshermes.push.inUse
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
@@ -67,9 +66,5 @@ internal suspend fun secretExchange(
             prompt.name == info.name && prompt.current()))
     if (!current()) return issue("offline")
     val raw = secretPayload(action, info, prompt?.ref.orEmpty(), value) ?: return issue("invalid")
-    val key = PhoneSend.secretIdentity(context, link) ?: return issue("unpaired")
-    if (!current()) return issue("offline")
-    val frame = JSONObject().put("type", "secret").put("payload", raw).put("proof", PhoneSend.sign(key, "vault:$raw"))
-    val reply = QuickReply.request(link.id, frame, 24_000, expected = link.config) ?: return issue("unconfirmed")
-    return PhoneSend.secretReceipt(key, raw, reply) ?: issue("unconfirmed")
+    return PhoneSend.secretExchange(context, link, raw, ::current) ?: issue("unconfirmed")
 }

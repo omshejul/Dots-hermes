@@ -201,6 +201,8 @@ class PlaceBridge:
     def owner_turn(self, ws, event_id):
         client = self.adapter._clients.get(ws, {})
         self.draft_turn = None
+        if self.secret_pending:
+            self.secret_cancel(self.secret_pending[0])
         if self.review and not self.review.get("answered") and not self.review["future"].done():
             self.review["future"].set_result({"error": "superseded"})
         if event_id and client.get("web") is None and client.get("drafts") and client.get("foreground"):
@@ -213,6 +215,8 @@ class PlaceBridge:
         os.chmod(path, 0o600)
 
     def close(self):
+        if self.secret_pending:
+            self.secret_cancel(self.secret_pending[0])
         if hasattr(self, "server"):
             self.server.close()
         for _, future, _ in self.pending.values():

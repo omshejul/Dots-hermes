@@ -173,7 +173,7 @@ class WorkActivity(IsolatedAsyncioTestCase):
     async def test_unsafe_update_uses_localized_fallback_and_tool_names_are_private(self):
         await self.begin()
         self.a._lang = "fr"
-        for name in ("mcp__menaka_personal__delegate_work", "work_update", "delegate_task", "technical_consult"):
+        for name in ("mcp__menaka_personal__delegate_work", "work_update", "delegate_task", "technical_consult", "request_secret"):
             await self.a.tool_started(name, name, {"brief": "hidden"})
             await self.a.tool_finished(name, False)
         self.assertEqual(self.hist.seq, 1)

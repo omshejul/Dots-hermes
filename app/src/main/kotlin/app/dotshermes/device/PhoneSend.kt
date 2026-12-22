@@ -47,7 +47,7 @@ internal object PhoneSend {
         }
     }
 
-    internal fun sign(key: String, text: String): String {
+    private fun sign(key: String, text: String): String {
         val mac = javax.crypto.Mac.getInstance("HmacSHA256")
         mac.init(javax.crypto.spec.SecretKeySpec(key.toByteArray(), "HmacSHA256"))
         return mac.doFinal(text.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -67,7 +67,13 @@ internal object PhoneSend {
         }
     }
 
-    internal suspend fun secretIdentity(context: Context, link: AgentLink) = identity(context, link, enroll = true)
+    internal suspend fun secretExchange(context: Context, link: AgentLink, raw: String, current: () -> Boolean): JSONObject? {
+        val key = identity(context, link, enroll = true) ?: return JSONObject().put("status", "unpaired")
+        if (!current()) return JSONObject().put("status", "offline")
+        val frame = JSONObject().put("type", "secret").put("payload", raw).put("proof", sign(key, "vault:$raw"))
+        val reply = QuickReply.request(link.id, frame, 24_000, expected = link.config) ?: return null
+        return secretReceipt(key, raw, reply)
+    }
 
     internal fun secretReceipt(key: String, raw: String, reply: JSONObject): JSONObject? {
         val answer = reply.optString("answer")

@@ -63,6 +63,7 @@ internal fun SecretsDialog(
         scope.launch {
             try {
                 val result = exchange(action, item, value)
+                if (result.optString("status") in setOf("offline", "unpaired")) sent.value = false
                 when (val status = result.optString("status")) {
                     "listed" -> {
                         val list = result.getJSONArray("names")
@@ -116,6 +117,13 @@ internal fun SecretsDialog(
                         OutlinedTextField(name, { name = it.trim().uppercase().take(56) }, singleLine = true,
                             label = { Text("Name only") }, placeholder = { Text("ACME_API_KEY") },
                             supportingText = { Text("End with _KEY, _TOKEN, _PASSWORD or _SECRET. Enter the value on the next screen.") })
+                        if (name.isEmpty()) {
+                            listOf("GitHub token" to "GITHUB_TOKEN", "OpenAI key" to "OPENAI_API_KEY").forEach { (title, label) ->
+                                if (label !in names.orEmpty()) TextButton(onClick = { submit("inspect", SecretInfo(label)) }) {
+                                    Text(title)
+                                }
+                            }
+                        }
                         if (!names.isNullOrEmpty()) Text("Saved", style = MaterialTheme.typography.labelLarge)
                         names.orEmpty().forEach { label ->
                             OutlinedButton(onClick = { submit("inspect", SecretInfo(label)) }, modifier = Modifier.fillMaxWidth()) {
