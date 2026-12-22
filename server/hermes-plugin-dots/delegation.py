@@ -27,7 +27,9 @@ PRIVATE = re.compile(r"@|\b(?:password|passcode|otp|pin code|bearer|secret|api[_
                      r"(?:\d[ ().+-]*){10}|[A-Za-z0-9_=-]{32,}|\x00|```", re.I)
 MAC_TAB = """The Mac command returns TAB. Use its ID only with that CLI. snapshot TAB lists control refs,
 click TAB REF navigates or filters, fill TAB REF TEXT is for non-sensitive public searches only,
-and text TAB reads results. Refresh refs after navigation. Close your tab with close TAB even if blocked."""
+and text TAB reads visible results. Refresh refs after navigation. Use close TAB even if blocked.
+Read the relevant section by heading or position so changed wording is visible. If a filter returns
+nothing, check the surrounding text or refresh after loading. Report only what you observed."""
 SCOPE = {
     "inbox": """Search only the requested sources and time window. Use the local gateway commands
 /usr/local/lib/menaka-phone/bin/gog with --readonly --no-input --json and
@@ -55,7 +57,7 @@ from live observations. Omit URLs.""",
     "work_browser": """For the requested account lookup use only the Mac mini's existing work session.
 Run ~/.local/bin/menaka-work open https://… on the requested service's verified domain.
 """ + MAC_TAB + """
-Filter output locally before printing. Keep the query and private data off other browsers and searches.
+Filter private output locally to the requested section. Keep it off other browsers and searches.
 If offline, unsure of the account, or faced with sign-in, consent, CAPTCHA or site restrictions, stop
 and report the gap. The owner handles sign-in on the Mac. Return just the requested facts and source
 name without personal details, links or account identifiers.""",
