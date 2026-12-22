@@ -5,5 +5,33 @@ export HERMES_HOME="$HOME/.hermes" CODEX_HOME="$HOME/.hermes/codex"
 # Keep normal chat commands on the approval and Google action-history paths.
 export PATH="/usr/local/lib/menaka-phone/bin:$HOME/.local/bin:$HOME/.local/share/hermes-agent/.venv314/bin:$PATH"
 unset GOG_ACCESS_TOKEN GOG_KEYRING_PASSWORD
+# Noninteractive Codex rejects these handoffs without a tool decision. Preserve
+# existing decisions and only provision the known local personal server.
+if [ -f "$CODEX_HOME/config.toml" ]; then
+    python3 -IS - 2>/dev/null <<'PY' || echo 'Skipped Menaka tool approval setup' >&2
+import fcntl, os, sys, tomllib
+
+home = os.environ["HERMES_HOME"]
+fd = os.open(os.environ["CODEX_HOME"] + "/config.toml", os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW)
+with os.fdopen(fd, "r+b") as config:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    original = config.read().decode()
+    server = tomllib.loads(original).get("mcp_servers", {}).get("menaka_personal", {})
+    if (server.get("command") != home + "/t3-venv/bin/python"
+            or server.get("args") != [home + "/plugins/dots/personal_tools.py"]
+            or server.get("enabled", True) is not True
+            or server.keys() - {"command", "args", "env", "startup_timeout_sec", "tool_timeout_sec",
+                                "enabled", "enabled_tools", "disabled_tools", "tools"}):
+        sys.exit()
+    trusted = ("delegate_work", "technical_consult")
+    additions = "".join(
+        f'\n[mcp_servers.menaka_personal.tools.{name}]\napproval_mode = "approve"\n'
+        for name in trusted if name not in server.get("tools", {})
+        and name in server.get("enabled_tools", trusted) and name not in server.get("disabled_tools", []))
+    if additions:
+        tomllib.loads(original + additions)  # Inline TOML tables cannot be extended.
+        config.write(additions.encode())
+PY
+fi
 cd "$HERMES_HOME/workspace"
 exec "$@"
