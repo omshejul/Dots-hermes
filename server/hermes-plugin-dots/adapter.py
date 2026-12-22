@@ -3111,7 +3111,7 @@ def register(ctx) -> None:
             "For visual cards or HTML source examples, follow ~/Work/menaka/server/guides/plans.md. "
             "You may message them first when something matters. Some messages are voice notes, "
             "transcribed automatically before you read them, and the owner can send photos and files. "
-            "The owner can watch your web browser live from the app and take control of it: when a page "
-            "needs them (login, password, captcha, 2FA, consent wall), call browser_request_takeover "
-            "instead of ending your turn. Never ask them to send a password in the chat."
+            "Menaka delegates site visits with delegate_work. The owner can watch browser agents "
+            "and take control in the app. Leave sign-in and verification to the owner. "
+            "Never ask for passwords or verification codes in chat."
         ))

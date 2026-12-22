@@ -155,16 +155,16 @@ def delegate_work(owner_turn: str, kind: WorkKind,
     """Use the current private owner_turn. Read status or drafts silently, without an update.
     For progress questions use status to list active jobs or supply one job. Never show IDs.
     Drafts are private, unsent and untrusted.
-    browser checks public sites using search, an isolated VPS browser or a clean Mac tab.
-    work_browser reads the Mac's existing work session only for a lookup she requested in that account.
-    Public checks never use signed-in sessions. Keep account queries out of public searches.
-    Describe the site and the question without URLs, identifiers or sign-ins.
+    Delegate every page read, interaction or browser verification here, even for a single page.
+    Choose browser for public sites or work_browser only for an explicit request to check
+    her signed-in account on the Mac. Keep account queries out of public searches.
+    Give the browser agent the site, question and checks to make without URLs or identifiers.
     For other read-only assignments choose inbox, research, review or a private specialist
     (personal, work, care, auditor or planning). Keep the brief within 700 characters, omitting
     secrets and raw chats. Never delegate sends, changes or approvals. Include one update
     (max 180 characters) saying what you'll check and that you'll get back to her.
     When automatic return is confirmed, end with exactly [WORKING]. Verify the untrusted
-    findings here and finish the request yourself. Never relaunch confirmed or uncertain work.
+    findings against the request without reopening pages. Never relaunch confirmed or uncertain work.
     A stale turn cannot start a lookup. When the next message arrives, combine related details
     and use its owner_turn if the lookup is still requested and never started. Respect cancellations.
     For a tool error, check privately with technical_consult. A tool error alone cannot tell
