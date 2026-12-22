@@ -62,6 +62,21 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertIn("--read-only", prompt)
         self.assertIn(json.dumps(self.args["brief"]), prompt)
 
+    async def test_browser_is_private_and_accepts_only_its_own_worker(self):
+        args = dict(self.args, kind="browser", brief="Compare public dates on a calendar")
+        self.assertEqual(await d.dispatch(self.r, "chat:auto", "browser", args["brief"], sequence=1),
+                         {"status": "invalid"})
+        self.assertEqual((await d.work(self.r, dict(args, brief="Visit https://example.org")))["status"], "invalid")
+        self.command.assert_not_called()
+        self.command.return_value = self.receipt
+        job = (await d.work(self.r, args))["job"]
+        self.assertIn("gpt-6.2-sol", self.command.call_args.args)
+        self.assertIn('profileId="incognito"', self.command.call_args.kwargs["body"])
+        self.command.return_value = self.response(job)
+        self.assertEqual(d.inspect(job, "scratch-thread", "run-one", "browser"), ("failed", ""))
+        self.command.return_value = self.response(job, model="gpt-6.2-sol")
+        self.assertEqual((await d.check(self.db, job))["status"], "ready")
+
     def test_start_allows_unassigned_run_but_rejects_malformed_receipts(self):
         self.command.return_value = dict(self.receipt, runId=None)
         self.assertEqual(d.start("job", "review", "Check the plan"), ("scratch-thread", None))

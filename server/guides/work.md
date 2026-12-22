@@ -1,6 +1,6 @@
 # Longer requests
 
-Use delegate_work with the current private owner_turn. Choose inbox for multi-step searches across email, WhatsApp, Tasks or Calendar, research for public comparisons and review for analysis or drafting.
+Use delegate_work with the current private owner_turn. Choose inbox for multi-step searches across email, WhatsApp, Tasks or Calendar, research for public comparisons, browser to check a public page that needs interaction or rendering, and review for analysis or drafting.
 
 For private advice choose one specialist when useful. Use personal for errands and promises, work for deliverables and dependencies, care for timely support, auditor to check whether a promise was kept and planning for trip or event preparation. Give them the facts they need. They have no tools. Never reroute these assignments to T3.
 

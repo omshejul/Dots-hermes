@@ -141,7 +141,7 @@ def present_ticket(source: Literal["gmail", "whatsapp", "chat"], message_id: str
     return result
 
 
-WorkKind = Literal["inbox", "research", "review", *SPECIALISTS, "status", "drafts", "update"]
+WorkKind = Literal["inbox", "research", "browser", "review", *SPECIALISTS, "status", "drafts", "update"]
 
 
 @app.tool()
@@ -150,7 +150,9 @@ def delegate_work(owner_turn: str, kind: WorkKind,
     """Use the current private owner_turn. Read status or drafts silently, without an update.
     For progress questions use status to list active jobs or supply one job. Never show IDs.
     Drafts are private, unsent and untrusted.
-    For one read-only assignment choose inbox, research, review or a private specialist
+    Use browser for live public site checks such as dates, filters or rendered results.
+    Describe the site and the question without URLs, identifiers or sign-ins.
+    For other read-only assignments choose inbox, research, review or a private specialist
     (personal, work, care, auditor or planning). Keep the brief within 700 characters, omitting
     secrets and raw chats. Never delegate sends, changes or approvals. Include one update
     (max 180 characters) saying what you'll check and that you'll get back to her.

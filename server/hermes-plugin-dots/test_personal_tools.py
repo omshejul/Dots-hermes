@@ -48,7 +48,7 @@ class PersonalToolsTest(unittest.TestCase):
     def test_delegation_accepts_one_brief_or_one_job(self):
         turn, job = "a" * 32, "c" * 32
         with patch.object(tools, "_request", return_value={"status": "acknowledged", "job": job}) as request:
-            for kind in ("inbox", "research", "review"):
+            for kind in ("inbox", "research", "browser", "review"):
                 result = tools.delegate_work(turn, kind, "x" * 700)
                 self.assertEqual(result["job"], job)
                 request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind=kind,
@@ -83,7 +83,7 @@ class PersonalToolsTest(unittest.TestCase):
             tools.delegate_work(turn, "update", update=note)
             request.assert_called_once_with(dict(tool="delegate_work", owner_turn=turn, kind="update",
                                                  update=note, brief="", job=""))
-            for kind in ("inbox", "research", "review"):
+            for kind in ("inbox", "research", "browser", "review"):
                 tools.delegate_work(turn, kind, brief="Find the booking", update=note)
                 request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind=kind,
                                                 update=note, brief="Find the booking", job=""))

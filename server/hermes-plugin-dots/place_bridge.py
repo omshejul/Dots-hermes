@@ -71,7 +71,7 @@ def work_request(args):
         return args if not (brief or job or update) else None
     if kind == "status":
         return args if not (brief or update) and (not job or re.fullmatch(r"[0-9a-f]{32}", job)) else None
-    if kind not in ("inbox", "research", "review", *SPECIALISTS) or job or len(brief) > 700 or not brief.strip():
+    if kind not in ("inbox", "research", "browser", "review", *SPECIALISTS) or job or len(brief) > 700 or not brief.strip():
         return None
     return dict(args, update="") if update and not safe_update(update) else args
 
