@@ -23,7 +23,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSettings
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class)
+// Seed the owner before the first alert, as on cold start. Isolate the process-wide
+// active agent so unrelated notification tests cannot inherit this fixture.
+@Config(sdk = [35], application = Application::class,
+    instrumentedPackages = ["app.dotshermes.push.QuietRemindersTest"])
 class QuietRemindersTest {
     private val c get() = RuntimeEnvironment.getApplication()
     private val manager get() = c.getSystemService(NotificationManager::class.java)
