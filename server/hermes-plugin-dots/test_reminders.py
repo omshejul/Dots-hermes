@@ -259,6 +259,7 @@ class Tests(IsolatedAsyncioTestCase):
         old, = self.s.profile()["items"]
         old.pop("wake_up")
         old.pop("wake_released")
+        self.assertEqual(old.pop("sleep_ms"), (r.stamp(later) - r.stamp(item["sleep_from"])) * 1000)
         sooner = self.now + 600
         self.assertTrue(self.s.edit(dict(title=old["title"], original=old, time_ms=sooner*1000)))
         self.assertEqual(r.wake_until(self.db, self.now), sooner)

@@ -20,10 +20,10 @@ import org.json.JSONObject
 
 internal data class Ring(val id: String, val agent: String, val title: String, val description: String, val at: Long,
                          val local: Boolean = false, val snoozed: Boolean = false, val checkin: String = "", val period: Int = 0,
-                         val wakeUp: Boolean = false, val wakeReleased: Boolean = false) {
+                         val wakeUp: Boolean = false, val wakeReleased: Boolean = false, val sleepMs: Long = 0L) {
     fun encode() = JSONObject().put("id",id).put("agent",agent).put("title",title).put("description",description)
         .put("at",at).put("local",local).put("snoozed",snoozed).put("checkin",checkin).put("period",period)
-        .put("wake_up",wakeUp).put("wake_released",wakeReleased).toString()
+        .put("wake_up",wakeUp).put("wake_released",wakeReleased).put("sleep_ms",sleepMs).toString()
     // The occurrence ID keeps the original IST slot even after local snoozes.
     fun following(now: Long): Ring? {
         if (period != 1 && period != 7 || local || !id.startsWith("alarm-")) return null
@@ -36,7 +36,7 @@ internal data class Ring(val id: String, val agent: String, val title: String, v
         fun decode(raw: String) = JSONObject(raw).run {
             Ring(getString("id"), getString("agent"), getString("title"), optString("description"), getLong("at"),
                 optBoolean("local"), optBoolean("snoozed"),optString("checkin"),optInt("period"),
-                optBoolean("wake_up"),optBoolean("wake_released"))
+                optBoolean("wake_up"),optBoolean("wake_released"),optLong("sleep_ms"))
         }
     }
 }
@@ -55,10 +55,16 @@ internal object Alarms {
     fun exact(c: Context) = Build.VERSION.SDK_INT < 31 || c.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
     private fun all(c: Context) = prefs(c).all.filterKeys { it.startsWith("ring:") }.values
         .mapNotNull { runCatching { Ring.decode(it as String) }.getOrNull() }.sortedBy { it.at }
-    fun waitingForWake(c: Context, agent: String, now: Long) = all(c).any {
-        it.agent == agent && it.wakeUp && !it.wakeReleased &&
-            ((it.snoozed && it.at > now) || now - it.at in 0L..1_800_000L)
-    }
+    // A place alert can fire offline. Keep the planned interval alongside its alarm.
+    fun wakeDelay(c: Context, agent: String, now: Long): Long = all(c).maxOfOrNull {
+        val until = it.at - now
+        when {
+            it.agent != agent || !it.wakeUp || it.wakeReleased -> 0L
+            until in -1_800_000L..0L -> 60_000L
+            until > 0 && (it.snoozed || until <= it.sleepMs.coerceIn(0L, 43_200_000L)) -> until
+            else -> 0L
+        }
+    } ?: 0L
     private fun intent(c: Context, r: Ring, action: String) = PendingIntent.getBroadcast(c, 0,
         Intent(c, AlarmReceiver::class.java).setAction(action).setData(Uri.parse("menaka://alarm/${Uri.encode(r.id)}/${r.at}"))
             .putExtra("id", r.id).putExtra("at", r.at), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -93,6 +99,12 @@ internal object Alarms {
             }
         }
         refresh(c)
+        // A release, edit or cancellation can bring a held reminder forward.
+        if (existing.any { it.wakeUp && it !in expected }) {
+            if (expected.any { r -> r.wakeReleased && existing.any { it.id == r.id && !it.wakeReleased } })
+                QuietReminders.awake(c, agent)
+            else QuietReminders.recheck(c)
+        }
     }
     private fun save(c: Context, r: Ring) {
         if (prefs(c).contains("done:"+r.id) || r.title.isBlank() || r.id.isBlank()) return

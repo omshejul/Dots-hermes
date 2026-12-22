@@ -560,7 +560,7 @@ class Reminders:
                 "SELECT id,title,due,checkin,period,wake_span,wake_released FROM tasks WHERE urgent=1"):
             item = dict(id=i, title=t, next_ms=d*1000, exact=True, checkin=q, period=period)
             if span is not None:
-                item.update(wake_up=True, wake_released=bool(released))
+                item.update(wake_up=True, wake_released=bool(released), sleep_ms=(d - _wake_start(d, span)) * 1000)
             items.append(item)
         items = [item for item in items if item["id"] not in pending]
         for item in items:
@@ -576,7 +576,7 @@ class Reminders:
         if current and current.get("urgent"):
             old = {"checkin":current["checkin"], "period":current["period"], **old}
             if current.get("wake_up"):
-                old = {"wake_up":True, "wake_released":current["wake_released"], **old}
+                old = {"wake_up":True, "wake_released":current["wake_released"], "sleep_ms":current["sleep_ms"], **old}
         if not 0 < len(title) <= 120 or old != current:
             return False
         due = frame.get("time_ms")

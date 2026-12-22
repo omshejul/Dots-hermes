@@ -1248,11 +1248,11 @@ class GatewayChatRepository(
                     val item = items.getJSONObject(index)
                     ScheduledReminder(item.getString("title"), item.getLong("next_ms"), item.getBoolean("exact"), item.optString("id"),
                         item.optBoolean("urgent"), item.optString("description"),item.optString("checkin"),item.optInt("period"),
-                        item.optBoolean("wake_up"),item.optBoolean("wake_released"))
+                        item.optBoolean("wake_up"),item.optBoolean("wake_released"),item.optLong("sleep_ms"))
                 }
                 if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                     app.dotshermes.push.Alarms.sync(context,localAgent,_scheduled.value.orEmpty().filter { it.urgent }.map {
-                        app.dotshermes.push.Ring("alarm-${it.id}-${it.nextMs/1000}",localAgent,it.title,it.description,it.nextMs,checkin=it.checkin,period=it.period,wakeUp=it.wakeUp,wakeReleased=it.wakeReleased)
+                        app.dotshermes.push.Ring("alarm-${it.id}-${it.nextMs/1000}",localAgent,it.title,it.description,it.nextMs,checkin=it.checkin,period=it.period,wakeUp=it.wakeUp,wakeReleased=it.wakeReleased,sleepMs=it.sleepMs)
                     })
                 }
             }
@@ -1570,4 +1570,4 @@ class GatewayChatRepository(
 internal const val PART_BYTES = 3 * 1024 * 1024
 internal fun partCount(bytes: Long) = ((bytes + PART_BYTES - 1) / PART_BYTES).toInt().coerceAtLeast(1)
 
-data class ScheduledReminder(val title: String, val nextMs: Long, val exact: Boolean, val id: String = "", val urgent: Boolean = false, val description: String = "", val checkin: String = "", val period: Int = 0, val wakeUp: Boolean = false, val wakeReleased: Boolean = false)
+data class ScheduledReminder(val title: String, val nextMs: Long, val exact: Boolean, val id: String = "", val urgent: Boolean = false, val description: String = "", val checkin: String = "", val period: Int = 0, val wakeUp: Boolean = false, val wakeReleased: Boolean = false, val sleepMs: Long = 0L)

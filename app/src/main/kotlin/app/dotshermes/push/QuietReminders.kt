@@ -48,8 +48,10 @@ internal object QuietReminders {
     private fun waitMs(c: Context, agent: String, at: Long): Long {
         if (agent.isEmpty() || owner(c) != agent) return 0L
         val now = System.currentTimeMillis()
+        val planned = Alarms.wakeDelay(c, agent, now)
         return when {
-            busy(c, agent) || Alarms.waitingForWake(c, agent, now) -> 60_000L
+            planned > 0 -> planned
+            busy(c, agent) -> 60_000L
             now - at in -60_000L..43_200_000L && asleep(c, agent) -> 300_000L
             else -> 0L
         }
@@ -83,7 +85,7 @@ internal object QuietReminders {
         return true
     }
 
-    fun recheck(c: Context) {
+    fun recheck(c: Context, receipts: (String) -> ChatReceipts = { AppContainer.agents.repo(it).receipts }) {
         val agent = owner(c) ?: return
         val store = prefs(c, agent)
         val seq = store.getLong("check", 0L)
@@ -91,7 +93,7 @@ internal object QuietReminders {
             val delay = waitMs(c, agent, store.getLong("at", 0))
             if (delay > 0) retry(c, delay) else {
                 store.edit().remove("check").remove("at").apply()
-                AppContainer.agents.repo(agent).receipts.resumeCheck(seq)
+                receipts(agent).resumeCheck(seq)
             }
         }
         for ((key, value) in store.all) {

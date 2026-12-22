@@ -8,6 +8,7 @@ import android.media.AudioManager
 import app.dotshermes.AppContainer
 import app.dotshermes.BuildConfig
 import app.dotshermes.data.AgentLink
+import app.dotshermes.data.AgentStore
 import app.dotshermes.data.model.MAIN_CHAT
 import app.dotshermes.device.DeviceAccess
 import app.dotshermes.device.MotionReading
@@ -27,6 +28,7 @@ class QuietRemindersTest {
     private val c get() = RuntimeEnvironment.getApplication()
     private val manager get() = c.getSystemService(NotificationManager::class.java)
     private val audio get() = c.getSystemService(AudioManager::class.java)
+    private val store by lazy { AgentStore(c) }
     private val link = AgentLink("quiet", BuildConfig.DEFAULT_GATEWAY_URL, "test")
     private val access get() = DeviceAccess(c, link.id)
     private val held get() = c.getSharedPreferences("held-reminders-quiet", 0)
@@ -35,7 +37,8 @@ class QuietRemindersTest {
     @Before fun setup() {
         AppContainer.init(c)
         AppContainer.inForeground = false
-        AppContainer.agents.store.upsert(link)
+        store.upsert(link)
+        assertEquals(link, AgentStore(c).get(link.id))
         shadowOf(c).grantPermissions(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.READ_PHONE_STATE)
         shadowOf(manager).setNotificationsEnabled(true)
         ShadowSettings.setCanDrawOverlays(true)
@@ -44,7 +47,7 @@ class QuietRemindersTest {
 
     @After fun finish() {
         audio.mode = AudioManager.MODE_NORMAL
-        AppContainer.agents.store.remove(link.id)
+        store.remove(link.id)
     }
 
     @Test fun internetCallHoldsBothDeliveriesAndRestoresOneAlertPerOccurrence() {
@@ -101,7 +104,7 @@ class QuietRemindersTest {
         audio.mode = AudioManager.MODE_IN_CALL
         DueReminders.deliver(c, due.copy(id = "private"))
         assertTrue(held.contains("due:private"))
-        AppContainer.agents.store.upsert(link.copy(token="changed"))
+        store.upsert(link.copy(token="changed"))
         QuietReminders.recheck(c)
         assertTrue(manager.activeNotifications.isEmpty())
         assertTrue(held.all.isEmpty())
@@ -119,6 +122,25 @@ class QuietRemindersTest {
         assertEquals(1, manager.activeNotifications.size)
     }
 
+    @Test fun plannedNapHoldsOfflinePlaceAlertUntilEarlyWakeOrCancellation() {
+        val now = System.currentTimeMillis()
+        val wake = Ring("alarm-nap-" + (now/1000 + 600), link.id, "Get up", "", now + 600_000,
+            wakeUp=true, sleepMs=900_000)
+        Alarms.sync(c, link.id, listOf(wake))
+        assertEquals(0L, Alarms.wakeDelay(c, link.id, now - 310_000))
+        assertEquals(600_000L, Alarms.wakeDelay(c, link.id, now))
+        DueReminders.deliver(c, due.copy(place="Station"))
+        assertTrue(manager.activeNotifications.isEmpty())
+        Alarms.sync(c, link.id, listOf(wake.copy(wakeReleased=true)))
+        assertEquals(1, manager.activeNotifications.size)
+        Alarms.sync(c, link.id, listOf(wake))
+        DueReminders.deliver(c, due.copy(id="next"))
+        assertTrue(held.contains("due:next"))
+        Alarms.sync(c, link.id, emptyList())
+        assertEquals(2, manager.activeNotifications.size)
+        assertTrue(held.all.keys.none { it.startsWith("due:") })
+    }
+
     @Test fun snoozedWakeHoldsUntilStopAndNextOccurrenceResets() {
         val now = System.currentTimeMillis()
         val wake = Ring("alarm-test-" + now/1000, link.id, "Wake", "", now, local=true, wakeUp=true)
@@ -126,7 +148,7 @@ class QuietRemindersTest {
         Alarms.action(c, wake.id, now, "snooze")
         val later = Ring.decode(c.getSharedPreferences("menaka_alarms", 0).getString("ring:"+wake.id,null)!!)
         assertTrue(later.wakeUp)
-        assertTrue(Alarms.waitingForWake(c, link.id, now))
+        assertTrue(Alarms.wakeDelay(c, link.id, now) > 0L)
         DueReminders.deliver(c, due)
         assertTrue(held.contains("due:test"))
         Alarms.action(c, wake.id, later.at, "stop")
@@ -138,18 +160,19 @@ class QuietRemindersTest {
     }
 
     @Test fun onlyUnreadFollowUpsReturnAfterACall() {
-        val inbox = AppContainer.agents.repo(link.id).receipts
+        fun open() = ChatReceipts(c, link.id, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main))
+        val inbox = open()
         audio.mode = AudioManager.MODE_IN_COMMUNICATION
         inbox.incoming(MAIN_CHAT, 4, "Private test", personal=true)
         inbox.readThrough(MAIN_CHAT, 4)
         audio.mode = AudioManager.MODE_NORMAL
-        QuietReminders.recheck(c)
+        QuietReminders.recheck(c) { open() }
         assertTrue(manager.activeNotifications.isEmpty())
         audio.mode = AudioManager.MODE_IN_CALL
         inbox.incoming(MAIN_CHAT, 5, "Another check", personal=true)
         assertTrue(manager.activeNotifications.isEmpty())
         audio.mode = AudioManager.MODE_NORMAL
-        QuietReminders.recheck(c)
+        QuietReminders.recheck(c) { open() }
         assertEquals(1, manager.activeNotifications.size)
     }
 }
