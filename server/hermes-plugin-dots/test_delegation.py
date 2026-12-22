@@ -70,14 +70,15 @@ class Delegation(IsolatedAsyncioTestCase):
         self.command.assert_not_called()
         self.command.return_value = self.receipt
         job = (await d.work(self.r, args))["job"]
-        self.assertIn("gpt-6.2-sol", self.command.call_args.args)
+        self.assertIn("gpt-6.3-astra", self.command.call_args.args)
+        self.assertIn("reasoningEffort=low", self.command.call_args.args)
         body = self.command.call_args.kwargs["body"]
         self.assertIn('profileId="incognito"', body)
         self.assertIn("menaka-work public-open", body)
         self.assertNotIn("menaka-work open", body)
         self.command.return_value = self.response(job)
         self.assertEqual(d.inspect(job, "scratch-thread", "run-one", "browser"), ("failed", ""))
-        self.command.return_value = self.response(job, model="gpt-6.2-sol")
+        self.command.return_value = self.response(job, model="gpt-6.3-astra")
         self.assertEqual((await d.check(self.db, job))["status"], "ready")
 
     async def test_work_browser_is_private_and_has_no_public_fallback(self):
@@ -93,7 +94,8 @@ class Delegation(IsolatedAsyncioTestCase):
         self.command.assert_not_called()
         self.command.return_value = self.receipt
         job = (await d.work(self.r, args))["job"]
-        self.assertIn("gpt-6.2-sol", self.command.call_args.args)
+        self.assertIn("gpt-6.3-astra", self.command.call_args.args)
+        self.assertIn("reasoningEffort=low", self.command.call_args.args)
         body = self.command.call_args.kwargs["body"]
         self.assertIn("~/.local/bin/menaka-work open", body)
         self.assertNotIn("public-open", body)
@@ -101,7 +103,7 @@ class Delegation(IsolatedAsyncioTestCase):
         duplicate = await d.work(self.r, dict(args, kind="browser"))
         self.assertEqual(duplicate["job"], job)
         self.command.assert_called_once()
-        self.command.return_value = self.response(job, model="gpt-6.2-sol")
+        self.command.return_value = self.response(job, model="gpt-6.3-astra")
         self.assertEqual((await d.check(self.db, job))["status"], "ready")
 
     def test_start_allows_unassigned_run_but_rejects_malformed_receipts(self):

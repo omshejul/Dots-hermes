@@ -14,7 +14,7 @@ class Care(IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         home = Path(tmp.name)
-        (home/"config.yaml").write_text("model: {default: test}")
+        (home/"config.yaml").write_text("model: {default: gpt-6.3-astra}")
         self.db = sqlite3.connect(":memory:", isolation_level=None)
         self.addCleanup(self.db.close)
         reminders.init(self.db)
@@ -31,6 +31,8 @@ class Care(IsolatedAsyncioTestCase):
     async def test_confirm_once_and_cooldown(self):
         ticket = await care.prepare(self.r, True)
         self.assertTrue(ticket)
+        self.assertEqual(self.reply.call_args.args[2], "gpt-6.2-sol")
+        self.assertEqual(self.reply.call_args.kwargs["effort"], "low")
         data = json.loads(self.reply.call_args.args[1])
         self.assertEqual(data["choices"], ["night"])
         self.assertTrue({"messages", "response_windows", "profile", "feedback"} <= data.keys())

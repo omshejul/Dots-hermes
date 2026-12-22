@@ -13,7 +13,7 @@ class Tests(IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = home = Path(tmp.name)
-        (home/"config.yaml").write_text("model: {default: sol}")
+        (home/"config.yaml").write_text("model: {default: gpt-6.3-astra}")
         db = sqlite3.connect(":memory:", isolation_level=None)
         self.addCleanup(db.close)
         db.execute("create table events(seq integer,chat text,data text)")
@@ -27,6 +27,13 @@ class Tests(IsolatedAsyncioTestCase):
         self.r = NS(home=home,db=db,hist=NS(seq=1,reset_seq=0),busy=Mock(return_value=False),runner=runner)
         self.job = m.Morning(self.r)
         self.data = {name:["One"] for name in m.FILES}
+
+    @patch.object(m, "binding", return_value=("s", "abc"))
+    async def test_reflection_uses_chat_model_with_low_effort(self, _):
+        with patch.object(m, "isolated_reply", return_value=json.dumps(self.data)) as reply:
+            self.assertTrue(await self.job.check("2030-01-01"))
+        self.assertEqual(reply.call_args.args[2], "gpt-6.3-astra")
+        self.assertEqual(reply.call_args.kwargs["effort"], "low")
 
     def test_limits_and_links(self):
         m.save(self.home,self.data)

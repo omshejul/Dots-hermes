@@ -216,8 +216,7 @@ def _planner_output(raw, originals):
 
 
 async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
-    import yaml
-    from .reminder_voice import isolated_reply
+    from .reminder_voice import SOL, isolated_reply
     from .reminders import checkin, stamp, quiet_since, ready_after, wake_until
     from .morning import notes
     from . import care, initiative, followups, commitments, delegation
@@ -402,13 +401,11 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
                 and (not timing or bridge.phone_consent("timing") is timing)
                 and ("routines" not in state or bridge.routine_consent() is consent))
 
-    model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
-
     async def decide(**extra):
         if team and (not valid() or not await asyncio.to_thread(allowed) or not valid()):
             raise delegation.UsageSkipped
         payload = json.dumps({**data, **extra}, ensure_ascii=False, separators=(",", ":"))
-        raw = await asyncio.to_thread(isolated_reply, prompt, payload, model, r.home / "codex/auth.json",
+        raw = await asyncio.to_thread(isolated_reply, prompt, payload, SOL, r.home / "codex/auth.json",
                                       max_chars=3200, timeout=45, tools_off=True, effort="low", stage="heartbeat")
         items = _planner_output(raw, originals)
         if not isinstance(items, (dict, list)):

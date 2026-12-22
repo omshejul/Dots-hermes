@@ -10,7 +10,7 @@ from . import commitments, initiative
 from .heartbeat import allowed, google, label
 from .morning import notes
 from .reminders import IST, quiet_since, ready_after, wake_until
-from .reminder_voice import isolated_reply
+from .reminder_voice import SOL, isolated_reply
 
 
 def calendar_context(home, local):
@@ -130,7 +130,6 @@ def available(r, now, night, recent):
 
 
 async def prepare(r, night):
-    import yaml
     now = int(time.time())
     if now < getattr(r, "care_after", 0):
         return ""
@@ -177,9 +176,8 @@ async def prepare(r, night):
                             (now-7*86400,)).fetchone():
             choices.append("interest")
         payload.update(choices=choices, samples=samples, drafts=[v.splitlines()[0] for v in work.values()])
-    model = yaml.safe_load((r.home / "config.yaml").read_text())["model"]["default"]
     raw = await asyncio.to_thread(isolated_reply, Path(__file__).with_name("CARE.md").read_text(),
-                                  json.dumps(payload, ensure_ascii=False), model,
+                                  json.dumps(payload, ensure_ascii=False), SOL,
                                   r.home / "codex/auth.json", max_chars=500, timeout=22, tools_off=True, effort="low")
     result = parse(raw, payload)
     if not result or seq != r.hist.seq or r.busy():

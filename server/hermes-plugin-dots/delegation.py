@@ -12,12 +12,12 @@ from pathlib import Path
 
 from .place_bridge import BROWSERS, SPECIALISTS, work_unconfirmed
 from .clear_main import KEY
+from .reminder_voice import ASTRA, LUNA
 
 class UsageSkipped(Exception):
     """Scheduled work must stop quietly when its allowance changes."""
 
 
-MODEL = "gpt-6-luna"
 T3 = Path.home() / ".local/bin/t3"
 SCRATCH = Path.home() / ".t3/scratch"
 RETENTION = 86400
@@ -82,8 +82,8 @@ def command(*args, body=""):
     return json.loads(result.stdout)
 
 
-def _worker_model(kind):
-    return "gpt-6.2-sol" if kind in BROWSERS else MODEL
+def _worker_settings(kind):
+    return (ASTRA, "low") if kind in BROWSERS else (LUNA, "medium")
 
 
 def start(job, kind, brief):
@@ -100,8 +100,9 @@ Do not access chat history, other projects, credentials or logs. Never print raw
 {SCOPE[kind]}
 Give Menaka the findings and material gaps in at most 1800 characters. If blocked, state what is missing.
 Assignment data: {json.dumps(brief, ensure_ascii=False)}"""
+    model, effort = _worker_settings(kind)
     receipt = command("start", str(SCRATCH), "-", "--title", "Menaka " + kind,
-                      "--provider", "codex", "--model", _worker_model(kind), "--option", "reasoningEffort=medium",
+                      "--provider", "codex", "--model", model, "--option", f"reasoningEffort={effort}",
                       body=prompt)
     thread, run = receipt["threadId"], receipt.get("runId")
     if not TOKEN.fullmatch(thread) or (run is not None and not TOKEN.fullmatch(run)):
@@ -113,7 +114,7 @@ def inspect(job, thread, run, kind):
     data = command("show", thread, "--messages", "32")
     info = data["thread"]
     if (info["threadId"] != thread or info["runtimeMode"] != "full-access" or
-            info["model"] != _worker_model(kind) or info["providerInstanceId"] != "codex" or
+            info["model"] != _worker_settings(kind)[0] or info["providerInstanceId"] != "codex" or
             info.get("archived") or info.get("settled") or info.get("waitingForInput") or
             info.get("pendingRequestCount") or info.get("pendingQuestionRequestIds") or
             info.get("pendingBackgroundTasks") or info.get("runCount", 1) > 1 or
@@ -341,7 +342,7 @@ preparation return {"kind":"research","brief":"short generic public research que
 For comparing supplied options use kind review. Use only the given facts. Paraphrase, omitting
 personal details, identifiers, precise locations, links and contacts. One line, 300 characters max.
 No tools or actions. Output only the JSON object or null."""
-    raw = isolated_reply(prompt, json.dumps({"statement":text},ensure_ascii=False), MODEL,
+    raw = isolated_reply(prompt, json.dumps({"statement":text},ensure_ascii=False), LUNA,
                          home / "codex/auth.json", max_chars=450, timeout=25, tools_off=True)
     return json.loads(raw)
 

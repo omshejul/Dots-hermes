@@ -15,7 +15,7 @@ class InboxReview(IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
-        (self.home / "config.yaml").write_text("model: {default: planner}")
+        (self.home / "config.yaml").write_text("model: {default: gpt-6.3-astra}")
         self.now = reminders.stamp("2030-01-05T15:00")
         self.db = sqlite3.connect(":memory:", isolation_level=None)
         self.addCleanup(self.db.close)
@@ -40,7 +40,7 @@ class InboxReview(IsolatedAsyncioTestCase):
         self.collect.assert_called_once()
         self.model.assert_called_once()
         plan = self.model.call_args
-        self.assertEqual(plan.args[2], "planner")
+        self.assertEqual(plan.args[2], "gpt-6.2-sol")
         self.assertEqual((plan.kwargs["effort"], plan.kwargs["stage"]), ("low", "heartbeat"))
         self.assertTrue(plan.kwargs["tools_off"])
         self.assertEqual(json.loads(plan.args[1])["inbox"], self.inbox)
@@ -144,7 +144,7 @@ class InboxReview(IsolatedAsyncioTestCase):
         self.model.return_value = "{}"
         await h.tick(self.r)
         self.model.assert_called_once()
-        self.assertEqual(self.model.call_args.args[2], "planner")
+        self.assertEqual(self.model.call_args.args[2], "gpt-6.2-sol")
 
     async def test_conversation_changed_during_review(self):
         def changed(*args, **kwargs):

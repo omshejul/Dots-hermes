@@ -58,7 +58,7 @@ def save(home, data):
 def reflect(home, previous, messages, day, model):
     prompt = Path(__file__).with_name("REFLECT.md").read_text()
     payload = json.dumps(dict(today=day, previous=previous, messages=messages), ensure_ascii=False)
-    raw = isolated_reply(prompt, payload, model, home / "codex/auth.json", max_chars=40000, timeout=120)
+    raw = isolated_reply(prompt, payload, model, home / "codex/auth.json", max_chars=40000, timeout=120, effort="low")
     return validate(json.loads(raw))
 
 

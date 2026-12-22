@@ -8,6 +8,8 @@ from pathlib import Path
 
 
 log = logging.getLogger(__name__)
+ASTRA = "gpt-6.3-astra"
+SOL = "gpt-6.2-sol"
 LUNA = "gpt-6-luna"
 
 

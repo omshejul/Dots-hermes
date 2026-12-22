@@ -39,10 +39,11 @@ class Specialists(IsolatedAsyncioTestCase):
     def stored(self):
         return self.db.execute("SELECT * FROM specialist_sessions").fetchall()
 
-    async def test_direct_uses_only_the_brief_and_an_isolated_sol_turn_per_role(self):
+    async def test_direct_uses_only_the_brief_and_the_assigned_model_per_role(self):
         self.reply.return_value = advice("brief")
-        efforts = dict(personal="low", work="low", care="low", auditor="medium", planning="medium")
-        for role, effort in efforts.items():
+        models = dict(personal="gpt-6.2-sol", work="gpt-6.2-sol", care="gpt-6.2-sol",
+                      auditor="gpt-6.3-astra", planning="gpt-6.3-astra")
+        for role, model in models.items():
             with self.subTest(role=role):
                 result = await s.consult(self.r, role, "Train plan", self.valid)
                 self.assertEqual(result, "Check the ticket.")
@@ -50,16 +51,16 @@ class Specialists(IsolatedAsyncioTestCase):
                 packet = json.loads(args[1])
                 self.assertTrue(packet["direct"])
                 self.assertEqual(packet["evidence"], {"brief": "Train plan"})
-                self.assertEqual(args[2], "gpt-6.2-sol")
+                self.assertEqual(args[2], model)
                 self.assertEqual(options["stage"], "specialist_" + role)
-                self.assertEqual(options["effort"], effort)
+                self.assertEqual(options["effort"], "low")
                 self.assertTrue(options["strict"])
                 self.assertTrue(options["tools_off"])
         self.assertIsNone(await s.consult(self.r, "other", "Train plan", self.valid))
         self.r.a.heartbeat_schedule = heartbeat.HeartbeatSchedule(self.db)
         self.assertIsNone(await s.consult(self.r, "planning", "Train plan", self.valid))
-        self.assertEqual(self.reply.call_count, len(efforts))
-        self.assertEqual(self.guard.call_count, len(efforts))
+        self.assertEqual(self.reply.call_count, len(models))
+        self.assertEqual(self.guard.call_count, len(models))
         self.assertFalse(self.stored())
 
     async def test_guard_stops_between_reviews(self):

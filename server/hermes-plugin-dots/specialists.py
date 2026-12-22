@@ -171,11 +171,11 @@ class Team:
         def read(name):
             return Path(__file__).with_name(name+".md").read_text()
         prompt = read("TEAM") + "\n" + read("WELLBEING" if role == "care" else role.upper())
-        effort = "medium" if role in ("auditor", "planning") else "low"
+        model = reminder_voice.ASTRA if role in ("auditor", "planning") else reminder_voice.SOL
         raw = await asyncio.to_thread(reminder_voice.isolated_reply, prompt,
-            json.dumps(packet, ensure_ascii=False, separators=(",", ":")), "gpt-6.2-sol",
+            json.dumps(packet, ensure_ascii=False, separators=(",", ":")), model,
             r.home / "codex/auth.json", max_chars=720, timeout=30, tools_off=True,
-            strict=True, effort=effort, stage="specialist_"+role)
+            strict=True, effort="low", stage="specialist_"+role)
         if valid():
             return parse(raw, packet["evidence"], role)
 
