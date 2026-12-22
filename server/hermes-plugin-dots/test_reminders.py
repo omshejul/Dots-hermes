@@ -51,7 +51,10 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertEqual(self.a._push.await_count, 2)
         note = self.a._push.await_args.args[0]
         self.assertEqual(note["chat"], "owner")
-        self.assertIn("Collect tickets", note["text"])
+        self.assertEqual(note["text"], "Missed audio call")
+        self.assertEqual(note["audio_call"], dict(direction="incoming", duration_s=0, missed=True,
+                                                  summary="I called to remind you about this: Collect tickets"))
+        self.a._notify.assert_called_with("message", frame["id"], note["text"])
 
     async def test_answer_cancels_call_fallback(self):
         result = r.manage(self.db, dict(action="add", title="Tickets", at="2030-02-01T09:10",

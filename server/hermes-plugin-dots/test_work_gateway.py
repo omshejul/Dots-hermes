@@ -16,7 +16,7 @@ from .place_bridge import PlaceBridge
 
 
 class WorkGateway(IsolatedAsyncioTestCase):
-    async def test_owner_result_and_next_message_share_the_live_gateway_route(self):
+    def _gateway(self):
         home = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.dict(Platform._value2member_map_))
         self.enterContext(patch.dict(Platform._member_map_))
@@ -37,6 +37,35 @@ class WorkGateway(IsolatedAsyncioTestCase):
         r = a.reminders = reminders.Reminders(a, runner, home)
         a.places = PlaceBridge(a)
         a.heartbeat_schedule = heartbeat.HeartbeatSchedule(r.db)
+        return a, r, inspect
+
+    async def test_voice_result_goes_only_to_audio_then_chat_resumes(self):
+        a, r, _ = self._gateway()
+        received = []
+
+        async def model(event):
+            received.append(event)
+            return "The green train stops at six." if len(received) == 1 else "Hello again!"
+
+        a.set_message_handler(model)
+        result = await asyncio.wait_for(a._voice_request("What time is the train?", ""), 5)
+        self.assertEqual(result, "The green train stops at six.")
+        if task := a._session_tasks.get(KEY):
+            await asyncio.wait_for(task, timeout=5)
+        self.assertFalse(received[0].allow_gateway_control)
+        self.assertFalse(a._call_active)
+        self.assertEqual(r.hist.seq, 0)
+        a._notify.assert_not_called()
+        self.assertFalse(any(c.args[0]["type"] in ("message", "read", "tool") for c in a._push.await_args_list))
+        r.hist.add(dict(type="message", chat="owner", role="user", id="next", ts=int(time.time()*1000),
+                        text="Hey", final=True))
+        await a.handle_message(MessageEvent(text="Hey", source=a._source("owner", "next"), message_id="next"))
+        await asyncio.wait_for(a._session_tasks[KEY], timeout=5)
+        last = r.hist.page("owner", None, 1)[0][-1]
+        self.assertEqual((last["turn"], last["text"]), ("next", "Hello again!"))
+
+    async def test_owner_result_and_next_message_share_the_live_gateway_route(self):
+        a, r, inspect = self._gateway()
         job, original = "a" * 32, "b" * 32
         now = int(time.time())
         r.hist.add(dict(type="message", chat="owner", role="user", id=original, ts=now * 1000,

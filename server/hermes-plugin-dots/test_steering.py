@@ -74,6 +74,26 @@ class Steering(IsolatedAsyncioTestCase):
         self.assertTrue(handled and warning)
         self.original.assert_not_awaited()
 
+    async def test_chat_and_voice_notes_queue_during_call_turn(self):
+        self.source.chat_id = "owner"
+        target = NS(_call_active=True)
+        self.runner._delivery_adapter_for = Mock(return_value=target)
+        for kind in ("text", "voice"):
+            self.event.message_type.value = kind
+            self.assertEqual(await self.send(), (True, None))
+            self.runner._queue_or_replace_pending_event.assert_called_with("key", self.event)
+        self.assertEqual(self.runner._queue_or_replace_pending_event.call_count, 2)
+        self.session.request_steer.assert_not_called()
+        self.runner._prepare_busy_steer_text.assert_not_awaited()
+
+    async def test_busy_call_request_never_steers_or_queues(self):
+        self.source.chat_id = "owner"
+        self.event.raw_message = {"type": "voice_call"}
+        self.assertEqual(await self.send(), (True, None))
+        self.assertTrue(self.event.raw_message["busy"])
+        self.runner._queue_or_replace_pending_event.assert_not_called()
+        self.session.request_steer.assert_not_called()
+
     async def test_stop_preserved(self):
         self.event.get_command = lambda: 'stop'
         self.assertEqual(await self.send(), (False, None))

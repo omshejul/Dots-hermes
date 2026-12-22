@@ -37,12 +37,16 @@ def install(runner):
         target = adapter
         if target is None and hasattr(runner, "_delivery_adapter_for"):
             target = runner._delivery_adapter_for(source)
-        # Only plain text and voice transcripts can steer. Keep uploads intact
-        # and give messages during a private lookup return their own turn.
+        # Never merge a spoken call request into a chat turn that won the admission race.
+        owner = getattr(source, "chat_id", None) == "owner"
+        if owner and getattr(event, "raw_message", None) == {"type": "voice_call"}:
+            event.raw_message["busy"] = True
+            return True, None
+        # Preserve uploads and give chat input during a private return or call its own turn.
         kind = event.message_type.value
         steerable = kind == "voice" or (kind == "text" and not event.media_urls)
-        private_return = getattr(source, "chat_id", None) == "owner" and getattr(target, "_work_return", None)
-        if not steerable or private_return:
+        private_turn = owner and (getattr(target, "_work_return", None) or getattr(target, "_call_active", False))
+        if not steerable or private_turn:
             runner._queue_or_replace_pending_event(session_key, event)
             return True, None
         try:

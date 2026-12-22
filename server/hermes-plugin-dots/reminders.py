@@ -862,19 +862,27 @@ class Reminders:
         for batch, in self.db.execute("SELECT batch FROM tasks WHERE voice_call=2 AND last<=?", (int(time.time())-50,)).fetchall():
             await self.call_result(dict(batch=batch, action="missed"))
 
-    async def call_result(self, frame):
+    def pending_call(self, batch):
+        if not isinstance(batch, str) or not re.fullmatch("[a-f0-9]{32}", batch):
+            return None
+        row = self.db.execute("SELECT title,description FROM tasks WHERE batch=? AND voice_call=2", (batch,)).fetchone()
+        return reminder_text(*row, "") if row else None
+
+    async def call_result(self, frame, *, require_pending=False):
         batch = frame.get("batch")
         if not isinstance(batch, str) or not re.fullmatch("[a-f0-9]{32}", batch):
             return False
         with self._transaction():
-            row = self.db.execute("SELECT title,description FROM tasks WHERE batch=? AND voice_call=2", (batch,)).fetchone()
-            if not row:
-                return True
+            reminder = self.pending_call(batch)
+            if reminder is None:
+                return not require_pending  # A retry from an older phone is idempotent.
             self.db.execute("UPDATE tasks SET voice_call=0 WHERE batch=?", (batch,))
             if frame["action"] == "answered":
                 return True
             message = self.hist.add(dict(type="message", id=batch, role="agent", chat="owner",
-                text="I called to remind you about this: " + reminder_text(*row, ""),
+                text="Missed audio call",
+                audio_call=dict(direction="incoming", duration_s=0, missed=True,
+                                summary="I called to remind you about this: " + reminder),
                 ts=int(time.time()*1000), final=True))
         await self.a._push(message)
         self.a._notify("message", batch, message["text"])

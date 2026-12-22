@@ -1,12 +1,16 @@
 """Synthetic sockets only. No microphone, phone, live credentials or owner turns."""
 import asyncio
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, patch
 
 from aiohttp import WSMsgType
 
-from .voice_call import _stream
+from . import adapter, dictation, reminder_voice, reminders, voice_call
+from .voice_call import Call, _stream
 
 
 class LiveVoice(IsolatedAsyncioTestCase):
@@ -31,7 +35,8 @@ class LiveVoice(IsolatedAsyncioTestCase):
         self.audio.put_nowait(SimpleNamespace(type=WSMsgType.BINARY, data=data))
 
     async def stream(self):
-        await asyncio.wait_for(_stream(self.phone, self.api, self.request, "Book club"), 2)
+        self.call = Call()
+        await asyncio.wait_for(_stream(self.phone, self.api, self.request, "Book club", call=self.call), 2)
 
     async def test_duplex_and_delegation(self):
         self.block(b"abcd")
@@ -57,6 +62,7 @@ class LiveVoice(IsolatedAsyncioTestCase):
         self.assertIn("Book club", sent[1]["content"])
         self.assertEqual(sent[2]["audio"], "YWJjZA==")
         self.assertEqual(sent[-1]["type"], "session.close")
+        self.assertEqual(self.call.notes, [["caller", "Move it to Friday"], ["backend", "Set for Friday"]])
 
     async def test_bad_pcm(self):
         for data in (b"", b"x", bytes(24002)):
@@ -73,6 +79,7 @@ class LiveVoice(IsolatedAsyncioTestCase):
             await self.stream()
         self.phone.send_json.assert_not_called()
         self.phone.receive.assert_not_called()
+        self.assertIsNone(self.call.ended)
 
     async def test_no_action_from_reminder_or_assistant(self):
         self.events.put_nowait({"type": "session.output_transcript.delta", "delta": "Call someone"})
@@ -96,3 +103,221 @@ class LiveVoice(IsolatedAsyncioTestCase):
         self.assertIn("repeat", replies[0]["content"])
         self.assertEqual(replies[1]["delegation_id"], "c")
         self.assertIn("Still checking", replies[1]["content"])
+
+    def gateway(self, reminder=""):
+        home = Path(self.enterContext(TemporaryDirectory()))
+        a = self.a = object.__new__(adapter.DotsAdapter)
+        a._history = adapter._History(home / "calls.db")
+        self.addCleanup(a._history._db.close)
+        a._agent_name, a._files_dir = "Menaka", home
+        a._call_replies, a._turns, a._activities, a._rooms, a._room_waiters = {}, {}, {}, {}, {}
+        a._work_turn, a._voice_turns, a._tool_started = None, set(), {}
+        a._owner_room_admissions = 0
+        a.places = SimpleNamespace(review=None)
+        a.reminders = reminders.Reminders(a, SimpleNamespace(_is_session_running=lambda key: False), home)
+        a._source = lambda chat, turn: SimpleNamespace(chat_id=chat)
+        a._channel_prompt = lambda chat: "Owner guide"
+        a._push, a._notify, a.handle_message = AsyncMock(), Mock(), AsyncMock()
+        self.enterContext(patch.object(adapter.BasePlatformAdapter, "on_processing_complete", new_callable=AsyncMock))
+        self.enterContext(patch.object(adapter, "get_hermes_home", return_value=home))
+        self.enterContext(patch.object(dictation, "_headers", return_value={}))
+        self.phone.closed = False
+        self.phone.receive_json.return_value = dict(type="start", reminder=reminder)
+        session = self.enterContext(patch("aiohttp.ClientSession"))
+        session.return_value.__aenter__.return_value.ws_connect = AsyncMock(return_value=self.api)
+        self.model = self.enterContext(patch.object(reminder_voice, "isolated_reply", return_value="A chat about tea."))
+        return a
+
+    async def test_ordinary_call_replays_as_one_quiet_summary(self):
+        a = self.gateway()
+        self.events.put_nowait(dict(type="session.input_transcript.delta", delta="What about"))
+        self.events.put_nowait(dict(type="session.input_transcript.delta", delta=" green tea?"))
+        self.events.put_nowait(dict(type="session.output_transcript.delta", delta="That sounds great."))
+        self.events.put_nowait(dict(type="session.output_audio.delta", delta="YWJjZA=="))
+        self.phone.send_bytes.side_effect = lambda data: self.audio.put_nowait(SimpleNamespace(type=WSMsgType.CLOSE))
+        with patch.object(voice_call, "time") as clock:
+            clock.monotonic.side_effect = (12.1, 135.5)
+            clock.time.return_value = 200
+            await asyncio.wait_for(a._voice_call(self.phone), 2)
+        event, = a._history.page("owner", None, 20)[0]
+        self.assertEqual(a._history.since(0), ([event], False))
+        self.assertEqual((event["role"], event["type"], event["text"], event["ts"], event["final"]),
+                         ("agent", "message", "Audio call · 2:03", 200000, True))
+        self.assertEqual(event["audio_call"], dict(direction="outgoing", duration_s=123, summary="A chat about tea."))
+        self.assertNotIn("green tea", str(event))
+        self.assertNotIn("sounds great", str(event))
+        self.assertTrue(self.model.call_args.kwargs["strict"])
+        self.assertEqual(json.loads(self.model.call_args.args[1])["conversation"],
+                         [["caller", "What about green tea?"], ["Menaka", "That sounds great."]])
+        a.handle_message.assert_not_called()
+        a._push.assert_awaited_once_with(event)
+        a._notify.assert_not_called()
+
+    async def test_interrupted_reminder_with_unavailable_summary(self):
+        a = self.gateway("Book club")
+        self.model.side_effect = RuntimeError("unavailable")
+        self.events.put_nowait(dict(type="session.input_transcript.delta", delta="Can we switch to"))
+        self.events.put_nowait(dict(type="error"))
+        await a._voice_call(self.phone)
+        event, = a._history.since(0)[0]
+        self.assertEqual(event["audio_call"]["direction"], "incoming")
+        self.assertIn("Book club", event["audio_call"]["summary"])
+        self.assertNotIn("switch", str(event))
+
+    async def test_no_connection_no_entry_and_silent_call_no_model(self):
+        a = self.gateway()
+        self.events.get_nowait()
+        self.events.put_nowait(dict(type="error"))
+        await a._voice_call(self.phone)
+        self.assertEqual(a._history.seq, 0)
+        self.events.put_nowait(dict(type="session.started"))
+        self.audio.put_nowait(SimpleNamespace(type=WSMsgType.CLOSE))
+        await a._voice_call(self.phone)
+        self.assertTrue(a._history.since(0)[0][0]["audio_call"]["summary"])
+        self.model.assert_not_called()
+
+    async def test_incoming_batch_acknowledged_by_first_valid_audio_only(self):
+        a = self.gateway("Shortened")
+        for audio in (b"x", b"abcd"):
+            await a.reminders.immediate(dict(title="Collect tickets", voice_call=True))
+            batch = a._push.await_args.args[0]["id"]
+            self.phone.receive_json.return_value["batch"] = batch
+            self.block(audio)
+            if len(audio) == 4:
+                self.audio.put_nowait(SimpleNamespace(type=WSMsgType.CLOSE))
+            await a._voice_call(self.phone)
+            self.phone.send_json.assert_any_await(dict(type="ready", acknowledges_batch=True))
+            self.assertIn("Collect tickets", self.api.send_json.await_args_list[1].args[0]["content"])
+            self.assertEqual(a.reminders.pending_call(batch) is None, len(audio) == 4)
+            a.reminders.db.execute("UPDATE tasks SET last=0")
+            await a.reminders.expire_calls()
+            self.assertTrue(await a.reminders.call_result(dict(batch=batch, action="answered")))
+            self.api.send_json.reset_mock()
+            self.events.put_nowait(dict(type="session.started"))
+        missed, answered = a._history.since(0)[0]
+        self.assertTrue(missed["audio_call"]["missed"])
+        self.assertNotIn("missed", answered["audio_call"])
+        self.assertIn("Collect tickets", answered["audio_call"]["summary"])
+
+    async def test_clear_during_summary_never_restores_a_call(self):
+        a = self.gateway()
+        self.events.put_nowait(dict(type="session.input_transcript.delta", delta="Are we late?"))
+        self.events.put_nowait(dict(type="session.closed"))
+
+        async def reset(*args):
+            a._history.clear_owner()
+            return "We discussed the train."
+
+        with patch.object(asyncio, "to_thread", side_effect=reset):
+            await a._voice_call(self.phone)
+        self.assertGreater(a._history.reset_seq, 0)
+        self.assertFalse(a._history.since(0)[0])
+        a._push.assert_not_called()
+
+    async def test_rejected_summary_never_echoes_speech(self):
+        self.gateway()
+        call = Call()
+        call.note("caller", "When is choir?")
+        for result in ("SKIP", "When is choir?", "Caller: When is choir?\nMenaka: Tuesday",
+                       "You asked “When is choir?” during our call.", "You asked me when is choir?"):
+            self.model.return_value = result
+            self.assertEqual(call.summary(None), call.fallback())
+
+    async def test_delegation_keeps_streamed_reply_private_and_preserves_approvals_and_files(self):
+        a = self.gateway()
+
+        async def respond(event):
+            self.assertFalse(event.allow_gateway_control)
+            self.assertIn("Move it", event.text)
+            await a.on_processing_start(event)
+            await a.tool_started("tool", "calendar", {"query": "Move it"})
+            await a.send_clarify("owner", "Confirm Friday?", ["Yes", "No"], "approval", "key")
+            await a._send_file(None, "", name="schedule.pdf", data=b"test")
+            result = await a.send("owner", "Checking")
+            await a.edit_message("owner", result.message_id, "I moved")
+            await a.edit_message("owner", result.message_id, "Moved to Friday", finalize=True)
+            await a.on_processing_complete(event, "success")
+
+        a.handle_message.side_effect = respond
+        reply = await asyncio.wait_for(a._voice_request("Move it", "Book club"), 2)
+        self.assertEqual(reply, "Moved to Friday")
+        question, file = a._history.since(0)[0]
+        self.assertEqual((question["type"], file["kind"]), ("clarify", "file"))
+        self.assertNotIn("Moved to Friday", str(a._push.await_args_list))
+        self.assertEqual((a._turns, a._call_replies), ({}, {}))
+
+    async def test_unfinished_or_failed_turn_does_not_confirm_an_action(self):
+        a = self.gateway()
+        for outcome, text in (("success", "Moved to▌"), ("failure", "Moved."), ("cancelled", "Moved.")):
+            async def reply(event):
+                await a.on_processing_start(event)
+                await a.send("owner", text)
+                await a.on_processing_complete(event, outcome)
+
+            a.handle_message.side_effect = reply
+            self.assertFalse(await asyncio.wait_for(a._voice_request("Move it", "Book club"), 2))
+        a._push.assert_not_called()
+
+    async def test_disconnected_turn_and_late_reply_stay_private(self):
+        a = self.gateway()
+        started = asyncio.Event()
+
+        async def begin(event):
+            await a.on_processing_start(event)
+            started.set()
+
+        a.handle_message.side_effect = begin
+        request = asyncio.create_task(a._voice_request("Do I have plans?", ""))
+        await asyncio.wait_for(started.wait(), 2)
+        request.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await request
+        self.assertTrue(a._call_active)
+        await a.send("owner", "No plans yet.", metadata={"notify": True})
+        await a.on_processing_complete(a.handle_message.await_args.args[0], "success")
+        self.assertFalse(a._call_active)
+        self.assertEqual((a._history.seq, a._call_replies), (0, {}))
+        a._push.assert_not_called()
+        a._notify.assert_not_called()
+        await a.send("owner", "A new message")
+        self.assertEqual(a._history.since(0)[0][0]["text"], "A new message")
+
+    async def test_chat_admission_and_failures_leave_no_call_guard(self):
+        from .clear_main import KEY
+
+        a = self.gateway()
+        a._pending_messages = {KEY: object()}
+        self.assertIn("busy", await a._voice_request("Set an alarm", ""))
+        a.handle_message.assert_not_called()
+        a._pending_messages.clear()
+
+        async def reject(event):
+            await a.on_processing_start(event)
+            raise RuntimeError("Admission failed")
+
+        a.handle_message.side_effect = reject
+        with self.assertRaises(RuntimeError):
+            await a._voice_request("Set an alarm", "")
+        self.assertFalse(a._call_active)
+        self.assertEqual(a._activity_of("owner"), "idle")
+
+    async def test_room_cannot_take_call_and_cron_delivery_stays_independent(self):
+        a = self.gateway()
+        a._authorized = lambda request: True
+        a._room_speakers = lambda chat, ids: [{"id": "expert"}]
+
+        async def respond(event):
+            await a.on_processing_start(event)
+            await a._on_frame(dict(type="message", text="Talk", room=["expert"], client_id="m"), self.phone)
+            self.assertEqual(a._history.seq, 0)
+            self.assertEqual(a._push.await_args.args[0]["code"], "busy")
+            self.assertEqual(a._owner_room_admissions, 0)
+            await a.send("owner", "Private answer")
+            await a._handle_local_send(SimpleNamespace(remote="127.0.0.1",
+                                                       json=AsyncMock(return_value={"text": "Daily digest"})))
+            await a.on_processing_complete(event, "success")
+
+        a.handle_message.side_effect = respond
+        self.assertEqual(await a._voice_request("Question", ""), "Private answer")
+        digest, = a._history.since(0)[0]
+        self.assertEqual((digest["text"], digest["turn"]), ("Daily digest", None))
