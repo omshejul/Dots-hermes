@@ -118,16 +118,16 @@ def save(db, args, now, *, source=None, commitment=None, cursor=None):
 
 
 def _hold(db, now):
-    from .reminders import wake_until
-    until = wake_until(db, now)
-    # A timed check has only a 15 minute delivery window. Move it once when due
-    # during sleep. Leave phone-only expiries and checks scheduled later alone.
-    if until:
+    from .reminders import PACE, ready_after, wake_until
+    wake = wake_until(db, now)
+    until = max(wake + PACE if wake else 0, ready_after(db, now))
+    # Move checks as they become due so the 15 minute expiry does not swallow
+    # the tail of a queue. Phone-only expiries and later checks stay unchanged.
+    if until > now:
         db.execute("""UPDATE followups SET due=?,wake_hold=1 WHERE due>? AND due!=?
                       AND (due<=? OR wake_hold=1)""", (until, now-GAP, until, now))
-    else:
-        db.execute("UPDATE followups SET due=min(due,?),wake_hold=0 WHERE wake_hold=1", (now,))
-    return until
+        return until
+    db.execute("UPDATE followups SET due=min(due,?),wake_hold=0 WHERE wake_hold=1", (now,))
 
 
 def candidate(r, now, phone):

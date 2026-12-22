@@ -281,11 +281,11 @@ def phone_reminder(action: Literal["list", "add", "later", "done", "cancel", "fo
                    mode: Literal["phone_use", "time", "both", "review", "none"] | None = None,
                    state: Literal["pending", "in_progress", "postponed", "waiting", "completed", "no_longer_relevant"] | None = None,
                    second: str = "", requested_check: bool = False, call_number: str = "",
-                   wake_up: bool = False, sleep_from: str = "") -> dict:
-    """Use add with a short title and optional description. Use ISO datetime in IST for add/later, or at="now" for an immediate non-ringing add. The reminder appears in chat, so don't send it again. Use returned id for changes. Confirm an exact time only for scheduled=true and explicit=true with matching at, urgent and repeat. List only to find items or resolve uncertainty.
+                   wake_up: bool = False, sleep_from: str = "", priority: int = 1) -> dict:
+    """Use add with a short title and optional description. Use ISO datetime in IST for add/later, or at="now" for an immediate non-ringing add. The reminder appears in chat, so don't send it again. Use returned id for changes. Verify scheduled, explicit, at, urgent and repeat. Treat ordinary times as targets. Use priority 2 for time-sensitive adds, 1 normally, 0 for flexible ones. Allow at least five minutes after waking and between reminders. Check postponed_until. List only to find items or resolve uncertainty.
     When useful include a question and 2-4 short reply options in her language. These are ordinary replies. Dismissal, Stop and “I’ll do it” do not establish completion. Decide whether to track or follow up from her reply.
     Use urgent=true only for explicitly urgent or ringing alarms. Supply a task-specific question and options for after Stop. For recurring alarms use repeat=daily or weekly and the next future IST occurrence. Stop ends one occurrence, cancel removes the series and later shifts the series.
-    For “wake me” add urgent=true and wake_up=true. This holds ordinary reminders until the alarm. Check sleep_from and at. Optional sleep_from is an explicit bedtime (ISO or now, within 12 hours before waking). If she says she's up early use action awake to release held reminders without cancelling her alarm. Mention postponed_until if an alert will wait.
+    For “wake me” add urgent=true and wake_up=true. Earlier reminders wait until a few minutes after wake-up. Check sleep_from and at. Optional sleep_from is an explicit bedtime (ISO or now, within 12 hours before waking). If she says she's up early use action awake to release held reminders without cancelling her alarm. Mention postponed_until if an alert will wait.
     Use track to remember an ongoing private commitment. List returns commitments. Supply state and title for a new one or id to update it. Description holds the next step or dependency. Each update replaces its planned check. Use mode review with optional at for a silent review, none to wait for new information, or phone_use/time/both with question and optional second. Completed and no_longer_relevant close the item.
     For a one-off pending reply use follow_up for a separate, non-ringing status check. Write the exact brief question in title.
     For a call check via track or follow_up, include call_number only when you know the verified E.164 number. This checks for an outgoing attempt before asking.
@@ -299,7 +299,7 @@ def phone_reminder(action: Literal["list", "add", "later", "done", "cancel", "fo
         return _request(dict(tool="remind_now", title=title, description=description, question=question, options=options))
     if action in ("add", "later") and len(at) <= 10:
         raise ValueError("A reminder needs a time")
-    args = dict(action=action, title=title, at=at, id=id, explicit=True, urgent=urgent, description=description, question=question, options=options, repeat=repeat, mode=mode, state=state, second=second, requested_check=requested_check, call_number=call_number, wake_up=wake_up, sleep_from=sleep_from)
+    args = dict(action=action, title=title, at=at, id=id, explicit=True, urgent=urgent, description=description, question=question, options=options, repeat=repeat, mode=mode, state=state, second=second, requested_check=requested_check, call_number=call_number, wake_up=wake_up, sleep_from=sleep_from, priority=priority)
     return json.loads(command(args, HOME / ".hermes"))
 
 

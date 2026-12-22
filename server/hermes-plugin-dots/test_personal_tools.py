@@ -162,7 +162,11 @@ class PersonalToolsTest(unittest.TestCase):
             self.assertTrue(alarm["wake_up"])
             self.assertEqual(stamp(alarm["sleep_from"]), now)
             alert = tools.phone_reminder("add", "Keys", "2030-02-01T08:00")
-            self.assertEqual(alert["postponed_until"], alarm["at"])
+            self.assertEqual(stamp(alert["postponed_until"]), stamp(alarm["at"])+300)
+            train = tools.phone_reminder("add", "Train", "2030-02-01T08:00", priority=2)
+            self.assertEqual(train["priority"], 2)
+            self.assertEqual(train["postponed_until"], alert["postponed_until"])
+            tools.phone_reminder("cancel", id=train["id"])
             self.assertEqual(tools.phone_reminder("awake"), {"updated":1})
             current = {t["id"]: t for t in tools.phone_reminder("list")["tasks"]}
             self.assertTrue(current[alarm["id"]]["wake_released"])

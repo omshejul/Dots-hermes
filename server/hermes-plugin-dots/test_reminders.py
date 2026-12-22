@@ -155,7 +155,10 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertFalse(r.respond(self.db, batch, "done", self.now))
         other, = self.s.profile()["items"]
         self.assertNotIn(other["title"], body)
-        self.now += 15
+        self.now += 299
+        await self.s.tick(False)
+        self.a._notify.assert_called_once()
+        self.now += 1
         await self.s.tick(False)
         self.assertIn(other["title"], self.a._notify.call_args.args[-1])
         self.assertTrue(r.respond(self.db, self.a._notify.call_args.args[1], "later", self.now))
@@ -211,19 +214,21 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertEqual(self.wake(), dict(wake, status="matched"))
         self.assertEqual(wake["sleep_from"], "2030-01-31T23:00:00+05:30")
         second = self.add("Second", explicit=True)
-        self.assertEqual(second["postponed_until"], wake["at"])
+        self.assertEqual(r.stamp(second["postponed_until"]), r.stamp(wake["at"]) + 600)
         tasks = {t["id"]: t for t in r.manage(self.db, {"action":"list"})["tasks"]}
-        self.assertEqual(tasks[first["id"]]["postponed_until"], wake["at"])
+        self.assertEqual(r.stamp(tasks[first["id"]]["postponed_until"]), r.stamp(wake["at"]) + 300)
         self.assertEqual(tasks[first["id"]]["at"], first["at"])
-        self.assertEqual(self.s.hint(), r.stamp(wake["at"])*1000)
+        self.assertEqual(self.s.hint(), (r.stamp(wake["at"])+300)*1000)
         alarm = self.wake(title="Urgent", wake_up=False, at="2030-02-01T09:02")
         self.now += 120
         await self.s.tick(True)
         self.a._notify.assert_called_once_with("reminder", f"alarm-{alarm['id']}-{self.now}", "Urgent")
         self.assertNotIn("wake_up", self.a._push.await_args.args[0])
         self.now = r.stamp(wake["at"])
-        for _ in range(3):
+        for seconds, count in [(0,2), (299,2), (1,3), (299,3), (1,4)]:
+            self.now += seconds
             await self.s.tick(False)
+            self.assertEqual(self.a._notify.call_count, count)
         events = [c.args[0] for c in self.a._push.await_args_list]
         self.assertTrue(events[1]["wake_up"])
         self.assertCountEqual([e["text"] for e in events[2:]], ["Reminder: First", "Reminder: Second"])
@@ -237,6 +242,10 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertEqual(r.manage(self.db, dict(action="awake")), {"updated":1})
         self.assertEqual(r.manage(self.db, dict(action="awake")), {"updated":0})
         self.assertIsNone(r.wake_until(self.db, self.now))
+        self.now += 299
+        await self.s.tick(False)
+        self.a._notify.assert_not_called()
+        self.now += 1
         await self.s.tick(False)
         self.a._notify.assert_called_once()
         alarm, = self.s.profile()["items"]
@@ -249,6 +258,50 @@ class Tests(IsolatedAsyncioTestCase):
         alarm, = self.s.profile()["items"]
         self.assertFalse(alarm["wake_released"])
         self.assertEqual(r.wake_until(self.db, self.now+23*3600), self.now+86400)
+
+    async def test_wake_stop_starts_grace_again_even_after_restart(self):
+        alarm = self.wake()
+        self.add(explicit=True)
+        self.now = r.stamp(alarm["at"])
+        await self.s.tick(False)
+        self.now += 100
+        self.assertTrue(r.respond(self.db, self.a._notify.call_args.args[1], "done", self.now))
+        r.init(self.db)
+        self.now += 299
+        await self.s.tick(True)
+        self.a._notify.assert_called_once()
+        self.now += 1
+        await self.s.tick(True)
+        self.assertEqual(self.a._notify.call_count, 2)
+
+    async def test_priority_then_oldest_and_real_delivery_spacing_after_late_start(self):
+        for title, priority in (("Flexible",0), ("First",1), ("Second",1), ("Train",2)):
+            r.manage(self.db, dict(action="add", title=title, priority=priority,
+                                   at=r.followups.iso(self.now), explicit=True))
+        visible = self.s.profile()["items"]
+        self.assertEqual([t["title"] for t in visible], ["Train", "First", "Second", "Flexible"])
+        self.assertEqual([t["next_ms"] for t in visible], [(self.now+300*i)*1000 for i in range(4)])
+        self.now += 3600
+        await self.s.tick(False)
+        self.assertEqual(self.a._notify.call_args.args[-1], "Reminder: Train")
+        self.assertTrue(r.manage(self.db, dict(action="cancel", id=visible[1]["id"]))["updated"])
+        self.assertEqual(self.s.hint(), (self.now+300)*1000)
+        self.now += 299
+        await self.s.tick(True)
+        self.a._notify.assert_called_once()
+        self.now += 1
+        await self.s.tick(False)
+        self.assertEqual(self.a._notify.call_args.args[-1], "Reminder: Second")
+        self.assertEqual(self.s.hint(), (self.now+300)*1000)
+
+    async def test_ringing_alarm_ignores_spacing(self):
+        self.add(explicit=True)
+        await self.s.tick(False)
+        self.wake(wake_up=False, at=r.followups.iso(self.now+60))
+        self.now += 60
+        await self.s.tick(False)
+        self.assertTrue(self.a._push.await_args.args[0]["urgent"])
+        self.assertEqual(self.a._notify.call_count, 2)
 
     def test_wake_recalculates_on_edit_and_cancel_and_survives_restart(self):
         item = self.wake()
@@ -272,8 +325,8 @@ class Tests(IsolatedAsyncioTestCase):
         await self.s.tick(False)
         self.a._notify.assert_called_once()
         future = r.manage(self.db, dict(action="add", title="Morning keys", at="2030-02-02T08:00", explicit=True))
-        self.assertEqual(future["postponed_until"], wake["at"])
-        self.assertEqual(self.s.hint(), r.stamp(wake["at"])*1000)
+        self.assertEqual(r.stamp(future["postponed_until"]), r.stamp(wake["at"])+300)
+        self.assertEqual(self.s.hint(), (r.stamp(wake["at"])+300)*1000)
         self.now = r.stamp("2030-02-01T13:00")
         nap = self.wake(at="2030-02-01T15:30", sleep_from="now")
         self.assertEqual(r.stamp(nap["sleep_from"]), self.now)
@@ -304,7 +357,7 @@ class Tests(IsolatedAsyncioTestCase):
             await self.s.tick(True)
         self.compose.assert_called_once()
         self.a._notify.assert_not_called()
-        self.assertEqual(self.s.hint(), r.stamp("2030-02-01T10:30")*1000)
+        self.assertEqual(self.s.hint(), r.stamp("2030-02-01T10:35")*1000)
 
     async def test_evening_and_morning_do_not_force_retries(self):
         self.add()

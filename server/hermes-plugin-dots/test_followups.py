@@ -165,8 +165,11 @@ class FollowUps(IsolatedAsyncioTestCase):
         self.now += 2280
         await f.prepare(self.r, False)
         self.a._notify.assert_not_called()
-        self.assertEqual(f.plans(self.db, self.now)[0]["at"], f.iso(until))
-        self.now = until
+        self.assertEqual(f.plans(self.db, self.now)[0]["at"], f.iso(until+300))
+        self.now = until+299
+        await f.prepare(self.r, False)
+        self.a._notify.assert_not_called()
+        self.now += 1
         await f.prepare(self.r, False)
         await f.prepare(self.r, False)
         self.a._notify.assert_called_once()
@@ -180,8 +183,30 @@ class FollowUps(IsolatedAsyncioTestCase):
         self.a._notify.assert_not_called()
         self.now += 1800
         reminders.manage(self.db, dict(action="awake"))
+        self.now += 299
+        await f.prepare(self.r, False)
+        self.a._notify.assert_not_called()
+        self.now += 1
         await f.prepare(self.r, False)
         self.a._notify.assert_called_once()
+
+    async def test_followup_and_reminders_share_spacing_without_expiry(self):
+        self.save("time")
+        for i in range(4):
+            reminders.manage(self.db, dict(action="add", title=f"Task {i}", at=f.iso(self.now+2400), explicit=True))
+        self.now += 2400
+        for i in range(4):
+            await self.r.tick(False)
+            await f.prepare(self.r, False)
+            self.assertEqual(self.a._notify.call_count, i+1)
+            self.now += 300
+        await f.prepare(self.r, False)
+        self.assertEqual(self.a._notify.call_count, 5)
+        self.assertEqual(self.a._notify.call_args.args[0], "message")
+        reminders.manage(self.db, dict(action="add", title="Next", at=f.iso(self.now), explicit=True))
+        await self.r.tick(True)
+        self.assertEqual(self.r.hint(), (self.now+300)*1000)
+        self.assertEqual(self.a._notify.call_count, 5)
 
     async def test_cancel_does_not_touch_daily_alarm_or_replay_ticket(self):
         reminders.manage(self.db, dict(action="add", title="Ring", at=f.iso(self.now+3600),

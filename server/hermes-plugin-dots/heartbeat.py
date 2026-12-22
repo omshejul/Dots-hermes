@@ -218,7 +218,7 @@ def _planner_output(raw, originals):
 async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     import yaml
     from .reminder_voice import isolated_reply
-    from .reminders import checkin, stamp, quiet_since, wake_until
+    from .reminders import checkin, stamp, quiet_since, ready_after, wake_until
     from .morning import notes
     from . import care, initiative, followups, commitments, delegation
     db = r.db
@@ -299,7 +299,7 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     until = wake_until(db, now)
     if until:
         hints["wake_at"] = datetime.fromtimestamp(until, IST).isoformat()
-    can_nudge = not (pending or until or hints.get("call_state") == "busy" or hints.get("sleep") == "asleep"
+    can_nudge = not (pending or until or ready_after(db, now) > now or hints.get("call_state") == "busy" or hints.get("sleep") == "asleep"
             or (count or 0) >= 3 or now-(last or 0) < 7200
             or any(now-m.get("ts",0)/1000 < 180 for m in recent if m.get("type") == "message")
             or not 8 <= datetime.fromtimestamp(now, IST).hour < 22
@@ -1069,8 +1069,8 @@ async def tick(r):
         seen.update(s.partition(":")[2] for s, in db.execute("SELECT source FROM decisions"))
     if not urgent_item and any(now - m.get("ts", 0)/1000 < 180 for m in recent if m.get("type") == "message"):
         return
-    from .reminders import quiet_since, wake_until
-    if not urgent_item and wake_until(db, now):
+    from .reminders import quiet_since, ready_after, wake_until
+    if not urgent_item and (wake_until(db, now) or ready_after(db, now) > now):
         return
     count, last = db.execute("SELECT sum(sent>=?),max(sent) FROM nudges WHERE casual=1",
                              (quiet_since(db, int(midnight(now).timestamp())),)).fetchone()

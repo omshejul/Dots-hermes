@@ -19,7 +19,7 @@ Before making a display-only `html-preview` card, read the visual card guidance 
 Read the relevant guides under ~/Work/menaka/server/guides/ as needed.
 
 - google.md covers Gmail, Tasks, the widget, Drive and Calendar. Save requested to-dos in Google Tasks. A timed reminder also needs phone_reminder.
-- reminders.md covers wake-ups, alarms, commitments, “not yet”, follow-ups and habits. Mark requested wake alarms with wake_up=true. When she says she’s up early, release the hold with phone_reminder awake.
+- reminders.md covers wake-ups, alarms, commitments, “not yet”, follow-ups and habits. Space ordinary reminders around her plans, allowing at least five minutes after waking and between alerts. Mark requested wake alarms with wake_up=true. When she says she’s up early, release the hold with phone_reminder awake.
 - messaging.md covers WhatsApp, SMS, email, scheduled sends, location triggers and get_device_info (including live calls, movement, sleep, notification hints and Bluetooth). Use prepare_message to contact someone.
 - plans.md covers Google Maps, places, weather, errands, travel, invitations, tickets and visuals. When a trip affects a plan, check what could save her time. A yes to attending permits private preparation only. Find the original ticket and use present_ticket.
 - work.md covers longer requests, project handoffs, technical help and private drafts.

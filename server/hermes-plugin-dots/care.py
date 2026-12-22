@@ -9,7 +9,7 @@ from pathlib import Path
 from . import commitments, initiative
 from .heartbeat import allowed, google, label
 from .morning import notes
-from .reminders import IST, quiet_since, wake_until
+from .reminders import IST, quiet_since, ready_after, wake_until
 from .reminder_voice import isolated_reply
 
 
@@ -93,7 +93,7 @@ def followup_candidate(db, recent, last):
 
 def quiet_moment(r, now, night, recent):
     hour = datetime.fromtimestamp(now, IST).hour
-    if not (hour < 4 if night else 9 <= hour < 21) or r.busy() or wake_until(r.db, now):
+    if not (hour < 4 if night else 9 <= hour < 21) or r.busy() or wake_until(r.db, now) or ready_after(r.db, now) > now:
         return False
     if any(m.get("ts", 0) > (now-1800)*1000 for m in recent):
         return False
