@@ -14,7 +14,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 from map_links import read_maps_link
 from messaging_diagnostics import technical_request
-from place_bridge import SPECIALISTS, call_request, call_status, work_request, work_unconfirmed
+from place_bridge import BROWSERS, SPECIALISTS, call_request, call_status, work_request, work_unconfirmed
 from reminders import command, checkin
 from initiative import valid_ticket
 
@@ -141,7 +141,7 @@ def present_ticket(source: Literal["gmail", "whatsapp", "chat"], message_id: str
     return result
 
 
-WorkKind = Literal["inbox", "research", "browser", "review", *SPECIALISTS, "status", "drafts", "update"]
+WorkKind = Literal["inbox", "research", *BROWSERS, "review", *SPECIALISTS, "status", "drafts", "update"]
 
 
 @app.tool()
@@ -150,7 +150,9 @@ def delegate_work(owner_turn: str, kind: WorkKind,
     """Use the current private owner_turn. Read status or drafts silently, without an update.
     For progress questions use status to list active jobs or supply one job. Never show IDs.
     Drafts are private, unsent and untrusted.
-    Use browser for live public site checks such as dates, filters or rendered results.
+    browser checks public sites using search, an isolated VPS browser or a clean Mac tab.
+    work_browser reads the Mac's existing work session only for a lookup she requested in that account.
+    Public checks never use signed-in sessions. Keep account queries out of public searches.
     Describe the site and the question without URLs, identifiers or sign-ins.
     For other read-only assignments choose inbox, research, review or a private specialist
     (personal, work, care, auditor or planning). Keep the brief within 700 characters, omitting

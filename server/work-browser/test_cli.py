@@ -1,0 +1,49 @@
+"""Offline contract checks for the work browser client."""
+import json
+from pathlib import Path
+import runpy
+import unittest
+from unittest.mock import Mock, patch
+
+cli = runpy.run_path(str(Path(__file__).with_name("menaka-work")))
+Connection = cli["WorkConnection"]
+
+
+class WorkBrowserTests(unittest.TestCase):
+    def call(self, args, path, body=None, response=None, status=200):
+        reply = Mock(status=status)
+        reply.read.return_value = json.dumps(response or {}).encode()
+        with patch.object(Connection, "request") as send, patch.object(Connection, "getresponse", return_value=reply):
+            try:
+                return cli["main"](args)
+            finally:
+                if body is None:
+                    send.assert_called_once_with("GET", path)
+                else:
+                    send.assert_called_once_with("POST", path, json.dumps(body), {"Content-Type": "application/json"})
+
+    def test_open_contexts(self):
+        url = "https://example.org/"
+        for cmd, route in [("open", "/navigate"), ("public-open", "/public-navigate")]:
+            tab = self.call([cmd, url], route, {"url": url, "newTab": True}, {"tabId": "only_A-1"})
+            self.assertEqual(tab, "only_A-1")
+            with patch.object(Connection, "request"), self.assertRaisesRegex(SystemExit, "without credentials"):
+                cli["main"]([cmd, "https://user@site.example/"])
+
+    def test_tab_operations(self):
+        nodes = [{"ref": "e1", "role": "textbox", "value": "secret"}, {"ref": "e2", "name": "", "label": "Go"}]
+        result = self.call(["snapshot", "T"], "/tabs/T/snapshot?filter=interactive&maxTokens=2000", response={"nodes": nodes})
+        self.assertEqual(result, "[e1] textbox\n[e2] element Go")
+        self.assertEqual(self.call(["text", "T"], "/tabs/T/text?mode=raw&maxChars=8000", response={"text": "Done"}), "Done")
+        self.call(["fill", "T", "e1", "query"], "/tabs/T/action", {"kind": "fill", "ref": "e1", "text": "query"})
+        self.call(["click", "T", "e2"], "/tabs/T/action", {"kind": "click", "ref": "e2"})
+        self.call(["close", "T"], "/tabs/T/close", {})
+
+    def test_paused_unavailable_and_redirect(self):
+        for status, message in [(423, "paused"), (503, "unavailable"), (302, "refused")]:
+            with self.assertRaisesRegex(SystemExit, message):
+                self.call(["close", "T"], "/tabs/T/close", {}, status=status)
+
+
+if __name__ == "__main__":
+    unittest.main()

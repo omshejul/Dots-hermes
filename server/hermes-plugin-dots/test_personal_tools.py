@@ -44,11 +44,12 @@ class PersonalToolsTest(unittest.TestCase):
         self.assertTrue(registered["read_maps_link"].annotations.readOnlyHint)
         self.assertEqual(set(registered["delegate_work"].inputSchema["properties"]),
                          {"owner_turn", "kind", "brief", "job", "update"})
+        self.assertIn("work_browser", registered["delegate_work"].inputSchema["properties"]["kind"]["enum"])
 
     def test_delegation_accepts_one_brief_or_one_job(self):
         turn, job = "a" * 32, "c" * 32
         with patch.object(tools, "_request", return_value={"status": "acknowledged", "job": job}) as request:
-            for kind in ("inbox", "research", "browser", "review"):
+            for kind in ("inbox", "research", "browser", "work_browser", "review"):
                 result = tools.delegate_work(turn, kind, "x" * 700)
                 self.assertEqual(result["job"], job)
                 request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind=kind,
@@ -83,7 +84,7 @@ class PersonalToolsTest(unittest.TestCase):
             tools.delegate_work(turn, "update", update=note)
             request.assert_called_once_with(dict(tool="delegate_work", owner_turn=turn, kind="update",
                                                  update=note, brief="", job=""))
-            for kind in ("inbox", "research", "browser", "review"):
+            for kind in ("inbox", "research", "browser", "work_browser", "review"):
                 tools.delegate_work(turn, kind, brief="Find the booking", update=note)
                 request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind=kind,
                                                 update=note, brief="Find the booking", job=""))

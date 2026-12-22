@@ -71,9 +71,36 @@ class Delegation(IsolatedAsyncioTestCase):
         self.command.return_value = self.receipt
         job = (await d.work(self.r, args))["job"]
         self.assertIn("gpt-6.2-sol", self.command.call_args.args)
-        self.assertIn('profileId="incognito"', self.command.call_args.kwargs["body"])
+        body = self.command.call_args.kwargs["body"]
+        self.assertIn('profileId="incognito"', body)
+        self.assertIn("menaka-work public-open", body)
+        self.assertNotIn("menaka-work open", body)
         self.command.return_value = self.response(job)
         self.assertEqual(d.inspect(job, "scratch-thread", "run-one", "browser"), ("failed", ""))
+        self.command.return_value = self.response(job, model="gpt-6.2-sol")
+        self.assertEqual((await d.check(self.db, job))["status"], "ready")
+
+    async def test_work_browser_is_private_and_has_no_public_fallback(self):
+        args = dict(self.args, kind="work_browser", brief="Check the renewal date in the account dashboard")
+        self.assertEqual(await d.dispatch(self.r, "chat:auto", "work_browser", args["brief"], sequence=1),
+                         {"status": "invalid"})
+        self.r.hist.get.return_value["text"] = "When does my subscription renew? Check my work account."
+        self.places.private_turn.return_value = False
+        self.assertEqual((await d.work(self.r, args))["status"], "stale")
+        self.places.private_turn.return_value = True
+        self.assertEqual((await d.work(self.r, dict(args, brief="Check https://example.org")))["status"], "invalid")
+        self.r.a._working.assert_not_awaited()
+        self.command.assert_not_called()
+        self.command.return_value = self.receipt
+        job = (await d.work(self.r, args))["job"]
+        self.assertIn("gpt-6.2-sol", self.command.call_args.args)
+        body = self.command.call_args.kwargs["body"]
+        self.assertIn("~/.local/bin/menaka-work open", body)
+        self.assertNotIn("public-open", body)
+        self.assertNotIn("preview_open", body)
+        duplicate = await d.work(self.r, dict(args, kind="browser"))
+        self.assertEqual(duplicate["job"], job)
+        self.command.assert_called_once()
         self.command.return_value = self.response(job, model="gpt-6.2-sol")
         self.assertEqual((await d.check(self.db, job))["status"], "ready")
 

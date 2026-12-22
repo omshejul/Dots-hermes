@@ -10,7 +10,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from .place_bridge import SPECIALISTS, work_unconfirmed
+from .place_bridge import BROWSERS, SPECIALISTS, work_unconfirmed
 from .clear_main import KEY
 
 class UsageSkipped(Exception):
@@ -25,6 +25,9 @@ TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:%-]{0,219}")
 PRIVATE = re.compile(r"@|\b(?:password|passcode|otp|pin code|bearer|secret|api[_ -]?key|authorization|"
                      r"verification code|ticket code|booking (?:id|reference))\b|\b\d{6,}\b|"
                      r"(?:\d[ ().+-]*){10}|[A-Za-z0-9_=-]{32,}|\x00|```", re.I)
+MAC_TAB = """The Mac command returns TAB. Use its ID only with that CLI. snapshot TAB lists control refs,
+click TAB REF navigates or filters, fill TAB REF TEXT is for non-sensitive public searches only,
+and text TAB reads results. Refresh refs after navigation. Close your tab with close TAB even if blocked."""
 SCOPE = {
     "inbox": """Search only the requested sources and time window. Use the local gateway commands
 /usr/local/lib/menaka-phone/bin/gog with --readonly --no-input --json and
@@ -39,13 +42,23 @@ addresses, IDs, booking codes, private URLs or attachments. Menaka retrieves ori
     "research": """Compare credible public sources. For each, give the publication name, title,
 date if available and useful facts. Flag uncertainty and omit URLs.
 Keep personal details out of public queries.""",
-    "browser": """Use T3's browser to verify the requested public page. Start with preview_status.
-Open public sites only, with profileId="incognito", reuseExistingTab=false and open=false on every preview_open.
-Public searches, filters and navigation are read-only. Use preview_act to operate them. When a snapshot is
-incomplete, use preview_evaluate to locate the relevant visible control or read the result before giving up.
-Verify each requested state separately. Report observed values, sources, titles, dates when available and gaps.
-Keep personal details out of queries. Stop at sign-in, CAPTCHA or changes to stored data. Close all tabs
-you opened, even if blocked. Omit URLs.""",
+    "browser": """Choose public search for published facts, T3's VPS browser for interactive pages or
+the Mac mini for a local desktop view. Respect any requested source or browser. If a tool is unavailable
+or the evidence is incomplete, another public option can help within this job. Keep personal details
+out of queries. Stop at sign-in, CAPTCHA, consent or site restrictions. Never use a signed-in profile.
+For T3 check preview_status. Use profileId="incognito", reuseExistingTab=false and open=false on
+preview_open. Use preview_act for navigation and filters, preview_evaluate for missing visible details.
+Close tabs you opened. On the Mac use ~/.local/bin/menaka-work public-open https://… for a clean tab.
+""" + MAC_TAB + """
+Report the source, date if known and what you verified for each state. Distinguish published information
+from live observations. Omit URLs.""",
+    "work_browser": """For the requested account lookup use only the Mac mini's existing work session.
+Run ~/.local/bin/menaka-work open https://… on the requested service's verified domain.
+""" + MAC_TAB + """
+Filter output locally before printing. Keep the query and private data off other browsers and searches.
+If offline, unsure of the account, or faced with sign-in, consent, CAPTCHA or site restrictions, stop
+and report the gap. The owner handles sign-in on the Mac. Return just the requested facts and source
+name without personal details, links or account identifiers.""",
     "review": """Analyze the supplied facts. Compare options, check for gaps, or draft a concise
 plan. No tools or outside sources. State material assumptions.""",
 }
@@ -68,7 +81,7 @@ def command(*args, body=""):
 
 
 def _worker_model(kind):
-    return "gpt-6.2-sol" if kind == "browser" else MODEL
+    return "gpt-6.2-sol" if kind in BROWSERS else MODEL
 
 
 def start(job, kind, brief):

@@ -1,0 +1,90 @@
+#!/usr/bin/python3 -I
+"""Use the dedicated Mac work browser through its private SSH tunnel."""
+from http.client import HTTPConnection, HTTPException
+import json
+from pathlib import Path
+import re
+import socket
+import sys
+from urllib.parse import urlsplit
+
+USAGE = ("Usage: menaka-work open https://... | public-open https://... | snapshot TAB | text TAB | "
+         "click TAB REF | fill TAB REF 'nonsecret search' | close TAB")
+SOCKET = Path.home() / ".config/menaka-work/browser.sock"
+TAB = re.compile(r"[a-zA-Z0-9_-]{1,128}")
+
+
+class WorkConnection(HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(str(SOCKET))
+
+
+def request(path, body=None):
+    conn = WorkConnection("localhost", timeout=55)
+    try:
+        if body is None:
+            conn.request("GET", path)
+        else:
+            conn.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
+        res = conn.getresponse()
+        if res.status == 423:
+            sys.exit("Work browser paused on the Mac. Wait for local resume.")
+        if res.status == 503:
+            sys.exit("Mac work browser unavailable. Check before repeating an action.")
+        if not 200 <= res.status < 300:
+            sys.exit(f"Work browser refused the request (HTTP {res.status}).")
+        return json.loads(res.read(262144) or b"{}")
+    finally:
+        conn.close()
+
+
+def main(args):
+    if len(args) < 2:
+        sys.exit(USAGE)
+    cmd, target, *extra = args
+    if cmd in ("open", "public-open") and not extra:
+        url = urlsplit(target)
+        if url.scheme != "https" or not url.hostname or url.username is not None:
+            sys.exit("Use an HTTPS URL without credentials.")
+        path = "/public-navigate" if cmd == "public-open" else "/navigate"
+        tab = request(path, {"url": target, "newTab": True})["tabId"]
+        if not TAB.fullmatch(tab):
+            sys.exit("Unexpected tab ID.")
+        return tab
+    if not TAB.fullmatch(target):
+        sys.exit(USAGE)
+    path = f"/tabs/{target}/"
+    if cmd == "snapshot" and not extra:
+        data = request(path + "snapshot?filter=interactive&maxTokens=2000")
+        # Keep node labels and refs only. Never print form values or frame URLs.
+        result = "\n".join(
+            f"[{n['ref']}] {n.get('role') or 'element'} {n.get('name') or n.get('label') or ''}".rstrip()
+            for n in data["nodes"]
+        )
+    elif cmd == "text" and not extra:
+        data = request(path + "text?mode=raw&maxChars=8000")
+        result = data["text"]
+    elif cmd == "close" and not extra:
+        request(path + "close", {})
+        return "OK"
+    elif len(extra) == {"click": 1, "fill": 2}.get(cmd) and re.fullmatch(r"e[0-9]+", extra[0]):
+        payload = {"kind": cmd, "ref": extra[0]}
+        if cmd == "fill":
+            payload["text"] = extra[1]
+        request(path + "action", payload)
+        return "OK"
+    else:
+        sys.exit(USAGE)
+    suffix = "\n[truncated]" if data.get("truncated") or len(result) > 8000 else ""
+    return "".join(c for c in result[:8000] if c.isprintable() or c in "\n\t") + suffix
+
+
+if __name__ == "__main__":
+    try:
+        print(main(sys.argv[1:]))
+    except (OSError, HTTPException):
+        sys.exit("Mac work browser offline or paused. Check before repeating an action.")
+    except (ValueError, TypeError, KeyError, AttributeError):
+        sys.exit("Invalid work browser request or response.")
