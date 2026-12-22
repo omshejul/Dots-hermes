@@ -95,3 +95,65 @@ class SecretPromptTest(IsolatedAsyncioTestCase):
         self.broker.assert_awaited_once()
         self.bridge.secret_cancel(self.phone)
         await self.pending
+
+    async def test_real_broker_round_trip_outside_chat_with_disposable_phone(self):
+        import hashlib
+        import hmac
+        import sys
+        import time
+        import uuid
+        from unittest.mock import patch
+        # Use a disposable HOME, socket, identity and vault, including when run
+        # by the installed suite, which moves the plugin into a temporary package.
+        root = Path(self.enterContext(TemporaryDirectory()))
+        broker = Path(__file__).resolve().parents[1] / "phone-only/dispatch.py"
+        if not broker.is_file():
+            broker = broker.parent.parent / "server/phone-only/dispatch.py"
+        self.assertTrue(broker.is_file())
+        private = root / ".local/state/wacli/.menaka"
+        private.mkdir(parents=True, mode=0o700)
+        key = "3"*64
+        (private / "device.key").write_text(key)
+        (root / ".hermes").mkdir()
+        self.enterContext(patch("pathlib.Path.home", return_value=root))
+        del self.bridge._phone_result
+        marker = "disposable-%-value-☕"
+        wire = []
+
+        async def dispatch(reader, writer):
+            try:
+                kind, request = json.loads(await reader.readline())
+                self.assertEqual(kind, "phone_proof")
+                proc = await asyncio.create_subprocess_exec(sys.executable, "-I", str(broker),
+                    stdin=-1, stdout=-1, stderr=-1, env=dict(HOME=str(root), PATH="/usr/bin:/bin"))
+                response, error = await proc.communicate(json.dumps(request).encode())
+                wire.append((proc.returncode, error, marker.encode() in response))
+                writer.write(json.dumps([0,len(response)]).encode()+b"\n"+response)
+                await writer.drain()
+            finally:
+                writer.close()
+
+        async def submit(action, request="", version=""):
+            data = dict(action=action, name="ACME_API_KEY", ts=int(time.time()*1000), request=request,
+                        value=marker if action == "save" else "", target="", version=version, nonce=uuid.uuid4().hex)
+            raw = json.dumps(data, ensure_ascii=False)
+            def sign(text):
+                return hmac.digest(key.encode(), text.encode(), hashlib.sha256).hex()
+            frame = dict(type="secret", ref=str(uuid.uuid4()), payload=raw, proof=sign("vault:"+raw))
+            await DotsAdapter._on_frame(self.adapter, frame, self.once)
+            reply, target = self.adapter._push.await_args.args
+            self.assertIs(target, self.once)
+            self.assertEqual(reply["proof"], sign("vault-reply:"+raw+"\n"+reply["answer"]))
+            return json.loads(reply["answer"])
+
+        async with await asyncio.start_unix_server(dispatch, path=str(root / ".hermes/menaka-reader.sock")):
+            await self.start()
+            self.assertEqual((await submit("inspect", self.prompt))["version"], "")
+            self.assertEqual(await submit("save", self.prompt), {"status": "saved"})
+            self.assertEqual(await self.pending, {"status":"saved"})
+            saved = await submit("inspect")
+            self.assertTrue(saved["version"])
+            self.assertEqual(await submit("delete", version=saved["version"]), {"status":"deleted"})
+        self.assertEqual(wire, [(0,b"",False)]*4)
+        self.assertEqual(self.adapter._history.seq, 1)
+        self.assertNotIn(marker, str(self.adapter._push.await_args_list))
