@@ -66,6 +66,8 @@ import app.dotshermes.device.DeviceAccess
 import app.dotshermes.device.RoutineFeedback
 import app.dotshermes.device.RoutineLog
 import app.dotshermes.device.DraftReview
+import app.dotshermes.device.SecretPrompt
+import app.dotshermes.device.secretName
 import app.dotshermes.device.ChatConsent
 import app.dotshermes.device.PhoneSend
 import app.dotshermes.device.planSchedule
@@ -920,6 +922,7 @@ class GatewayChatRepository(
 
     private fun closeSocket() {
         consent?.result?.complete(false)
+        SecretPrompt.pending.value?.takeIf { it.agent == localAgent }?.close(true)
         DraftReview.pending.value?.takeIf { it.agent == localAgent }?.cancel()
         reconnectJob?.cancel()
         reconnectJob = null
@@ -951,7 +954,7 @@ class GatewayChatRepository(
             helloSentAt = SystemClock.elapsedRealtime()
             val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken)).put("revision", revision)
             if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
-                hello.put("browser_live", true)
+                hello.put("browser_live", true).put("secret_input", true)
                 hello.put("places", true).put("profile_reminders", true).put("device_info", true).put("drafts", true).put("one_time", true).put("chat_consent", true)
                 hello.put("routines", sharingRoutines()).put("timing", sharingTiming())
             }
@@ -978,6 +981,7 @@ class GatewayChatRepository(
                     if (webSocket !== socket || retired) return@launch
                     try {
                         // A fast tool request must see the preceding owner acknowledgement.
+                        if (frame.optString("type") == "secret_request") return@launch secretPrompt(webSocket, frame)
                         if (frame.optString("type") == "draft_request") return@launch draftReview(webSocket, frame)
                         local?.record(frame)
                         handleFrame(frame)
@@ -1014,6 +1018,7 @@ class GatewayChatRepository(
     private fun onDropped(reason: String?, tokenRefused: Boolean = false) {
         chatSearch.reset()
         consent?.result?.complete(false)
+        SecretPrompt.pending.value?.takeIf { it.agent == localAgent }?.close(true)
         DraftReview.pending.value?.takeIf { it.agent == localAgent }?.cancel()
         socket = null
         browser.reset()
@@ -1048,6 +1053,31 @@ class GatewayChatRepository(
     /** Le plugin envoie ses libellés d'outils en français : on les remplace par ceux de l'app, traduits. */
     private fun tool(event: JSONObject): ToolCall? =
         GatewayProtocol.toTool(event) { name -> toolLabel(name)?.let(context::getString) }
+
+    private fun secretPrompt(origin: WebSocket, frame: JSONObject) {
+        val link = config ?: return
+        if (link.url != app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) return
+        val ref = frame.optString("ref").takeIf { it.matches(Regex("[0-9a-f]{32}")) } ?: return
+        val turn = frame.optString("turn").takeIf { it.isNotBlank() } ?: return
+        val name = frame.optString("name").takeIf(secretName::matches) ?: return
+        fun cancel() {
+            if (socket === origin) origin.send(JSONObject().put("type", "secret_cancel").put("ref", ref).toString())
+        }
+        fun current(): Boolean {
+            val chat = chats.value[MAIN_CHAT] ?: return false
+            return socket === origin && config == link && shown && foreground && context.inUse() &&
+                _activeChat.value == MAIN_CHAT && chat.room.isEmpty() &&
+                app.dotshermes.AppContainer.agents.activeId.value == localAgent &&
+                app.dotshermes.AppContainer.agents.store.get(localAgent)?.config == link &&
+                chat.messages.lastOrNull { it.sender == Sender.User }?.remoteId == turn
+        }
+        val prompt = SecretPrompt(localAgent, ref, name, ::current, ::cancel)
+        if (!current() || !SecretPrompt.pending.compareAndSet(null, prompt)) return cancel()
+        scope.launch {
+            kotlinx.coroutines.delay(80_000)
+            prompt.close(true)
+        }
+    }
 
     private fun draftReview(origin: WebSocket, frame: JSONObject) {
         val link = config ?: return

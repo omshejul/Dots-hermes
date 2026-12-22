@@ -178,6 +178,7 @@ fun HermesApp(
     val watchBrowser: (() -> Unit)? = if (browserPage != null) {
         { activityOpen = false; liveOpen = true }
     } else null
+    var secretsOpen by remember(supportLink) { mutableStateOf(false) }
     var supportOpen by remember(supportLink) { mutableStateOf(false) }
     var selectedMessage by remember(supportLink) { mutableStateOf<ChatMessage?>(null) }
     var needsSetup by remember(link?.id, link?.config) {
@@ -441,6 +442,7 @@ fun HermesApp(
                             onDelete = { viewModel.deleteDot(sub.id) }, onPreview = { editPreview = it })
                     }
                     else -> AgentSettings(
+                        onSecrets = if (supportLink?.url == BuildConfig.DEFAULT_GATEWAY_URL) ({ secretsOpen = true }) else null,
                         onRequestChange = if (supportLink == null) null else ({ selectedMessage = null; supportOpen = true }),
                         agentId = activeAgent.orEmpty(),
                         scheduled = AppContainer.agents.activeRepo.collectAsStateWithLifecycle().value.scheduled.collectAsStateWithLifecycle().value,
@@ -460,6 +462,23 @@ fun HermesApp(
                             viewModel.disconnect()
                         },
                     )
+                }
+            }
+        }
+        val secret by app.dotshermes.device.SecretPrompt.pending.collectAsStateWithLifecycle()
+        val prompt = secret
+        val canEnter = supportLink != null && !addingAgent && !recordingActive && !agentMenuOpen &&
+            !supportOpen && !activityOpen && !screenOpen && !liveOpen && !showSetup && !showUpdate &&
+            screenshot == null && remotePlace == null && draft == null && !webPairOpen && !webSessionsOpen
+        if (prompt != null && (!canEnter || agentSheetOpen || secretsOpen || prompt.agent != activeAgent || !prompt.current())) {
+            LaunchedEffect(prompt) { prompt.close(true) }
+        } else if (canEnter && supportLink != null && (prompt != null || secretsOpen)) {
+            key(supportLink.id, prompt) {
+                app.dotshermes.device.SecretsDialog(prompt, { cancel ->
+                    secretsOpen = false
+                    prompt?.close(cancel)
+                }) { action, info, value ->
+                    app.dotshermes.device.secretExchange(context, supportLink, prompt, action, info, value)
                 }
             }
         }

@@ -204,6 +204,22 @@ def technical_consult(action: Literal["consult", "status", "follow_up"],
 
 
 @app.tool()
+def request_secret(owner_turn: str, name: str) -> dict:
+    """Open private input on the requesting Android phone. Pass the current owner_turn and
+    only a public variable NAME such as GITHUB_TOKEN or ACME_API_KEY, never its value.
+    Only on her direct private request. Read secrets.md first. She chooses whether to save,
+    run a supported operation once or cancel. A save does not use or validate a value."""
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,46}_(?:KEY|TOKEN|PASSWORD|SECRET)", name):
+        return {"status": "invalid"}
+    result = _request(dict(tool="request_secret", owner_turn=owner_turn, name=name))
+    state = result.get("status")
+    if state not in ("used", "verified", "denied", "saved", "replaced", "full", "changed",
+                     "cancelled", "unavailable", "invalid"):
+        state = "unconfirmed"
+    return {"status": state}
+
+
+@app.tool()
 def prepare_message(channel: Literal["whatsapp", "sms", "email"], body: str = "",
                     recipient: str = "", subject: str = "", delivery: Literal["now","arrive","leave","draft","switch"] = "now",
                     place: str = "", replace_id: str = "") -> dict:
@@ -357,7 +373,7 @@ def _request(args, data=b""):
     device = args.get("tool") == "get_device_info"
     try:
         with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(97 if args.get("tool") == "prepare_message" else 85 if device else 50)
+            client.settimeout(97 if args.get("tool") in ("prepare_message", "request_secret") else 85 if device else 50)
             client.connect(str(HOME / ".hermes/menaka-places.sock"))
             client.sendall(json.dumps(args, ensure_ascii=False).encode() + b"\n")
             if data:

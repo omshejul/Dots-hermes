@@ -21,6 +21,10 @@ import java.util.UUID
 object QuickReply {
     private val client by lazy { OkHttpClient.Builder().pingInterval(25, java.util.concurrent.TimeUnit.SECONDS).build() }
 
+    private val privateClient by lazy {
+        client.newBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+    }
+
     suspend fun sendToOwner(agent: String, text: String, id: String, onAck: (String) -> Unit = {}) =
         oneShot(agent, GatewayProtocol.message(id, text, MAIN_CHAT)) {
             val match = it.optString("type") == "ack" && it.optString("client_id") == id
@@ -53,7 +57,7 @@ object QuickReply {
     suspend fun request(agent: String, frame: JSONObject, timeout: Long = 90000, expected: app.dotshermes.data.model.GatewayConfig? = null): JSONObject? {
         val ref = UUID.randomUUID().toString()
         var answer: JSONObject? = null
-        oneShot(agent, frame.put("ref", ref).toString(), timeout, hello = false, expected = expected) {
+        oneShot(agent, frame.put("ref", ref).toString(), timeout, hello = false, expected = expected, privateInput = frame.optString("type") == "secret") {
             val match = it.optString("type") == "mobile_result" && it.optString("ref") == ref
             if (match) answer = it
             match
@@ -62,12 +66,12 @@ object QuickReply {
     }
 
     private suspend fun oneShot(agent: String, frame: String, timeout: Long = 15000, hello: Boolean = true,
-                                expected: app.dotshermes.data.model.GatewayConfig? = null, done: (JSONObject) -> Boolean): Boolean {
+                                expected: app.dotshermes.data.model.GatewayConfig? = null, privateInput: Boolean = false, done: (JSONObject) -> Boolean): Boolean {
         val config = AppContainer.agents.store.get(agent)?.config ?: return false
         if (expected != null && expected != config) return false
         val confirmed = CompletableDeferred<Boolean>()
         val request = Request.Builder().url(config.url).header("Authorization", "Bearer ${config.token}").build()
-        val socket = client.newWebSocket(request, object : WebSocketListener() {
+        val socket = (if (privateInput) privateClient else client).newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (hello)
                     webSocket.send(GatewayProtocol.hello(Long.MAX_VALUE / 2, foreground = false, pushToken = null))

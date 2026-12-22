@@ -161,11 +161,168 @@ def submit(cmd):
     return "unknown"
 
 
+# Private input uses the phone's existing pinned identity, with its own proof
+# domain and replay ledger. Values never go into the approvals or chat databases.
+SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,46}_(?:KEY|TOKEN|PASSWORD|SECRET)")
+CONSUMERS = Path("/usr/local/lib/menaka-secrets")
+CHECKS = {
+    "GITHUB_TOKEN": ("api.github.com", "/user"),
+    "OPENAI_API_KEY": ("api.openai.com", "/v1/models"),
+}
+
+
+def consumer(name):
+    """One fixed operation per label. Never accept a command or URL from chat."""
+    import hashlib
+    import stat
+    if name in CHECKS:
+        domain, path = CHECKS[name]
+        return "Check access at " + domain, domain + path
+    executable = CONSUMERS / name
+    description = executable.with_suffix(".txt")
+    try:
+        for entry in (CONSUMERS, executable, description):
+            st = entry.lstat()
+            if st.st_uid or st.st_mode & 0o022 or not (
+                    stat.S_ISDIR(st.st_mode) if entry == CONSUMERS else stat.S_ISREG(st.st_mode)):
+                raise ValueError
+        title = description.read_text().strip()
+        if not 1 <= len(title) <= 100 or not title.isprintable() or not executable.stat().st_mode & 1:
+            raise ValueError
+        return title, hashlib.sha256(title.encode()+b"\0"+executable.read_bytes()).hexdigest()
+    except (ValueError, OSError):
+        return "", ""
+
+
+def use_credential(name, value, target):
+    """Return only a fixed outcome, including when a provider echoes the key."""
+    if not target or consumer(name)[1] != target:
+        return "changed"
+    if name in CHECKS:
+        import http.client
+        if not re.fullmatch(r"[!-~]+", value):
+            return "invalid"
+        host, path = CHECKS[name]
+        with closing(http.client.HTTPSConnection(host, timeout=8)) as client:
+            client.request("GET", path, headers={"Authorization": "Bearer " + value, "User-Agent": "Menaka"})
+            # No redirects, retries, response bodies or upstream error strings.
+            with client.getresponse() as response:
+                if response.status in (401, 403):
+                    return "denied"
+                return "verified" if response.status == 200 else "unconfirmed"
+    # Reviewed, administrator-installed noninteractive task. No shell, arguments,
+    # inherited environment, terminal or command output in the agent's session.
+    result = subprocess.run([str(CONSUMERS / name)], env={"PATH": "/usr/bin:/bin", name: value},
+                            cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=12)
+    return "used" if result.returncode == 0 else "unconfirmed"
+
+
+def secret_cipher(create):
+    import os
+    import stat
+    from cryptography.fernet import Fernet
+    path = HOME / ".config/menaka-vault.key"
+    if create:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+            out.write(Fernet.generate_key())
+            out.flush()
+            os.fsync(out.fileno())
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+        st = os.fstat(stream.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink != 1:
+            raise ValueError
+        return Fernet(stream.read())
+
+
+def secret_process(data, now):
+    import os
+    if (set(data) != {"action", "name", "version", "target", "value", "request", "nonce", "ts"}
+            or type(data["ts"]) is not int or abs(now-data["ts"]) > 90_000
+            or not all(isinstance(v, str) for k, v in data.items() if k != "ts")
+            or not re.fullmatch("[a-f0-9]{32}", data["nonce"])
+            or not re.fullmatch("(?:[a-f0-9]{32})?", data["request"])):
+        raise ValueError
+    action, name, value = data["action"], data["name"], data["value"]
+    if (action not in ("list", "inspect", "save", "delete", "once", "use")
+            or (not SECRET_NAME.fullmatch(name) if action != "list" else name != "")
+            or bool(value) != (action in ("save", "once")) or len(value.encode()) > 4096
+            or (value and (not value.strip() or any(c in value for c in "\x00\n\r")))
+            or (data["request"] and action in ("list", "delete"))):
+        raise ValueError
+
+    directory = HOME / ".local/state/menaka-secrets"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if directory.is_symlink() or directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
+        raise ValueError
+    path = directory / "store.db"
+    if path.is_symlink():
+        raise ValueError
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        os.chmod(path, 0o600)
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE IF NOT EXISTS vault(name TEXT PRIMARY KEY, version TEXT, sealed BLOB)")
+        db.execute("CREATE TABLE IF NOT EXISTS used(nonce TEXT PRIMARY KEY, ts INTEGER)")
+        db.execute("DELETE FROM used WHERE ts < ?", (now-90_000,))
+        if db.execute("INSERT OR IGNORE INTO used VALUES(?,?)", (data["nonce"], data["ts"])).rowcount != 1:
+            return {"status": "expired"}
+        if action == "list":
+            db.commit()
+            return {"status": "listed", "names": [r[0] for r in db.execute("SELECT name FROM vault ORDER BY name")]}
+        row = db.execute("SELECT version,sealed FROM vault WHERE name=?", (name,)).fetchone()
+        version = row[0] if row else ""
+        purpose, target = consumer(name)
+        if action == "inspect":
+            db.commit()
+            return dict(status="ready", version=version, purpose=purpose, target=target)
+        if version != data["version"] or data["target"] != target:
+            db.commit()
+            return {"status": "changed"}
+        if action == "save":
+            count = db.execute("SELECT count(*) FROM vault").fetchone()[0]
+            if not row and count >= 50:
+                db.commit()
+                return {"status": "full"}
+            cipher = secret_cipher(not count and not (HOME / ".config/menaka-vault.key").exists())
+            # Bind ciphertext to the exact label and generation.
+            sealed = cipher.encrypt(json.dumps([name, data["nonce"], value]).encode())
+            db.execute("INSERT OR REPLACE INTO vault VALUES (?,?,?)", (name, data["nonce"], sealed))
+            db.commit()
+            return {"status": "replaced" if row else "saved"}
+        if action == "delete" and row:
+            db.execute("DELETE FROM vault WHERE name=?", (name,))
+            db.commit()
+            return {"status": "deleted"}
+        if action == "use" and row:
+            stored, generation, value = json.loads(secret_cipher(False).decrypt(row[1]))
+            if (name, version) != (stored, generation):
+                raise ValueError
+        elif action != "once":
+            raise ValueError
+        db.commit()  # Consume before any network or subprocess side effect.
+    try:
+        return {"status": use_credential(name, value, target)}
+    except Exception:
+        return {"status": "unconfirmed"}
+
+
+def secret_reply(key, request, now):
+    raw = request["payload"]
+    if len(raw.encode()) > 12000 or not hmac.compare_digest(mac(key, "vault:" + raw), request["proof"]):
+        raise ValueError
+    result = secret_process(json.loads(raw), now)
+    answer = json.dumps(result, ensure_ascii=False)
+    return dict(status=result["status"], answer=answer, proof=mac(key, "vault-reply:" + raw + "\n" + answer))
+
+
 def handle(request):
     key = (PRIVATE / "device.key").read_text().strip()
     if not re.fullmatch("[a-f0-9]{64}", key):
         raise ValueError
     now = int(time.time() * 1000)
+    if request.get("action") == "secret":
+        return secret_reply(key, request, now)
     with closing(sqlite3.connect(PRIVATE / "approvals.db", isolation_level=None)) as db:
         if request.get("action") == "review":
             # Bootstrap only to the pinned installation. Never return this key over the agent socket.

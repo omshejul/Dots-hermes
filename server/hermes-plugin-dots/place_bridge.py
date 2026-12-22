@@ -183,6 +183,7 @@ class PlaceBridge:
     def __init__(self, adapter):
         self.adapter = adapter
         self.pending = {}
+        self.secret_pending = None
         self.review = None
         self.draft_turn = None
 
@@ -219,6 +220,7 @@ class PlaceBridge:
                 future.set_result({"error": "Phone disconnected."})
 
     def disconnected(self, ws):
+        self.secret_cancel(ws)
         if self.draft_turn and self.draft_turn[0] is ws:
             self.draft_turn = None
         for owner, future, _ in self.pending.values():
@@ -308,7 +310,71 @@ class PlaceBridge:
             return dict(args, delivery="switch", channel=channel, place="", recipient="", subject="", body="")
         return args
 
+    async def request_secret(self, args):
+        # Only a fresh, initiating foreground chat can open a prompt. No value,
+        # free-form prompt, command, destination or URL is accepted from the model.
+        turn, name = args.get("owner_turn"), args.get("name")
+        if (set(args) != {"tool", "owner_turn", "name"} or not isinstance(name, str) or
+                not re.fullmatch(r"[A-Z][A-Z0-9_]{0,46}_(?:KEY|TOKEN|PASSWORD|SECRET)", name)):
+            return {"status": "invalid"}
+        if not self.draft_turn or self.secret_pending or self.review:
+            return {"status": "unavailable"}
+        ws, owner, until = self.draft_turn
+        if owner != turn or time.monotonic() >= until or not self.secret_current(ws, turn):
+            return {"status": "unavailable"}
+        self.draft_turn = None
+        ref, future = uuid.uuid4().hex, asyncio.get_running_loop().create_future()
+        self.secret_pending = (ws, turn, name, ref, future)
+        try:
+            await self.adapter._push(dict(type="secret_request", ref=ref, turn=turn, name=name), ws)
+            return {"status": await asyncio.wait_for(future, 91)}
+        except Exception:
+            return {"status": "unconfirmed"}
+        finally:
+            self.secret_pending = None
+
+    def secret_current(self, ws, turn):
+        client = self.adapter._clients.get(ws, {})
+        return (client.get("native") and client.get("secret_input") and client.get("foreground")
+                and client.get("web") is None and not ws.closed and self.private_turn(turn))
+
+    def secret_cancel(self, ws, ref=None):
+        pair = self.secret_pending
+        if pair and ws is pair[0] and (ref is None or pair[3] == ref) and not pair[4].done():
+            pair[4].set_result("cancelled" if ref else "unconfirmed")
+
+    async def secret_frame(self, frame, ws):
+        client = self.adapter._clients.get(ws, {})
+        ref = frame.get("ref")
+        if (not client.get("native") or client.get("web") is not None or
+                not isinstance(ref, str) or not re.fullmatch("[a-f0-9-]{36}", ref)):
+            return
+        client["foreground"] = False
+        result, future = {}, None
+        try:
+            if (self.adapter._agent_name != "Menaka" or "owner" in self.adapter._rooms
+                    or set(frame) != {"type", "ref", "payload", "proof"} or len(frame["payload"]) > 12000):
+                raise ValueError
+            data = json.loads(frame["payload"])
+            if data["request"]:
+                pair = self.secret_pending
+                if (not pair or pair[4].done() or pair[3] != data["request"] or pair[2] != data["name"]
+                        or not self.secret_current(pair[0], pair[1])):
+                    raise ValueError
+                if data["action"] != "inspect":
+                    future = pair[4]
+            result = await self._phone_result(dict(action="secret", payload=frame["payload"], proof=frame["proof"]))
+            status = result.get("status")
+            if (future and not future.done() and result.get("proof") and
+                    status in ("saved", "replaced", "used", "verified", "denied", "unconfirmed", "changed", "full")):
+                future.set_result(status)
+        except Exception:
+            pass  # No frame contents, exceptions or traces in diagnostics.
+        await self.adapter._push(dict(type="mobile_result", ref=ref, **result), ws)
+
     async def call(self, args):
+        if args.get("tool") == "request_secret":
+            return await self.request_secret(args)
         if args.get("tool") == "delegate_work":
             try:
                 args = work_request(args)
@@ -483,9 +549,13 @@ class PlaceBridge:
 
     async def phone_proof(self, frame, ws):
         # Only relay authenticated phone requests and their bound server responses.
+        args = {k: frame[k] for k in ("action", "digest", "payload", "proof") if k in frame}
+        result = {"status": "unknown"} if args.get("action") == "secret" else await self._phone_result(args)
+        await self.adapter._push(dict(type="mobile_result", ref=frame.get("ref"), **result), ws)
+
+    async def _phone_result(self, args):
         result = {"status": "unknown"}
         try:
-            args = {k: frame[k] for k in ("action", "digest", "payload", "proof") if k in frame}
             data = json.dumps(["phone_proof", args]).encode()
             if len(data) > 60000:
                 raise ValueError
@@ -502,7 +572,7 @@ class PlaceBridge:
                 writer.close()
         except (OSError, ValueError, TypeError, asyncio.IncompleteReadError):
             pass
-        await self.adapter._push(dict(type="mobile_result", ref=frame.get("ref"), **result), ws)
+        return result
 
     async def message(self, frame, ws):
         event_id = "place-" + uuid.UUID(frame["id"]).hex

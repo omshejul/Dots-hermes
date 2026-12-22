@@ -95,6 +95,7 @@ fun AgentSettings(
     agentId: String = "",
     scheduled: List<app.dotshermes.data.gateway.ScheduledReminder>? = null,
     onRequestChange: (() -> Unit)? = null,
+    onSecrets: (() -> Unit)? = null,
 ) {
     val palette = LocalDotPalette.current
     val connected = connection as? ConnectionState.Connected
@@ -129,6 +130,10 @@ fun AgentSettings(
                 SoundPicker(true)
                 Hairline()
                 LinkRow(stringResource(R.string.activity_title), onOpenActivity)
+                if (connected?.demo == false && onSecrets != null) {
+                    Hairline()
+                    LinkRow("Secrets", onSecrets)
+                }
                 if (connected?.demo == false && onRequestChange != null) {
                     Hairline()
                     LinkRow("Request a change", onRequestChange)

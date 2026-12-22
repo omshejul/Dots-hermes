@@ -1003,7 +1003,7 @@ def ticket_context(adapter, event):
     refs = [dict(id=m["id"], mime=m["mime"], ts=m["ts"], quoted=m["id"] == event.get("reply_to"))
             for m in files if m in files[-10:] or m["id"] == event.get("reply_to")]
     context = dict(owner_turn=event["id"], chat_files_oldest_first=refs)
-    return ("Private references. Use owner_turn only with present_ticket or delegate_work. "
+    return ("Private references. Use owner_turn only with present_ticket, request_secret or delegate_work. "
             "Use chat files only with present_ticket. Never display these references. ") + json.dumps(context)
 
 
@@ -1363,6 +1363,7 @@ class DotsAdapter(BasePlatformAdapter):
         if kind == "hello":
             self._clients[ws]["reactions"] = frame.get("reactions") is True
             self._clients[ws]["device_info"] = frame.get("device_info") is True and self._clients[ws].get("web") is None
+            self._clients[ws]["secret_input"] = frame.get("secret_input") is True
             self._clients[ws]["chat_consent"] = frame.get("chat_consent") is True and self._clients[ws].get("web") is None
             self._clients[ws]["one_time"] = frame.get("one_time") is True and self._clients[ws].get("web") is None
             self._clients[ws]["drafts"] = frame.get("drafts") is True and self._clients[ws].get("web") is None
@@ -1438,6 +1439,10 @@ class DotsAdapter(BasePlatformAdapter):
             if accepted:
                 await self.reminders.flush_actions()
             await self._push(dict(type="mobile_result", ref=frame.get("ref"), ok=accepted), ws)
+        elif kind == "secret" and hasattr(self, "places"):
+            await self.places.secret_frame(frame, ws)
+        elif kind == "secret_cancel" and hasattr(self, "places"):
+            self.places.secret_cancel(ws, frame.get("ref", ""))
         elif kind == "support":
             from .messaging_diagnostics import support
             await support(self, frame, ws)

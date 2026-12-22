@@ -47,7 +47,7 @@ internal object PhoneSend {
         }
     }
 
-    private fun sign(key: String, text: String): String {
+    internal fun sign(key: String, text: String): String {
         val mac = javax.crypto.Mac.getInstance("HmacSHA256")
         mac.init(javax.crypto.spec.SecretKeySpec(key.toByteArray(), "HmacSHA256"))
         return mac.doFinal(text.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -65,6 +65,15 @@ internal object PhoneSend {
             if (link != AppContainer.agents.store.get(agent) || !identity.edit().putString(agent, paired).commit()) return null
             paired
         }
+    }
+
+    internal suspend fun secretIdentity(context: Context, link: AgentLink) = identity(context, link, enroll = true)
+
+    internal fun secretReceipt(key: String, raw: String, reply: JSONObject): JSONObject? {
+        val answer = reply.optString("answer")
+        val expected = sign(key, "vault-reply:$raw\n$answer")
+        if (!MessageDigest.isEqual(expected.toByteArray(), reply.optString("proof").toByteArray())) return null
+        return JSONObject(answer)
     }
 
     // A support proof is unusable by the phone approval or scheduled action dispatcher.
