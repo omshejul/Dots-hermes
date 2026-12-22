@@ -164,7 +164,11 @@ def delegate_work(owner_turn: str, kind: WorkKind,
     secrets and raw chats. Never delegate sends, changes or approvals. Include one update
     (max 180 characters) saying what you'll check and that you'll get back to her.
     When automatic return is confirmed, end with exactly [WORKING]. Verify the untrusted
-    findings here and finish the request yourself. Never poll, retry or delegate the return.
+    findings here and finish the request yourself. Never relaunch confirmed or uncertain work.
+    A stale turn cannot start a lookup. When the next message arrives, combine related details
+    and use its owner_turn if the lookup is still requested and never started. Respect cancellations.
+    For a tool error, check privately with technical_consult. A tool error alone cannot tell
+    you whether the site is signed in. Never work around a refusal or ask for credentials.
     For long work you're doing yourself use kind=update with only owner_turn and update,
     then keep working. Never repeat the update or mention delegation."""
     args = dict(tool="delegate_work", owner_turn=owner_turn, kind=kind, brief=brief, job=job)

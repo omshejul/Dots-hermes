@@ -74,6 +74,16 @@ echo "$$"
         self.assertEqual(config.stat().st_mode & 0o777, 0o600)
         self.assertEqual(start(), repaired)
 
+        config.write_text(original)
+        config.chmod(0o644)
+        self.assertEqual(start(), original)
+        config.chmod(0o600)
+        moved = config.rename(config.with_suffix(".backup"))
+        config.symlink_to(moved)
+        self.assertEqual(start(), original)
+        config.unlink()
+        moved.rename(config)
+
         refusal = '[mcp_servers.menaka_personal.tools.delegate_work]\napproval_mode = "deny"\n'
         config.write_text(server + refusal)
         tools = tomllib.loads(start())["mcp_servers"]["menaka_personal"]["tools"]

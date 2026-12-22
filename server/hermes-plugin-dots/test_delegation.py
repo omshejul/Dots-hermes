@@ -107,6 +107,9 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertIn("reasoningEffort=low", self.command.call_args.args)
         body = self.command.call_args.kwargs["body"]
         self.assertIn(f"~/.local/bin/menaka-work open https://… --job {job}", body)
+        self.assertIn("only matching threads", body)
+        self.assertIn("Never type in a message box", body)
+        self.assertIn("Menaka or T3 chat history", body)
         self.assertNotIn("vps-open", body)
         self.assertNotIn("public-open", body)
         self.assertNotIn("preview_open", body)
