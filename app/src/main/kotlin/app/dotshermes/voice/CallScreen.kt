@@ -1,6 +1,5 @@
 package app.dotshermes.voice
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -17,6 +16,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -32,6 +38,8 @@ import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.chat.rememberChatConfirm
 import app.dotshermes.ui.chat.rememberChatTick
 import app.dotshermes.ui.displayName
+import app.dotshermes.ui.dot.ClayDot
+import app.dotshermes.ui.dot.DotMood
 
 @Composable
 internal fun ActiveCallScreen(
@@ -47,18 +55,15 @@ internal fun ActiveCallScreen(
     // A disappearing headset closes the picker, including its Back interception.
     var choosing by remember(connected, hasPicker) { mutableStateOf(false) }
     var rejected by remember(connected, routes.outputs, active) { mutableStateOf(false) }
-    BackHandler(choosing) { choosing = false }
     val time = "%02d:%02d".format(elapsed / 60, elapsed % 60)
     val status = when {
         connected && muted -> "$time  ·  Muted"
         connected -> time
         elapsed > 0 -> "$state  ·  $time"
-        state == "Connecting…" -> "Calling…"
         else -> state.orEmpty()
     }
     CallSurface(look, status, connected = connected,
-        outputError = connected && !choosing && (routes.failed || rejected),
-        picker = if (!choosing) null else { { OutputPicker(routes, onSelect) { choosing = false } } }) {
+        outputError = connected && !choosing && (routes.failed || rejected)) {
         if (hasPicker) {
             val label = when (active?.kind) {
                 OutputKind.Phone -> "Phone"
@@ -68,7 +73,8 @@ internal fun ActiveCallScreen(
                 else -> "Audio"
             }
             CallControl(label, active?.kind.icon(), active = choosing, enabled = connected,
-                description = "Audio output, " + (active?.label ?: "System default")) { choosing = !choosing }
+                description = "Audio output, " + (active?.label ?: "System default"),
+                menu = { if (choosing) OutputPicker(routes, onSelect) { choosing = false } }) { choosing = true }
         } else {
             // Use actual device IDs. On some phones plugging in a headset replaces the earpiece.
             val speaker = routes.outputs.singleOrNull { it.kind == OutputKind.Speaker }
@@ -96,7 +102,7 @@ private fun OutputKind?.icon() = when (this) {
 }
 
 @Composable
-private fun OutputPicker(routes: CallRoutes, onSelect: (Int) -> Boolean, dismiss: () -> Unit) {
+private fun BoxScope.OutputPicker(routes: CallRoutes, onSelect: (Int) -> Boolean, dismiss: () -> Unit) {
     val tick = rememberChatTick()
     var requested by remember { mutableStateOf<Int?>(null) }
     var rejected by remember { mutableStateOf(false) }
@@ -106,36 +112,48 @@ private fun OutputPicker(routes: CallRoutes, onSelect: (Int) -> Boolean, dismiss
         if (routes.failed) requested = null
         else if (requested != null && routes.active?.id == requested) dismiss()
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(26.dp))
-        .background(Color.White.copy(alpha = .09f)).padding(12.dp)) {
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Audio output", Modifier.weight(1f), color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-            IconButton(onClick = { tick(); dismiss() }) {
-                Icon(Icons.Rounded.Close, "Close audio output", tint = Color.White)
+    // The popup belongs to the output circle. Its height is bounded by the room above
+    // that button so extra routes scroll without covering the call controls.
+    val density = LocalDensity.current
+    var room by remember { mutableStateOf(0.dp) }
+    Box(Modifier.matchParentSize().onGloballyPositioned { coordinates ->
+        room = with(density) { (coordinates.boundsInWindow().top.toDp() - 60.dp).coerceAtLeast(96.dp) }
+    }) {
+        if (room > 0.dp) DropdownMenu(
+            expanded = true, onDismissRequest = dismiss, offset = DpOffset(0.dp, (-10).dp),
+            modifier = Modifier.width(244.dp).heightIn(max = room),
+            properties = PopupProperties(focusable = true, securePolicy = SecureFlagPolicy.SecureOn),
+            shape = RoundedCornerShape(22.dp), containerColor = Color(0xFF2D3342),
+        ) {
+            Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Audio output", Modifier.weight(1f), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                IconButton(onClick = { tick(); dismiss() }) {
+                    Icon(Icons.Rounded.Close, "Close audio output", tint = Color.White)
+                }
             }
-        }
-        if (rejected || routes.failed || routes.outputs.isEmpty()) {
-            Text("Output unavailable. Choose another device.", Modifier.padding(12.dp)
-                .semantics { liveRegion = LiveRegionMode.Polite }, color = Color.White)
-        }
-        routes.outputs.forEach { output ->
-            val current = routes.active?.id == output.id
-            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp))
-                .background(if (current) Color.White.copy(alpha = .13f) else Color.Transparent)
-                .selectable(current, enabled = routes.pending != output.id, role = Role.RadioButton) {
-                    tick()
-                    if (current && routes.pending == null && !routes.failed) {
-                        dismiss()
-                    } else {
-                        rejected = !onSelect(output.id)
-                        requested = output.id.takeUnless { rejected }
-                    }
-                }.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Icon(output.kind.icon(), null, tint = Color.White)
-                Text(output.label, Modifier.weight(1f), color = Color.White, fontSize = 16.sp)
-                if (current) Icon(Icons.Rounded.Check, null, tint = Color.White)
-                if (routes.pending == output.id) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+            if (rejected || routes.failed || routes.outputs.isEmpty()) {
+                Text("Output unavailable. Choose another device.", Modifier.padding(12.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }, color = Color.White)
+            }
+            routes.outputs.forEach { output ->
+                val current = routes.active?.id == output.id
+                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).heightIn(min = 50.dp).clip(RoundedCornerShape(16.dp))
+                    .background(if (current) Color.White.copy(alpha = .13f) else Color.Transparent)
+                    .selectable(current, enabled = routes.pending != output.id, role = Role.RadioButton) {
+                        tick()
+                        if (current && routes.pending == null && !routes.failed) {
+                            dismiss()
+                        } else {
+                            rejected = !onSelect(output.id)
+                            requested = output.id.takeUnless { rejected }
+                        }
+                    }.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(output.kind.icon(), null, tint = Color.White)
+                    Text(output.label, Modifier.weight(1f), color = Color.White, fontSize = 16.sp)
+                    if (current) Icon(Icons.Rounded.Check, null, tint = Color.White)
+                    if (routes.pending == output.id) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                }
             }
         }
     }
@@ -144,45 +162,55 @@ private fun OutputPicker(routes: CallRoutes, onSelect: (Int) -> Boolean, dismiss
 @Composable
 internal fun CallSurface(
     look: DotAppearance, status: String, incoming: Boolean = false, connected: Boolean = false,
-    outputError: Boolean = false, picker: (@Composable () -> Unit)? = null,
+    outputError: Boolean = false,
     controls: @Composable RowScope.() -> Unit,
 ) {
+    val accent = look.palette.base
+    val night = Color(0xFF0D0F16)
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     val direction = LocalLayoutDirection.current
     // Mirror the larger inset so a side cutout or navigation bar cannot move End off centre.
     val side = maxOf(insets.calculateLeftPadding(direction), insets.calculateRightPadding(direction)) + 12.dp
     BoxWithConstraints(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
-        Color(0xFF252A37), Color(0xFF252D40), Color(0xFF252A37))))
-        .padding(horizontal = side).padding(top = insets.calculateTopPadding(),
+        accent.copy(alpha = .28f).compositeOver(night), night)))
+        .padding(horizontal = side).padding(top = insets.calculateTopPadding() + 8.dp,
             bottom = insets.calculateBottomPadding()), contentAlignment = Alignment.Center) {
-        val titleOffset = maxHeight * .10f
         val compact = maxHeight < 480.dp
-        val pickerNeedsSpace = picker != null && maxHeight < 640.dp
-        // Centre the 80 dp buttons near 76% of the usable height. The label sits below them.
+        // The circle centre sits about three quarters down the usable screen.
         val belowControls = (maxHeight * .24f - 66.dp).coerceAtLeast(8.dp)
-        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth()
-            .padding(bottom = belowControls), horizontalAlignment = Alignment.CenterHorizontally) {
-            key(picker != null) {
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
-                    .padding(horizontal = 4.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (!pickerNeedsSpace) {
-                        if (!compact) Spacer(Modifier.height(titleOffset))
-                        Text(status, Modifier.semantics {
-                            if (!incoming && !connected) liveRegion = LiveRegionMode.Polite
-                        }, color = Color(0xFFB0B4BE), fontSize = if (compact) 18.sp else 21.sp,
-                            lineHeight = 26.sp, fontWeight = FontWeight.Medium,
-                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"), textAlign = TextAlign.Center)
-                        Text(look.displayName, Modifier.padding(top = 3.dp), color = Color.White,
-                            fontWeight = FontWeight.SemiBold, fontSize = if (compact) 26.sp else 34.sp,
-                            lineHeight = 41.sp, textAlign = TextAlign.Center)
-                        if (outputError) Text("Output unavailable. Try again.", Modifier.padding(top = 10.dp)
-                            .semantics { liveRegion = LiveRegionMode.Polite }, color = Color.White)
-                    }
-                    if (picker != null) {
-                        if (!pickerNeedsSpace) Spacer(Modifier.height(24.dp))
-                        picker()
-                    }
+        val typeSpace = with(LocalDensity.current) { 108.sp.toDp() }
+        val portraitSpace = (maxHeight - belowControls - 182.dp - typeSpace).coerceAtLeast(88.dp)
+        val diameter = minOf(maxWidth * .78f, maxHeight * .42f, 300.dp, portraitSpace)
+        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(bottom = belowControls),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center) {
+                val title = if (incoming) "Reminder" else "Audio call"
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.Call, null, Modifier.size(16.dp), tint = Color.White.copy(alpha = .75f))
+                    Text(title, color = Color.White.copy(alpha = .8f), fontSize = 15.sp)
                 }
+                Spacer(Modifier.height(if (compact) 6.dp else 20.dp))
+                if (!compact) {
+                    Box(Modifier.size(diameter).border(1.dp, Color.White.copy(.09f), CircleShape)
+                        .background(Color.White.copy(.035f), CircleShape), contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxSize(.86f).background(Color.White.copy(.07f), CircleShape))
+                        ClayDot(look.palette, Modifier.fillMaxSize(.74f),
+                            if (connected) DotMood.Listening else DotMood.Idle, look.accessory,
+                            species = look.species,
+                            animatePortrait = android.animation.ValueAnimator.areAnimatorsEnabled())
+                    }
+                    Spacer(Modifier.height(18.dp))
+                }
+                Text(look.displayName, color = Color.White, fontWeight = FontWeight.SemiBold,
+                    fontSize = if (compact) 26.sp else 36.sp, lineHeight = 41.sp, textAlign = TextAlign.Center)
+                Text(status, Modifier.padding(top = 6.dp).semantics {
+                    if (!incoming && !connected) liveRegion = LiveRegionMode.Polite
+                }, color = Color.White.copy(.8f), fontSize = 18.sp,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"), textAlign = TextAlign.Center)
+                if (outputError) Text("Output unavailable. Try again.", Modifier.padding(top = 10.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }, color = Color.White)
             }
             // These are fixed physical positions even with a right-to-left system locale.
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -200,7 +228,8 @@ private val rim = Brush.verticalGradient(listOf(
 internal fun RowScope.CallControl(
     label: String, icon: ImageVector, active: Boolean = false, enabled: Boolean = true,
     danger: Boolean = false, answer: Boolean = false, description: String? = null,
-    toggle: Boolean = false, pending: Boolean = false, press: () -> Unit,
+    toggle: Boolean = false, pending: Boolean = false,
+    menu: (@Composable BoxScope.() -> Unit)? = null, press: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
     val tick = rememberChatTick()
@@ -233,6 +262,7 @@ internal fun RowScope.CallControl(
                 if (pending) CircularProgressIndicator(Modifier.fillMaxSize().padding(3.dp),
                     color = tint, strokeWidth = 2.dp)
             }
+            menu?.invoke(this)
             if (description != null && enabled) {
                 Icon(if (active) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp, null,
                     Modifier.align(Alignment.TopEnd).padding(1.dp).size(22.dp)

@@ -3,8 +3,10 @@ package app.dotshermes.voice
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.view.View
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
 import androidx.compose.runtime.*
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -52,7 +54,7 @@ class ActiveCallScreenTest {
     }
 
     private fun center() {
-        val root = ui.onRoot().fetchSemanticsNode().boundsInRoot
+        val root = ui.onNode(isRoot() and hasAnyDescendant(hasText("End"))).fetchSemanticsNode().boundsInRoot
         val end = ui.onNodeWithText("End").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertEquals(root.center.x, end.center.x, 1f)
         if (root.height > root.width) {
@@ -61,9 +63,18 @@ class ActiveCallScreenTest {
         }
     }
 
-    private fun render(name: String) = ui.runOnIdle {
+    private fun popup() = (ui.onNode(isPopup()).fetchSemanticsNode().root as View).rootView
+
+    private fun render(name: String, menu: View? = null) = ui.runOnIdle {
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        view.draw(Canvas(bitmap))
+        val canvas = Canvas(bitmap)
+        view.draw(canvas)
+        if (menu != null) {
+            val offset = menu.layoutParams as WindowManager.LayoutParams
+            val origin = IntArray(2).also(view::getLocationInWindow)
+            canvas.translate((offset.x - origin[0]).toFloat(), (offset.y - origin[1]).toFloat())
+            menu.draw(canvas)
+        }
         File("build/zen-previews").apply { mkdirs() }.resolve("call-$name.png").outputStream().use {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
@@ -92,15 +103,42 @@ class ActiveCallScreenTest {
     }
 
     @Config(qualifiers = "w412dp-h940dp-mdpi")
-    @Test fun tallPhoneKeepsControlsReachableWhenPickerOpens() {
+    @Test fun tallPhoneKeepsControlsReachableWhenPickerOpens() = checkPicker("tall")
+
+    @Config(qualifiers = "w320dp-h540dp-mdpi")
+    @Test fun shortPhoneKeepsControlsReachableWhenPickerOpens() = checkPicker("short")
+
+    private fun checkPicker(size: String) {
         open()
         center()
-        val before = ui.onNodeWithText("End").fetchSemanticsNode().boundsInRoot
-        render("tall")
-        ui.onNodeWithContentDescription("Audio output, Phone").performClick()
+        val output = ui.onNodeWithContentDescription("Audio output, Phone")
+        fun controls() = listOf(output, ui.onNodeWithText("End"), ui.onNodeWithText("Mute"))
+            .map { it.assertIsDisplayed().fetchSemanticsNode().boundsInWindow }
+        val before = controls()
+        val (left, end, right) = before
+        assertTrue(left.center.x < end.center.x && end.center.x < right.center.x)
+        assertEquals(end.top, left.top, 1f)
+        assertEquals(end.top, right.top, 1f)
+        render(size)
+        output.performClick()
+        ui.onNodeWithText("Audio call").assertIsDisplayed()
+        ui.onNodeWithText("01:13").assertIsDisplayed()
         ui.onNodeWithText("Wireless buds").assertIsDisplayed()
-        center()
-        assertEquals(before, ui.onNodeWithText("End").fetchSemanticsNode().boundsInRoot)
+        assertEquals(before, controls())
+        val menu = popup()
+        val offset = menu.layoutParams as WindowManager.LayoutParams
+        val gap = left.top - (offset.y + menu.height)
+        assertTrue("Gap above output on $size phone was $gap dp", gap in 0f..24f)
+        assertTrue(offset.x <= left.center.x && left.center.x < offset.x + menu.width)
+        assertTrue(offset.x + menu.width / 2f < end.center.x)
+        render("$size-outputs", menu)
+        ui.runOnIdle {
+            val event = MotionEvent.obtain(0, 0, MotionEvent.ACTION_OUTSIDE, -1f, -1f, 0)
+            try { menu.dispatchTouchEvent(event) } finally { event.recycle() }
+        }
+        ui.onNode(isPopup()).assertDoesNotExist()
+        output.assertIsNotSelected()
+        assertEquals(before, controls())
     }
 
     @Test fun routeChangesCloseThePickerAndUseTheRemainingNonSpeakerOutput() {
@@ -134,6 +172,8 @@ class ActiveCallScreenTest {
         status = "Connecting…"
         routes = CallRoutes(listOf(phone, speaker), phone)
         open(elapsed = 0)
+        ui.onNodeWithText("Audio call").assertIsDisplayed()
+        ui.onNodeWithText("Connecting…").assertIsDisplayed()
         ui.onNodeWithText("Speaker").assertIsNotEnabled()
         render("calling")
         ui.runOnIdle { status = null; routes = CallRoutes(listOf(speaker), speaker) }
@@ -152,7 +192,7 @@ class ActiveCallScreenTest {
         ui.onNodeWithText("Unmute").performClick()
         ui.onNodeWithContentDescription("Audio output, Phone").performClick()
         center()
-        render("outputs")
+        render("outputs", popup())
         ui.onNodeWithText("Wireless buds").performClick()
         ui.runOnIdle { assertEquals(bluetooth.id, request); routes = routes.copy(active = bluetooth) }
         ui.onNodeWithText("Audio output").assertDoesNotExist()
