@@ -466,6 +466,8 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
         if team:
             raise delegation.UsageSkipped
         return
+    for ref in finished:
+        delegation.received(db, ref.partition(":")[2])
     if team:
         team.accept(receipts)
         if advice and advice[-1]["priority"] == "now":

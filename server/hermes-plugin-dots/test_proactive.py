@@ -313,6 +313,9 @@ class Plans(IsolatedAsyncioTestCase):
                 read.assert_called_once_with(job,"thread","run","research")
                 inputs = json.loads(self.model.call_args.args[1])
                 self.assertIn("scope and deadlines",str(inputs["worker_results"]))
+                with patch.object(delegation, "_settle") as settle:
+                    await delegation.settle_one(self.db)
+                    settle.assert_called_once_with(job, "thread", "run")
                 self.assertNotIn("scope change", DotsAdapter._channel_prompt(self.a, "owner"))
                 self.assertIn("scope change",str(i.drafts(self.db,self.now)))
                 self.now += 300

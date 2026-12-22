@@ -3,6 +3,7 @@ import json
 import sqlite3
 import subprocess
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
@@ -38,6 +39,7 @@ class Delegation(IsolatedAsyncioTestCase):
         ], error=None)
 
     def test_existing_jobs_migrate_without_acquiring_auto_return(self):
+        self.db.execute("ALTER TABLE work_jobs DROP COLUMN settle_at")
         self.db.execute("ALTER TABLE work_jobs DROP COLUMN return_session")
         self.db.execute("INSERT INTO work_jobs (id,turn,state) VALUES ('old','previous','pending')")
         d.init(self.db)
@@ -45,19 +47,22 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertEqual(self.db.execute("SELECT id,state,return_session FROM work_jobs").fetchall(),
                          [("old","pending",None)])
 
-    def test_start_uses_fixed_scratch_model_and_stdin_only(self):
+    def test_start_uses_assignments_project_model_and_stdin_only(self):
         self.command.side_effect = self.cli
         with patch.object(d.subprocess, "run", return_value=NS(stdout=json.dumps(self.receipt).encode())) as run:
             self.assertEqual(d.start("job", "inbox", self.args["brief"]), ("scratch-thread", "run-one"))
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0], [
-            d.T3, "thread", "start", str(d.SCRATCH), "-", "--title", "Menaka inbox",
+            d.T3, "thread", "start", str(d.ASSIGNMENTS), "-", "--title", "Menaka inbox",
             "--provider", "codex", "--model", "gpt-6-luna", "--option", "reasoningEffort=medium", "--json",
         ])
-        self.assertEqual(run.call_args.kwargs["cwd"], d.SCRATCH)
+        self.assertEqual(run.call_args.kwargs["cwd"], d.Path.home() / "Work/menaka-assignments")
         prompt = run.call_args.kwargs["input"].decode()
         self.assertTrue(prompt.startswith("MENAKA-JOB job\n"))
         self.assertIn("automation-usage-allowed --quiet", prompt)
+        self.assertIn("CONTEXT.md", prompt)
+        self.assertIn("Menaka handles thread settlement", prompt)
+        self.assertNotIn("t3_thread_organize", prompt)
         self.assertIn("--readonly", prompt)
         self.assertIn("--read-only", prompt)
         self.assertIn(json.dumps(self.args["brief"]), prompt)
@@ -141,6 +146,40 @@ class Delegation(IsolatedAsyncioTestCase):
                 data = self.response("job")
                 data["messages"][index].update(change)
                 self.assertEqual(self.inspect(data), ("failed", ""))
+
+    async def test_settled_job_still_returns_to_the_right_parent(self):
+        self.command.return_value = self.receipt
+        job = (await d.work(self.r, self.args))["job"]
+        self.command.return_value = self.response(job, settled=True, createdBy="agent")
+        self.assertEqual((await d.check(self.db, job))["untrusted_findings"], self.finding)
+        self.assertEqual((await d.check(self.db, job))["status"], "ready")
+        for change in (dict(createdBy="user"), dict(runCount=2), dict(archived=True),
+                       dict(latestRunId="wrong"), dict(pendingRequestCount=1)):
+            data = self.response("job", settled=True, createdBy="agent")
+            data["thread"].update(change)
+            self.assertEqual(self.inspect(data), ("failed", ""))
+        self.assertEqual(self.inspect(self.response("wrong", settled=True, createdBy="agent")),
+                         ("failed", ""))
+
+    def test_settle_only_our_completed_single_run(self):
+        def attempt(**changes):
+            info = dict(threadId="tid", createdBy="agent", creationSource="mcp", runCount=1,
+                        status="completed", latestRunId="rid", archived=False, settled=False,
+                        pendingRequestCount=0, activeRunId=None)
+            info.update(changes)
+            message = dict(type="user_message", text="MENAKA-JOB job\nBrief", createdBy="agent",
+                           sourceThreadId="tid")
+            call = Mock(side_effect=[dict(thread=info, items=[message]), dict(sequence=7)])
+            with patch.object(d, "_local_t3", return_value=nullcontext(call)):
+                d._settle("job", "tid", "rid")
+            return call
+
+        attempt().assert_called_with("t3_thread_organize", threadId="tid", action="settle")
+        for change in (dict(createdBy="user"), dict(creationSource="mobile"), dict(runCount=2),
+                       dict(threadId="other"), dict(latestRunId="other"), dict(status="running"),
+                       dict(settled=True), dict(archived=True), dict(pendingRequestCount=1)):
+            with self.subTest(change=change):
+                self.assertEqual(attempt(**change).call_count, 1)
 
     def test_busy_unknown_or_changed_thread_cannot_release_findings(self):
         for status in ("starting", "queued", "preparing", "running", "idle"):

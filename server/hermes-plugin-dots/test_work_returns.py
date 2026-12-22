@@ -245,6 +245,41 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.assertEqual(await d.ready_jobs(self.db, self.now), {})
         self.assert_quiet()
 
+    async def test_t3_settlement_waits_for_commit_and_retries_without_resending(self):
+        job = await self.request_work()
+        with patch.object(d, "_settle", side_effect=[OSError("offline"), None]) as settle:
+            await d.return_one(self.r)
+            await d.settle_one(self.db)
+            settle.assert_not_called()
+            await self.finish()
+            with self.assertRaises(OSError):
+                await d.settle_one(self.db)
+            settle.assert_called_once_with(job, "thread", "run")
+            await d.settle_one(self.db)
+            self.assertEqual(settle.call_count, 1)
+            self.now += 301
+            await d.settle_one(self.db)
+            await d.settle_one(self.db)
+            self.assertEqual(settle.call_count, 2)
+        self.assertEqual(len(self.results()), 1)
+        self.assertEqual(self.state(), "answered")
+
+    async def test_settlement_ignores_cancelled_turn(self):
+        await self.request_work()
+        await d.return_one(self.r)
+        self.assertTrue(self.a._work_return.finish(self.r, "cancelled"))
+        with patch.object(d, "_settle") as settle:
+            await d.settle_one(self.db)
+            settle.assert_not_called()
+        self.assertIsNone(self.db.execute("SELECT settle_at FROM work_jobs").fetchone()[0])
+
+    async def test_failed_lookup_is_left_for_inspection(self):
+        await self.request_work()
+        self.inspect.return_value = ("failed", "")
+        await d.return_one(self.r)
+        await self.finish("I couldn't verify the time.")
+        self.assertIsNone(self.db.execute("SELECT settle_at FROM work_jobs").fetchone()[0])
+
     async def test_stop_while_verifying_revokes_delivery(self):
         await self.request_work()
         await d.return_one(self.r)
@@ -355,6 +390,7 @@ class WorkReturns(IsolatedAsyncioTestCase):
             await self.finish()
         self.assertEqual(self.hist.seq, before)
         self.assertFalse(self.db.in_transaction)
+        self.assertIsNone(self.db.execute("SELECT settle_at FROM work_jobs").fetchone()[0])
         self.assert_quiet()
         self.db.execute("DROP TRIGGER fail_return")
         await self.finish()
