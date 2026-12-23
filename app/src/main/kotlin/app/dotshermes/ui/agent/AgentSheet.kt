@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -103,12 +104,16 @@ fun AgentSettings(
 
     run {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            var portraitVisit by rememberSaveable(agentId) { mutableIntStateOf(0) }
             var viewingPortrait by rememberSaveable(agentId) { mutableStateOf(false) }
             ProfilePortrait(appearance.displayName, appearance, 72.dp,
                 Modifier.clickable(onClickLabel = "View portrait", role = androidx.compose.ui.semantics.Role.Button) {
                     viewingPortrait = true
                 })
-            if (viewingPortrait) PortraitViewer(appearance) { viewingPortrait = false }
+            if (viewingPortrait) PortraitViewer(appearance, portraitVisit) {
+                viewingPortrait = false
+                portraitVisit++
+            }
             if (!appearance.zenMode) Text(profile.tagline, style = MaterialTheme.typography.bodyMedium, color = Ink.Secondary)
 
             if (connected?.demo == false) {

@@ -21,6 +21,8 @@ import app.dotshermes.AppContainer
 import app.dotshermes.data.model.AgentProfile
 import app.dotshermes.data.model.ConnectionState
 import app.dotshermes.ui.AppearanceStore
+import app.dotshermes.ui.DotAppearance
+import app.dotshermes.ui.components.PortraitViewer
 import app.dotshermes.ui.components.GroupedCard
 import app.dotshermes.ui.chat.ChatDoodles
 import app.dotshermes.ui.theme.*
@@ -118,6 +120,38 @@ class AppearanceTest {
         snapshot("compact-editor", org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView)
         rule.onNodeWithText("Cancel").performClick()
         assertEquals("#EF45AD", palette.id)
+    }
+
+    @Test fun openingThePortraitAnimatesHerExpressionAndReopeningChangesIt() {
+        var visit by mutableIntStateOf(0)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            DotsTheme(DotPalettes.Sky) {
+                key(visit) { PortraitViewer(DotAppearance(), visit) {} }
+            }
+        }
+        fun face(label: String): Bitmap {
+            val window = org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!
+            val portrait = snapshot(label, window.decorView)
+            val side = minOf(portrait.width, portrait.height)
+            return Bitmap.createBitmap(portrait, portrait.width / 2 - side / 5,
+                portrait.height / 2 + side / 5, side / 5, side / 10)
+        }
+        rule.mainClock.advanceTimeByFrame()
+        val initial = face("portrait-rest")
+        rule.mainClock.advanceTimeBy(480)
+        val smiling = face("portrait-smile")
+        assertFalse(initial.sameAs(smiling))
+        rule.runOnIdle { visit++ }
+        // Let the second dialog attach and draw before advancing its own animation.
+        rule.mainClock.advanceTimeByFrame()
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeByFrame()
+        assertTrue(initial.sameAs(face("portrait-reopened")))
+        rule.mainClock.advanceTimeBy(480)
+        val playful = face("portrait-playful")
+        assertFalse(initial.sameAs(playful))
+        assertFalse(smiling.sameAs(playful))
     }
 
     @Test fun customColorAndDoodleSettings() {

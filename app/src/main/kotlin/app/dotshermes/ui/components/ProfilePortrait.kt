@@ -30,6 +30,7 @@ import app.dotshermes.R
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.displayName
 import app.dotshermes.ui.dot.ClayDot
+import app.dotshermes.ui.dot.DotMood
 import app.dotshermes.ui.dot.DotSpecies
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
@@ -48,14 +49,17 @@ fun ProfilePortrait(name: String, look: DotAppearance, size: Dp, modifier: Modif
 }
 
 @Composable
-private fun Portrait(look: DotAppearance, modifier: Modifier) {
+private fun Portrait(look: DotAppearance, modifier: Modifier, greeting: DotMood? = null) {
     ClayDot(look.palette, if (look.species == DotSpecies.Menaka) modifier
         else modifier.clip(CircleShape).background(Color(0xFFF9E4CF)),
-        accessory = look.accessory, species = look.species)
+        accessory = look.accessory, species = look.species,
+        mood = greeting ?: DotMood.Idle, animatePortrait = greeting != null)
 }
 
+private val greetings = listOf(DotMood.Delighted, DotMood.Playful, DotMood.Happy, DotMood.Loved)
+
 @Composable
-internal fun PortraitViewer(look: DotAppearance, close: () -> Unit) {
+internal fun PortraitViewer(look: DotAppearance, visit: Int, close: () -> Unit) {
     Dialog(onDismissRequest = close, properties = DialogProperties(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
     )) {
@@ -79,7 +83,7 @@ internal fun PortraitViewer(look: DotAppearance, close: () -> Unit) {
                     scaleY = zoom
                     translationX = offset.x
                     translationY = offset.y
-                })
+                }, greeting = greetings[visit % greetings.size])
             }
             IconButton(onClick = close, modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
                 .background(Color.Black.copy(alpha = .55f), CircleShape)) {
