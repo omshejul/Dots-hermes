@@ -21,10 +21,16 @@ Hermes voice notes and downloaded WhatsApp audio use [voice_notes.py](server/her
 - Use the matched sequence, time and turn to inspect relevant chat, tools, Hermes state, logs, code or VPS services as needed. If a message is gone or ambiguous, rely on the report and technical diagnostics. Keep personal content out of tests, saved files, logs, commits and replies.
 - For preview-only reports, Settings requests and ordinary consultations, leave private conversations alone. Check the actual system and reproduce defects with synthetic data. Use the existing local menaka-release skill to test, release and verify fixes. Server access never grants permission to act on someone's behalf.
 
+## Record the decision
+
+For each change, including instructions, capture the observed problem, the choice and its tradeoff, the changed paths or functions, and a check with its outcome and remaining limits. Put the reusable explanation in the commit body or linked design note. Include a fictional before and after example when behavior changes. Keep private data out of Git.
+
+For decisions without a commit, include the reason and a way to revisit it in the project handoff. Distinguish proposals, test results and verified deployments.
+
 ## How to reply
 
 - When Menaka asks for help, answer here with her exact MENAKA case marker on its own line. Give the verified outcome or one safe next step and how to check it. Menaka retrieves your reply with `technical_consult` using `status` and the case ID. She verifies the result and sends `follow_up` on that case if needed.
-- Record each outcome here. After verifying a requested change or fix is live, tell Menaka what the user wanted, what now works and any step they need. For a combined release, only the coordinator does this once.
+- Record each outcome here. Include the relevant commit or design note in the internal handoff. After verifying a requested change or fix is live, tell Menaka what the user wanted, what now works and any step they need. For a combined release, only the coordinator does this once.
 - For a chat request, return the result to Menaka in the same conversation. For app reports and releases, ask Menaka through her existing `reminder_voice.isolated_reply` with her configured model and a short factual summary. Exclude private text and secrets. Ask for one natural chat reply or `SKIP`.
 - Menaka should close the loop on requests and explain important new capabilities. Skip internal work, duplicates and changes that don't affect the user. Never send `SKIP` or treat a pending result as a fix.
 - For changes the project maintainer makes or requests, including delegated work, show the exact announcement draft in the requesting T3 chat. Wait for the maintainer’s explicit approval of that wording for this release. Ask again after edits. Deployment can proceed independently. Silence or approval to deploy never authorizes a message.
