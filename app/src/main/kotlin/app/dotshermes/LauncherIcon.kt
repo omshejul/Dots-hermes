@@ -57,6 +57,12 @@ internal object LauncherIcon {
 
     private const val PREFIX = "app.dotshermes.Launcher_"
 
+    // Disabling the launching alias can remove the task on Android 16. A call
+    // is still in use behind another app while the user shares their screen.
+    private var callActivities = 0
+    @Synchronized fun callOpened() { callActivities++ }
+    @Synchronized fun callClosed() { callActivities-- }
+
     // Some launchers close a visible activity if its alias changes.
     fun refreshInBackground(context: Context) {
         if (AppContainer.inForeground) return
@@ -68,6 +74,7 @@ internal object LauncherIcon {
     }
 
     @Synchronized fun sync(context: Context, palette: String, style: HairStyle = HairStyle.current()) {
+        if (callActivities > 0) return
         val pm = context.packageManager
         val shade = DotPalettes.iconFor(palette)
         val suffix = if (shade.custom) "rgb_" + shade.id.drop(1).lowercase() else shade.id

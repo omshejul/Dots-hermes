@@ -26,6 +26,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.core.content.ContextCompat
 import app.dotshermes.AppContainer
+import app.dotshermes.LauncherIcon
 import kotlinx.coroutines.delay
 
 internal const val CALL_CONNECTING = "Connecting…"
@@ -76,6 +77,7 @@ class VoiceCallActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LauncherIcon.callOpened()
         ContextCompat.registerReceiver(this, sleepReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF),
             ContextCompat.RECEIVER_NOT_EXPORTED)
         val id = intent.getStringExtra("agent") ?: return finish()
@@ -282,6 +284,7 @@ class VoiceCallActivity : ComponentActivity() {
         if (::overlay.isInitialized) overlay.hide()
         unregisterReceiver(sleepReceiver)
         call?.close()
+        LauncherIcon.callClosed()
         super.onDestroy()
     }
 }

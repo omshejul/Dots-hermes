@@ -20,6 +20,25 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [32, 35], application = Application::class)
 class LauncherIconTest {
+    @Test fun launcherWaitsUntilTheLastCallActivityCloses() {
+        val app = RuntimeEnvironment.getApplication()
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
+        fun active() = app.packageManager.queryIntentActivities(intent, 0).single().activityInfo.name
+        val previous = active()
+        val style = HairStyle.entries.first()
+        LauncherIcon.callOpened()
+        try {
+            LauncherIcon.callOpened()
+            LauncherIcon.callClosed()
+            LauncherIcon.sync(app, "sky", style)
+            assertEquals(previous, active())
+        } finally {
+            LauncherIcon.callClosed()
+        }
+        LauncherIcon.sync(app, "sky", style)
+        assertEquals("app.dotshermes.Launcher_sky_${style.name.lowercase()}", active())
+    }
+
     @Test fun launchUsesCircularBackgroundForEveryPalette() {
         val app = RuntimeEnvironment.getApplication()
         for (theme in listOf(R.style.LaunchSky, R.style.LaunchBubblegum, R.style.LaunchGrape,
