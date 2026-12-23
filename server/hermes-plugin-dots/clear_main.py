@@ -2,6 +2,7 @@
 import sqlite3
 import re
 import json
+from . import topic_memory
 
 KEY = "agent:main:dots:dm:owner"
 
@@ -20,9 +21,21 @@ def clear_main(runner, home, history, frame):
     files = [memories / name for name in ("CONTINUITY.md", "REFLECTION.md")]
     if mode == "fresh":
         files.extend(memories / name for name in ("USER.md", "MEMORY.md", "PROFILE.md"))
-    if files and (memories.is_symlink() or any(p.is_symlink() or (p.exists() and not p.is_file()) for p in files)):
+    if memories.is_symlink() or any(p.is_symlink() or (p.exists() and (
+            not p.is_file() or p.stat().st_nlink != 1)) for p in files):
         return "protected"
 
+    try:
+        with topic_memory.locked(home):
+            topic_memory.snapshot(home)  # Detect unsafe entries before deleting any sessions.
+            return _clear_owner(runner, home, history, mode, files)
+    except BlockingIOError:
+        return "busy"
+    except (ValueError, OSError):
+        return "protected"
+
+
+def _clear_owner(runner, home, history, mode, files):
     # Snapshot only owner sessions before rotating. Never enumerate by display name.
     db = runner._session_db
     store = runner.session_store
@@ -60,6 +73,7 @@ def clear_main(runner, home, history, frame):
             if directory.resolve() != directory:
                 return "protected"
             (directory / name).unlink(missing_ok=True)
+    topic_memory.clear(home)
     for path in files:
         path.unlink(missing_ok=True)
     history.clear_owner(fresh=mode == "fresh")

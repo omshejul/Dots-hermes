@@ -1,0 +1,12 @@
+#!/bin/sh
+# The launch agent runs this direct file transfer without starting a model.
+set -eu
+guard="$HOME/.codex/bin/automation-usage-allowed"
+"$guard" --quiet || exit 0
+umask 077
+ulimit -c 0
+export GNUPGHOME="$HOME/.config/menaka-memory/backup-key"
+base="$HOME/Library/Application Support/Menaka/MemoryBackup"
+key=$(cat "$GNUPGHOME/recipient")
+"$guard" --quiet || exit 0
+exec /usr/bin/python3 -EBs "$base/bin/backup.py" save "$base/snapshots" "$key"

@@ -2,13 +2,13 @@
 import asyncio
 import json
 import logging
-import os
+import re
 import sqlite3
-import tempfile
-from contextlib import closing
+from contextlib import closing, nullcontext, suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import topic_memory
 from .clear_main import KEY
 from .heartbeat import allowed
 from .reminders import IST
@@ -20,15 +20,17 @@ LIMIT = 49
 
 
 def notes(home):
-    folder = home / "memories"
-    if folder.is_symlink():
-        raise ValueError("Unsafe notes directory")
-    result = {}
-    for name in FILES:
-        path = folder / name
-        if path.is_symlink() or (path.exists() and not path.is_file()):
-            raise ValueError("Unsafe note")
-        result[name] = path.read_text().splitlines() if path.exists() else []
+    result = {name: [] for name in FILES}
+    if not home.exists():
+        return result
+    try:
+        with topic_memory._directory(home, optional=True) as fd:
+            if fd is not None:
+                for name in FILES:
+                    with suppress(FileNotFoundError):
+                        result[name] = topic_memory._read(fd, name).decode().splitlines()
+    except OSError as exc:
+        raise ValueError("Unsafe or inaccessible note") from exc
     return result
 
 
@@ -46,20 +48,66 @@ def validate(data):
 
 def save(home, data):
     validate(data)
-    folder = home / "memories"
     notes(home)  # reject links before any writes
-    folder.mkdir(mode=0o700, exist_ok=True)
-    for name, lines in data.items():
-        with tempfile.NamedTemporaryFile(dir=folder, mode="w", delete=False) as f:
-            f.writelines(line.strip()+"\n" for line in lines)
-        os.replace(f.name, folder / name)
+    with topic_memory._directory(home, create=True) as fd:
+        for name, lines in data.items():
+            topic_memory._write(fd, name, "".join(s.strip()+"\n" for s in lines).encode())
 
 
-def reflect(home, previous, messages, day, model):
+def _context(previous, messages, topics):
+    """Send complete matching notes only. A clipped note cannot safely be rewritten."""
+    def words(text):
+        return set(re.findall(r"[^\W_]{2,}", text.casefold()))
+
+    recent = words(" ".join(text for _, role, text in messages if role == "user"))
+    active = words(" ".join(previous["CONTINUITY.md"]))
+    keywords = {word for word in recent | active if len(word) >= 4}
+
+    def score(path):
+        name = words(path[:-3])
+        return (len(name & recent), len(name & active), len(keywords & words(" ".join(topics[path]))))
+
+    ranked = sorted(((score(path), path) for path in topics), reverse=True)[:64]
+    shown, space = {}, 12000
+    for rank, path in ranked:
+        if not any(rank) or len(shown) == 4:
+            break
+        size = sum(map(len, topics[path]))
+        if size <= space:
+            shown[path] = topics[path]
+            space -= size
+    return [path for _, path in ranked], shown
+
+
+def reflect(home, previous, messages, day, model, topics):
     prompt = Path(__file__).with_name("REFLECT.md").read_text()
-    payload = json.dumps(dict(today=day, previous=previous, messages=messages), ensure_ascii=False)
-    raw = isolated_reply(prompt, payload, model, home / "codex/auth.json", max_chars=40000, timeout=120, effort="low")
-    return validate(json.loads(raw))
+    index, shown = _context(previous, messages, topics)
+    payload = json.dumps(dict(today=day, previous=previous, messages=messages,
+                              topic_index=index, topics=shown), ensure_ascii=False)
+    raw = isolated_reply(prompt, payload, model, home / "codex/auth.json", max_chars=60000,
+                         timeout=120, effort="low", tools_off=True)
+    result = json.loads(raw)
+    changes = topic_memory.validate(result.pop("topics", {}) if isinstance(result, dict) else {})
+    validate(result)
+    if changes.keys() & (topics.keys() - shown.keys()):
+        raise ValueError("Invalid or unseen topic change")
+    # Carry changes only in this review's working copy until all batches succeed.
+    for path, lines in changes.items():
+        if lines == []:
+            topics.pop(path, None)
+        else:
+            topics[path] = lines
+    return result
+
+
+def forget_through(db, seq):
+    """Never replay pre-forget chat, including on a retry of an interrupted review."""
+    db.execute("""INSERT INTO morning(id,day,reviewed) VALUES(1,'',?)
+                  ON CONFLICT(id) DO UPDATE SET reviewed=max(coalesce(reviewed,0),excluded.reviewed)""", (seq,))
+
+
+def _cursor(db):
+    return db.execute("SELECT day,reviewed,reviewed_day FROM morning WHERE id=1").fetchone()
 
 
 def binding(r):
@@ -106,8 +154,8 @@ class Morning:
     async def check(self, day):
         import yaml
         r = self.r
-        saved = r.db.execute("SELECT day,reviewed,reviewed_day FROM morning WHERE id=1").fetchone()
-        if saved and saved[0] >= day:
+        saved = _cursor(r.db)
+        if saved and (saved[0] or "") >= day:
             return True
         if r.busy():
             return False
@@ -116,8 +164,11 @@ class Morning:
             return not r.runner.session_store.peek_session_id(KEY)
         sid, thread = target
         seq = r.hist.seq
-        last = max(r.hist.reset_seq, saved[1] if saved else 0)
-        previous = notes(r.home)
+        last = max(r.hist.reset_seq, (saved[1] or 0) if saved else 0)
+        with topic_memory.locked(r.home) if (r.home / "memories").exists() else nullcontext():
+            previous = notes(r.home)
+            original = topic_memory.snapshot(r.home)
+        topics = original.copy()
         updated = previous
         model = yaml.safe_load((r.home/"config.yaml").read_text())["model"]["default"]
         batch, size = [], 0
@@ -130,21 +181,30 @@ class Morning:
                     or text.startswith(("/drafts", "/habits"))):
                 continue
             if batch and size + len(text) > 60000:
-                updated = await asyncio.to_thread(reflect, r.home, updated, batch, day, model)
-                if r.hist.seq != seq or r.busy():
+                updated = await asyncio.to_thread(reflect, r.home, updated, batch, day, model, topics)
+                if r.hist.seq != seq or r.busy() or _cursor(r.db) != saved:
                     return False
                 batch, size = [], 0
             batch.append([event.get("ts"),event["role"],text[:12000]])
             size += len(text)
         if batch or (any(previous.values()) and (not saved or saved[2] != day)):
-            updated = await asyncio.to_thread(reflect, r.home, updated, batch, day, model)
-        if r.busy() or seq != r.hist.seq or binding(r) != target or notes(r.home) != previous:
+            updated = await asyncio.to_thread(reflect, r.home, updated, batch, day, model, topics)
+        if r.busy() or seq != r.hist.seq or binding(r) != target:
             return False
-        if updated != previous:
-            save(r.home, updated)
-        # Persist review progress separately so interrupted compaction can retry alone.
-        r.db.execute("INSERT OR REPLACE INTO morning (id,day,reviewed,reviewed_day) VALUES (1,?,?,?)",
-                     (saved[0] if saved else "", seq, day))
+        with topic_memory.locked(r.home):
+            if _cursor(r.db) != saved or notes(r.home) != previous or topic_memory.snapshot(r.home) != original:
+                return False
+            changes = {path: topics.get(path, []) for path in topics.keys() | original.keys()
+                       if topics.get(path) != original.get(path)}
+            if changes:
+                if original.keys() - topics.keys():
+                    topic_memory.rotate_epoch(r.home)
+                topic_memory.apply(r.home, changes)
+            if updated != previous:
+                save(r.home, updated)
+            # Persist review progress separately so interrupted compaction can retry alone.
+            r.db.execute("INSERT OR REPLACE INTO morning (id,day,reviewed,reviewed_day) VALUES (1,?,?,?)",
+                         (saved[0] if saved else "", seq, day))
         agent = r.runner._cached_agent_for(KEY, lockless_fallback=True)
         session = getattr(agent, "_codex_session", None)
         cold = session is None
@@ -176,13 +236,15 @@ class Morning:
                 await asyncio.sleep((start-now).total_seconds())
                 continue
             tomorrow = start + timedelta(days=1)
-            if now.hour < 9 and await asyncio.to_thread(allowed):
+            # A late restart can catch up from the saved cursor. Completed days are cheap no-ops.
+            if await asyncio.to_thread(allowed):
                 try:
                     if not await self.check(now.date().isoformat()):
                         await asyncio.sleep(600)
                         continue
                 except Exception as exc:
                     log.warning("Menaka morning maintenance deferred (%s)", type(exc).__name__)
-                    await asyncio.sleep(600)
-                    continue
+                    if now.hour < 9:
+                        await asyncio.sleep(600)
+                        continue
             await asyncio.sleep(max(1, (tomorrow-datetime.now(IST)).total_seconds()))

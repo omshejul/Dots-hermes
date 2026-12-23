@@ -1003,7 +1003,7 @@ def ticket_context(adapter, event):
     refs = [dict(id=m["id"], mime=m["mime"], ts=m["ts"], quoted=m["id"] == event.get("reply_to"))
             for m in files if m in files[-10:] or m["id"] == event.get("reply_to")]
     context = dict(owner_turn=event["id"], chat_files_oldest_first=refs)
-    return ("Private references. Use owner_turn only with present_ticket, request_secret or delegate_work. "
+    return ("Private references. Use owner_turn only with private_notes, present_ticket, request_secret or delegate_work. "
             "Use chat files only with present_ticket. Never display these references. ") + json.dumps(context)
 
 
@@ -2718,6 +2718,8 @@ class DotsAdapter(BasePlatformAdapter):
         asyncio.run_coroutine_threadsafe(coro, loop)
 
     async def tool_started(self, call_id: str, name: str, args: Any, chat: str = OWNER) -> None:
+        if name.endswith("private_notes"):
+            return  # A preview could put note contents or search terms in the chat history.
         if chat == OWNER and self._turns.get(OWNER, "").startswith(_CALL_PREFIX):
             return
         if chat == OWNER and self._agent_name == "Menaka" and (getattr(self, "_work_return", None) or _WORK_TOOL.search(name)):

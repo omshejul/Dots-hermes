@@ -1,5 +1,6 @@
 """Relay Menaka tool calls to one paired Android client. Never persist locations."""
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -314,6 +315,57 @@ class PlaceBridge:
             return dict(args, delivery="switch", channel=channel, place="", recipient="", subject="", body="")
         return args
 
+    def private_notes(self, owner_turn, action, path="", query="", lines=None, revision="", offset=0):
+        """All memory changes for a live owner turn go through the same lock as morning review."""
+        from . import morning, topic_memory
+        if not self.private_turn(owner_turn):
+            return {"status": "stale"}
+        if not all(isinstance(x, str) for x in (action, path, query, revision)):
+            return {"status": "invalid"}
+        r = self.adapter.reminders
+        with topic_memory.locked(r.home):
+            core = morning.notes(r.home)
+            notes = {**core, **topic_memory.snapshot(r.home)}
+            if action == "find":
+                if type(offset) is not int or offset < 0 or len(query) > 240:
+                    return {"status": "invalid"}
+                term = query.casefold().strip()
+                paths = [p for p, body in notes.items()
+                         if term in p.casefold() or any(term in s.casefold() for s in body)]
+                return {"status": "ok", "paths": paths[offset:offset+30],
+                        "next_offset": offset+30 if len(paths) > offset+30 else None}
+            current = notes.get(path)
+            version = (hashlib.sha256(json.dumps([path, current]).encode()).hexdigest()[:16]
+                       if current is not None else "")
+            if action == "read":
+                if current is None:
+                    return {"status": "missing"}
+                return {"status": "ok", "lines": current, "revision": version}
+            if action not in ("save", "forget") or not isinstance(lines, list):
+                return {"status": "invalid"}
+            if revision != version:
+                return {"status": "conflict"}
+            if action == "forget":
+                # Even if nothing was filed yet, exclude the conversation through this request.
+                if path and (not current or len(lines) >= len(current) or any(s not in current for s in lines)):
+                    return {"status": "invalid"}
+                if not path and lines:
+                    return {"status": "invalid"}
+                topic_memory.rotate_epoch(r.home)
+                morning.forget_through(r.db, self.adapter._history.get(owner_turn)["seq"])
+                if not path:
+                    return {"status": "excluded"}
+            elif not lines:
+                return {"status": "invalid"}
+            if path in core:
+                core[path] = lines
+                morning.save(r.home, core)
+                if morning.notes(r.home)[path] != [s.strip() for s in lines]:
+                    return {"status": "unconfirmed"}
+            else:
+                topic_memory.apply(r.home, {path: lines})
+            return {"status": "forgotten" if action == "forget" else "saved"}
+
     async def request_secret(self, args):
         # Only a fresh, initiating foreground chat can open a prompt. No value,
         # free-form prompt, command, destination or URL is accepted from the model.
@@ -377,6 +429,15 @@ class PlaceBridge:
         await self.adapter._push(dict(type="mobile_result", ref=ref, **result), ws)
 
     async def call(self, args):
+        if args.get("tool") == "private_notes":
+            try:
+                return self.private_notes(**{k: v for k, v in args.items() if k != "tool"})
+            except BlockingIOError:
+                return {"status": "busy"}
+            except (TypeError, ValueError):
+                return {"status": "invalid"}
+            except Exception:
+                return {"status": "unconfirmed"}  # Never expose filenames, note contents or traces.
         if args.get("tool") == "request_secret":
             return await self.request_secret(args)
         if args.get("tool") == "delegate_work":

@@ -93,12 +93,24 @@ def main():
     runner._is_session_running.return_value = False
     shared = home / "shared"
     shared.write_text("keep")
+    from . import topic_memory
+    with topic_memory.locked(home):
+        topic_memory.rotate_epoch(home)
+        topic_memory.apply(home, {"plans/exhibit.md": ["A fictional idea"]})
+    epoch = folder / ".forget-epoch"
+    before = epoch.read_bytes()
+    unexpected = folder / "topics/other.md"
+    unexpected.symlink_to(shared)
+    assert send("history") == "protected"
+    assert hist.get("delete") and epoch.read_bytes() == before and shared.read_text() == "keep"
+    unexpected.unlink()
     notes = folder / "MEMORY.md"
     notes.symlink_to(shared)
     assert send("fresh") == "protected"
     assert hist.get("delete") and memory.exists()
     adapter._end_work.assert_not_called()
     assert send("history") == "ok"
+    assert not (folder / "topics").exists() and epoch.read_bytes() != before
     adapter._end_work.assert_called_once_with()
     assert not hist._db.execute("SELECT * FROM habit_consent").fetchall()
     assert not audio.exists()
@@ -109,8 +121,12 @@ def main():
     assert store.peek_session_id(KEY) != entry.session_id
     notes.unlink()
     notes.write_text("notes")
+    with topic_memory.locked(home):
+        topic_memory.apply(home, {"work/launch.md": ["A fictional decision"]})
+    before = epoch.read_bytes()
     hist.add({"id":"later"})
     assert send("fresh") == "ok"
+    assert not (folder / "topics").exists() and epoch.read_bytes() != before
     assert not (folder/"PROFILE.md").exists()
     assert not notes.exists() and not memory.exists() and shared.read_text() == "keep"
     reopened = _History(home / "test.db")

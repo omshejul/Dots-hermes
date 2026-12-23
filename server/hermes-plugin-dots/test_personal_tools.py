@@ -49,7 +49,8 @@ class PersonalToolsTest(unittest.TestCase):
     def test_only_runtime_tools(self):
         import asyncio
         registered = {t.name: t for t in asyncio.run(tools.app.list_tools())}
-        self.assertEqual(set(registered), {"phone_reminder", "location_reminder", "assess_urgency", "get_device_info", "read_maps_link", "prepare_message", "request_secret", "technical_consult", "present_ticket", "delegate_work"})
+        self.assertEqual(set(registered), {"phone_reminder", "location_reminder", "assess_urgency", "get_device_info", "read_maps_link", "prepare_message", "request_secret", "technical_consult", "present_ticket", "delegate_work", "private_notes"})
+        self.assertIn("owner_turn", registered["private_notes"].inputSchema["required"])
         self.assertTrue(registered["read_maps_link"].annotations.readOnlyHint)
         self.assertEqual(set(registered["delegate_work"].inputSchema["properties"]),
                          {"owner_turn", "kind", "brief", "job", "update"})
