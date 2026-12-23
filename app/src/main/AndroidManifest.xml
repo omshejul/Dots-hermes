@@ -131,6 +131,17 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <service android:name=".capture.QuickCaptureTile" android:exported="true"
+            android:label="Menaka" android:icon="@drawable/ic_stat_hermes"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <activity android:name=".capture.CaptureActivity" android:exported="false"
+            android:theme="@style/Theme.DotsHermes.Widget" android:windowSoftInputMode="adjustResize"
+            android:launchMode="singleTask" android:excludeFromRecents="true"
+            android:taskAffinity="${applicationId}.capture" />
         <activity android:name=".attach.ShareActivity" android:exported="true"
             android:theme="@style/Theme.DotsHermes.Widget" android:windowSoftInputMode="adjustResize"
             android:excludeFromRecents="true" android:taskAffinity="com.omshejul.dots.share">

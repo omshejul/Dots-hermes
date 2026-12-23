@@ -28,12 +28,15 @@ internal fun OptionalFeatures() {
     FeatureSwitch("voice_haptics", "Feel her voice", "Light taps as Menaka speaks on calls, on supported phones.")
     FeatureSwitch("goodbye", "Goodbye gesture")
     FeatureSwitch("ask_menaka", "Ask Menaka", component = "app.dotshermes.attach.AskMenakaActivity")
-    FeatureSwitch("quick_capture", "Quick capture", component = "app.dotshermes.capture.QuickCaptureTile")
+    FeatureSwitch("quick_capture", "Quick capture", component = "app.dotshermes.capture.QuickCaptureTile") {
+        app.dotshermes.capture.AddCaptureTile()
+    }
     FeatureSwitch("doodle_motion", "Doodle motion")
 }
 
 @Composable
-private fun FeatureSwitch(key: String, label: String, hint: String? = null, component: String? = null) {
+private fun FeatureSwitch(key: String, label: String, hint: String? = null, component: String? = null,
+                          whenEnabled: (@Composable () -> Unit)? = null) {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("optional_features", Context.MODE_PRIVATE) }
     var enabled by remember(key) { mutableStateOf(prefs.getBoolean(key, true)) }
@@ -59,4 +62,5 @@ private fun FeatureSwitch(key: String, label: String, hint: String? = null, comp
         }
         Switch(enabled, onCheckedChange = null)
     }
+    if (enabled) whenEnabled?.invoke()
 }
