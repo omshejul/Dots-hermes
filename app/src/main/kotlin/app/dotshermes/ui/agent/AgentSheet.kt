@@ -61,6 +61,7 @@ import app.dotshermes.ui.displayName
 import app.dotshermes.ui.components.GroupedCard
 import app.dotshermes.ui.components.Hairline
 import app.dotshermes.ui.components.ProfilePortrait
+import app.dotshermes.ui.components.PortraitViewer
 import app.dotshermes.ui.theme.DotPalette
 import app.dotshermes.ui.theme.DoodleDensity
 import app.dotshermes.ui.theme.Ink
@@ -102,7 +103,12 @@ fun AgentSettings(
 
     run {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            ProfilePortrait(appearance.displayName, appearance, 72.dp)
+            var viewingPortrait by rememberSaveable(agentId) { mutableStateOf(false) }
+            ProfilePortrait(appearance.displayName, appearance, 72.dp,
+                Modifier.clickable(onClickLabel = "View portrait", role = androidx.compose.ui.semantics.Role.Button) {
+                    viewingPortrait = true
+                })
+            if (viewingPortrait) PortraitViewer(appearance) { viewingPortrait = false }
             if (!appearance.zenMode) Text(profile.tagline, style = MaterialTheme.typography.bodyMedium, color = Ink.Secondary)
 
             if (connected?.demo == false) {

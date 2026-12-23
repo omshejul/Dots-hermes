@@ -60,6 +60,11 @@ internal class PaperFace private constructor(
         backing.draw(this)
         translate(frame.left, frame.top)
         scale(frame.width() / art.width(), frame.height() / art.height())
+        drawForeground(this, pose)
+    }
+
+    // The launcher shares these layers, with its own mask and gradient.
+    fun drawForeground(canvas: Canvas, pose: PaperPose) = canvas.withSave {
         translate(0f, pose.drop)
         rotate(pose.tilt, 572f, 917f)
         drawBitmap(head, null, art, paint)

@@ -55,7 +55,7 @@ fun DotsTheme(palette: DotPalette, dark: Boolean = false, content: @Composable (
         surfaceContainerLow = Ink.Grouped,
     )
 
-    val style = HairStyle.on(rememberToday(startHour = 6))
+    val style = HairStyle.on(rememberToday(startHour = HairStyle.START_HOUR))
     CompositionLocalProvider(LocalDotPalette provides animated, LocalHairStyle provides style) {
         MaterialTheme(colorScheme = scheme, typography = DotsTypography, content = content)
     }

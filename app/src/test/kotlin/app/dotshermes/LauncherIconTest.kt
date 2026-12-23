@@ -6,6 +6,8 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.GradientDrawable
 import androidx.compose.ui.graphics.toArgb
 import app.dotshermes.ui.AppearanceStore
+import app.dotshermes.ui.dot.HairStyle
+import java.time.LocalDateTime
 import app.dotshermes.ui.theme.DotPalettes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertArrayEquals
@@ -41,12 +43,34 @@ class LauncherIconTest {
             prefs.setPalette(palette)
             repeat(2) { LauncherIcon.sync(app, AppearanceStore(app).state.value.palette.id) }
             val entry = pm.queryIntentActivities(intent, 0).single().activityInfo
-            assertEquals("app.dotshermes.Launcher_${palette.id}", entry.name)
+            assertEquals("app.dotshermes.Launcher_${palette.id}_${HairStyle.current().name.lowercase()}", entry.name)
             val icon = app.getDrawable(entry.icon) as AdaptiveIconDrawable
             val gradient = icon.background as GradientDrawable
             assertEquals(GradientDrawable.Orientation.TOP_BOTTOM, gradient.orientation)
             assertArrayEquals(intArrayOf(palette.light.toArgb(), palette.base.toArgb(), palette.deep.toArgb()), gradient.colors)
         }
+    }
+
+    @Test fun dailyHairReplacesTheLegacyIconAndKeepsOneLauncher() {
+        val app = RuntimeEnvironment.getApplication()
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
+        fun active() = app.packageManager.queryIntentActivities(intent, 0).single().activityInfo
+        assertEquals("app.dotshermes.Launcher_sky", active().name)
+        val six = LocalDateTime.parse("2026-03-08T06:00")
+        val icons = HairStyle.entries.indices.map { index ->
+            val start = six.plusDays(index.toLong())
+            val style = HairStyle.current(start)
+            assertEquals(HairStyle.on(start.toLocalDate().minusDays(1)), HairStyle.current(start.minusNanos(1)))
+            LauncherIcon.sync(app, "sky", style)
+            val entry = active()
+            assertEquals("app.dotshermes.Launcher_sky_${style.name.lowercase()}", entry.name)
+            val icon = app.getDrawable(entry.icon) as AdaptiveIconDrawable
+            val inset = icon.foreground as android.graphics.drawable.InsetDrawable
+            val bitmap = inset.drawable as android.graphics.drawable.BitmapDrawable
+            assertEquals(336, bitmap.bitmap.width)
+            entry.icon
+        }
+        assertEquals(HairStyle.entries.size, icons.distinct().size)
     }
 
     @Test fun customColorsSwitchTheExistingIconAndSplashTogether() {

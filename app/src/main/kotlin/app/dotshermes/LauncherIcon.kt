@@ -11,6 +11,7 @@ import android.os.Build
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory
 import androidx.core.graphics.drawable.toBitmap
+import app.dotshermes.ui.dot.HairStyle
 import app.dotshermes.ui.theme.DotPalettes
 
 internal object LauncherIcon {
@@ -56,11 +57,21 @@ internal object LauncherIcon {
 
     private const val PREFIX = "app.dotshermes.Launcher_"
 
-    @Synchronized fun sync(context: Context, palette: String) {
+    // Some launchers close a visible activity if its alias changes.
+    fun refreshInBackground(context: Context) {
+        if (AppContainer.inForeground) return
+        try {
+            sync(context, AppContainer.agents.activeAppearance.value.palette.id)
+        } catch (e: RuntimeException) {
+            android.util.Log.w("Menaka", "Launcher update deferred", e)
+        }
+    }
+
+    @Synchronized fun sync(context: Context, palette: String, style: HairStyle = HairStyle.current()) {
         val pm = context.packageManager
         val shade = DotPalettes.iconFor(palette)
         val suffix = if (shade.custom) "rgb_" + shade.id.drop(1).lowercase() else shade.id
-        val target = ComponentName(context, PREFIX + suffix)
+        val target = ComponentName(context, PREFIX + suffix + "_" + style.name.lowercase())
         // Query only enabled launchers. This also heals an interrupted pre-33 switch.
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName)
         val active = pm.queryIntentActivities(intent, 0).mapNotNull {

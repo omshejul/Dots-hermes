@@ -28,6 +28,32 @@ import org.robolectric.annotation.GraphicsMode
 class CustomPortraitTest {
     private val app get() = RuntimeEnvironment.getApplication()
 
+    // Regenerate the transparent launcher layers after editing the paper portrait.
+    @Test fun renderLauncherHair() {
+        val dir = java.io.File("build/launcher-hair").apply { mkdirs() }
+        val side = 336
+        val mismatches = mutableListOf<HairStyle>()
+        for (style in HairStyle.entries) {
+            val face = checkNotNull(PaperFace.create(app, "sky", side, style))
+            val image = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(image)
+            canvas.scale(side / 1254f, side / 1254f)
+            face.drawForeground(canvas, PaperPose.Rest)
+            dir.resolve("hair_${style.name.lowercase()}.png").outputStream().use {
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+            LauncherIcon.sync(app, "sky", style)
+            val intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
+            val entry = app.packageManager.queryIntentActivities(intent, 0).single().activityInfo
+            val icon = app.getDrawable(entry.icon) as AdaptiveIconDrawable
+            val inset = icon.foreground as android.graphics.drawable.InsetDrawable
+            val packaged = (inset.drawable as android.graphics.drawable.BitmapDrawable).bitmap
+            if (!image.sameAs(packaged)) mismatches += style
+        }
+        assertTrue("Refresh app/art/launcher-hair from build/launcher-hair for $mismatches", mismatches.isEmpty())
+    }
+
     private fun gradient(id: String) =
         (LauncherIcon.drawable(app, id) as AdaptiveIconDrawable).background as GradientDrawable
 

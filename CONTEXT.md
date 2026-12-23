@@ -6,6 +6,8 @@ Before making changes, read and follow [Keep Menaka simple](AGENTS.md#keep-menak
 
 Keep [ROUTINES.md](server/hermes-plugin-dots/ROUTINES.md) short. It tells Menaka when to open each [topic guide](server/guides/) in ~/Work/menaka/server/guides/. When a guide changes, verify that the VPS project copy matches the released main commit. The heartbeat and check-in planners run separately with [HEARTBEAT.md](server/hermes-plugin-dots/HEARTBEAT.md) and [CARE.md](server/hermes-plugin-dots/CARE.md).
 
+Settings opens [PortraitViewer](app/src/main/kotlin/app/dotshermes/ui/components/ProfilePortrait.kt) from the avatar or name. The launcher refreshes the 6 a.m. hairstyle on backgrounding and during existing update checks. After editing the paper portrait, run `menaka-dev testDebugUnitTest --tests '*CustomPortraitTest.renderLauncherHair'` and refresh `app/art/launcher-hair` from `app/build/launcher-hair`.
+
 [AttachmentExport.kt](app/src/main/kotlin/app/dotshermes/ui/chat/AttachmentExport.kt) handles Save and Share only from the message long-press menu, including for voice memos. Keep these actions out of chat bubbles and previews. Run `menaka-dev testDebugUnitTest --tests '*AttachmentExportTest'` to verify both actions with synthetic files.
 
 [ChatHaptics.kt](app/src/main/kotlin/app/dotshermes/ui/chat/ChatHaptics.kt) uses Android’s light touch feedback for message gestures and toggles. Keep passive updates quiet. Verify with `ChatNavigationUiTest`.

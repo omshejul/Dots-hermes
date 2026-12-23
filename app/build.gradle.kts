@@ -175,8 +175,12 @@ androidComponents.onVariants { variant ->
 }
 
 // Android launchers can only display icons declared in the installed manifest.
-// Sample the RGB cube plus neutral and saturated midpoints. All shades share one portrait.
+// Sample the RGB cube plus neutral and saturated midpoints. Share each transparent hairstyle across every shade.
 abstract class LauncherShades : DefaultTask() {
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val hair: DirectoryProperty
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE)
+    abstract val foreground: RegularFileProperty
     @get:OutputDirectory abstract val res: DirectoryProperty
     @get:OutputDirectory abstract val code: DirectoryProperty
     @get:OutputFile abstract val manifest: RegularFileProperty
@@ -197,15 +201,30 @@ abstract class LauncherShades : DefaultTask() {
         val aliases = StringBuilder()
         val themes = StringBuilder()
         val index = StringBuilder()
+        fun alias(name: String) {
+            aliases.appendLine("""
+                <activity-alias android:name=".Launcher_$name" android:targetActivity=".MainActivity"
+                    android:enabled="false" android:exported="true" android:icon="@mipmap/$name">
+                    <intent-filter>
+                        <action android:name="android.intent.action.MAIN"/>
+                        <category android:name="android.intent.category.LAUNCHER"/>
+                    </intent-filter>
+                </activity-alias>""")
+        }
+        // Keep all original component names valid across updates, even when disabled.
+        val backgrounds = listOf("sky", "bubblegum", "tangerine", "grape", "lime", "sun")
+            .associateWith { "@drawable/gradient_$it" }.toMutableMap()
         for (rgb in shades) {
             val hex = "%06X".format(rgb)
             val name = "rgb_" + hex.lowercase()
             val (top, middle, bottom) = PortraitGradient.colors(rgb).map { "#%06X".format(it and 0xffffff) }
             val gradient = """<gradient android:angle="270" android:startColor="$top"
                 android:centerColor="$middle" android:endColor="$bottom"/>"""
+            backgrounds[name] = "@drawable/gradient_$name"
+            write(root.resolve("drawable/gradient_$name.xml"), "<shape $ns>$gradient</shape>")
             write(root.resolve("mipmap-anydpi-v26/$name.xml"), """
                 <adaptive-icon $ns>
-                    <background><shape>$gradient</shape></background>
+                    <background android:drawable="@drawable/gradient_$name"/>
                     <foreground android:drawable="@drawable/ic_launcher_foreground"/>
                     <monochrome android:drawable="@drawable/ic_stat_hermes"/>
                 </adaptive-icon>
@@ -216,19 +235,30 @@ abstract class LauncherShades : DefaultTask() {
                     <item android:drawable="@drawable/ic_launcher_foreground"/>
                 </layer-list>
             """)
-            aliases.appendLine("""
-                <activity-alias android:name=".Launcher_$name" android:targetActivity=".MainActivity"
-                    android:enabled="false" android:exported="true" android:icon="@mipmap/$name">
-                    <intent-filter>
-                        <action android:name="android.intent.action.MAIN"/>
-                        <category android:name="android.intent.category.LAUNCHER"/>
-                    </intent-filter>
-                </activity-alias>""")
+            alias(name)
             themes.appendLine("""
                 <style name="Launch$hex" parent="LaunchSky">
                     <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_$name</item>
                 </style>""")
             index.appendLine("    \"#$hex\" to R.style.Launch$hex,")
+        }
+        val inset = foreground.get().asFile.readText()
+        for (file in hair.get().asFile.listFiles()!!.filter { it.extension == "png" }.sorted()) {
+            val layer = file.nameWithoutExtension
+            val style = layer.removePrefix("hair_")
+            file.copyTo(root.resolve("drawable-nodpi/$layer.png").apply { parentFile.mkdirs() })
+            write(root.resolve("drawable/portrait_$style.xml"), inset.replace("@drawable/menaka", "@drawable/$layer"))
+            for ((shade, background) in backgrounds) {
+                val name = "${shade}_$style"
+                write(root.resolve("mipmap-anydpi-v26/$name.xml"), """
+                    <adaptive-icon $ns>
+                        <background android:drawable="$background"/>
+                        <foreground android:drawable="@drawable/portrait_$style"/>
+                        <monochrome android:drawable="@drawable/portrait_$style"/>
+                    </adaptive-icon>
+                """)
+                alias(name)
+            }
         }
         write(root.resolve("values-v31/shades.xml"), "<resources>$themes</resources>")
         write(code.file("LauncherShades.kt").get().asFile,
@@ -244,6 +274,8 @@ abstract class LauncherShades : DefaultTask() {
 }
 
 val launcherShades = tasks.register<LauncherShades>("launcherShades") {
+    hair.set(layout.projectDirectory.dir("art/launcher-hair"))
+    foreground.set(layout.projectDirectory.file("src/main/res/drawable/ic_launcher_foreground.xml"))
     res.set(layout.buildDirectory.dir("generated/shades/res"))
     code.set(layout.buildDirectory.dir("generated/shades/kotlin"))
     manifest.set(layout.buildDirectory.file("generated/shades/AndroidManifest.xml"))

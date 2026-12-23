@@ -38,20 +38,15 @@ class HermesApplication : Application() {
     }
 
     private fun onVisibility(foreground: Boolean) {
+        AppContainer.inForeground = foreground
         if (!foreground) {
-            // Some launchers close an activity if its alias changes while it's on screen.
-            try {
-                LauncherIcon.sync(this, AppContainer.agents.activeAppearance.value.palette.id)
-            } catch (e: RuntimeException) {
-                android.util.Log.w("Menaka", "Launcher update deferred", e)
-            }
+            LauncherIcon.refreshInBackground(this)
             try {
                 app.dotshermes.widget.TaskWidget.render(this, onlyIfThemeChanged = true)
             } catch (e: RuntimeException) {
                 android.util.Log.w("Menaka", "Widget update deferred", e)
             }
         }
-        AppContainer.inForeground = foreground
         AppContainer.chatRepository.setForeground(foreground)
         if (foreground) {
             app.dotshermes.device.MotionSignals.refresh(this)

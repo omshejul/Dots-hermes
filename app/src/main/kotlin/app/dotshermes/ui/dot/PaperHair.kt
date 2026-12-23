@@ -4,13 +4,17 @@ import android.graphics.*
 import androidx.compose.runtime.compositionLocalOf
 import androidx.core.graphics.PathParser
 import androidx.core.graphics.withSave
+import app.dotshermes.ui.localDay
 import java.time.LocalDate
+import java.time.LocalDateTime
 
 internal enum class HairStyle {
     SideKnot, CrownPlait, HighLoop, LooseWaves, Jasmine, DoubleRoll,
     SidePlait, FanKnot, LowCoil, HalfUp, TwinPlaits, BraidedBun;
 
     companion object {
+        const val START_HOUR = 6
+        fun current(now: LocalDateTime = LocalDateTime.now()) = on(localDay(now, START_HOUR))
         fun on(day: LocalDate) = entries[Math.floorMod(day.toEpochDay(), entries.size.toLong()).toInt()]
     }
 }

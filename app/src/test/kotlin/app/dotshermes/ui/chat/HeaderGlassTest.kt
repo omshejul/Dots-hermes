@@ -59,11 +59,14 @@ import org.robolectric.annotation.GraphicsMode
 class HeaderGlassTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun chatAndSettingsMatchTheEnabledLauncherAcrossAccentChanges() = comparePortraits(null)
+    @Test fun chatAndSettingsMatchBaseArtWithoutHairStyling() = comparePortraits(null)
+
+    @Test fun chatAndSettingsMatchTheEnabledLauncherAcrossAccentChanges() =
+        comparePortraits(HairStyle.HighLoop, launcher = true)
 
     @Test fun chatAndSettingsShowTheSameHairAcrossAccentChanges() = comparePortraits(HairStyle.Jasmine)
 
-    private fun comparePortraits(style: HairStyle?) {
+    private fun comparePortraits(style: HairStyle?, launcher: Boolean = false) {
         val app = RuntimeEnvironment.getApplication()
         AppContainer.init(app)
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
@@ -82,17 +85,23 @@ class HeaderGlassTest {
         val custom = listOf("#00CCCC", "#000000", "#330000").map(DotPalettes::fromId)
         for ((index, palette) in (DotPalettes.all + custom).withIndex()) {
             rule.runOnIdle { look = look.copy(palette = palette, zenMode = index % 2 == 0) }
-            LauncherIcon.sync(app, palette.id)
-            val entry = app.packageManager.queryIntentActivities(intent, 0).single().activityInfo
+            val enabledIcon = if (launcher) {
+                LauncherIcon.sync(app, palette.id, requireNotNull(style))
+                val entry = app.packageManager.queryIntentActivities(intent, 0).single().activityInfo
+                requireNotNull(app.getDrawable(entry.icon))
+            } else null
             val screen = snapshot("portrait-${palette.id}")
             fun compare(node: SemanticsNodeInteraction) {
                 val bounds = node.fetchSemanticsNode().boundsInWindow
                 val size = bounds.width.toInt()
-                val icon = if (style == null) requireNotNull(app.getDrawable(entry.icon)).toBitmap(size, size)
-                    else Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
+                val icon = when {
+                    enabledIcon != null -> enabledIcon.toBitmap(size, size)
+                    style == null -> LauncherIcon.drawable(app, palette.id).toBitmap(size, size)
+                    else -> Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
                         val portrait = requireNotNull(PaperFace.create(app, palette.id, size, style))
                         portrait.draw(android.graphics.Canvas(this), PaperPose.Rest)
                     }
+                }
                 // Ignore anti-aliased edges, the shadow and the overlapping name pill.
                 val radius = size / 2.0
                 var samples = 0
@@ -119,7 +128,10 @@ class HeaderGlassTest {
                 }
                 if (style != null) {
                     val detail = "${palette.id} $size samples=$samples accumulated error=$totalError outliers=$outliers"
-                    assertTrue(detail, samples > 0 && totalError < 3 * samples && outliers * 50 < samples)
+                    // The launcher downsamples a 336px raster, while Compose draws eyes and lips
+                    // at the final size. CustomPortraitTest also verifies the source pixels exactly.
+                    if (launcher) assertTrue(detail, samples > 0 && totalError < 6 * samples && outliers * 12 < samples)
+                    else assertTrue(detail, samples > 0 && totalError < 3 * samples && outliers * 50 < samples)
                 }
             }
             compare(rule.onNodeWithContentDescription("Menaka"))

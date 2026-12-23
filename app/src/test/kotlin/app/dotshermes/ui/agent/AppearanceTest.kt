@@ -133,6 +133,12 @@ class AppearanceTest {
                 }
             }
         }
+        rule.onNode(hasText("Menaka") and hasClickAction() and !hasSetTextAction()).performClick()
+        rule.onNodeWithContentDescription("Menaka portrait").assertIsDisplayed()
+            .assertWidthIsAtLeast(320.dp).assertHeightIsAtLeast(320.dp)
+        snapshot("full-portrait", org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView)
+        rule.onNodeWithContentDescription("Close").performClick()
+        rule.onNodeWithContentDescription("Menaka portrait").assertDoesNotExist()
         rule.onNodeWithText("Dense").performScrollTo().assertIsSelected()
         rule.onNodeWithText("Medium").performClick().assertIsSelected()
         assertEquals(DoodleDensity.Medium, AppearanceStore(app, "pickers").state.value.doodles)
