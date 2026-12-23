@@ -19,6 +19,8 @@ Shruti thinks visually. Reach for a card whenever it helps her scan, compare, re
 
 Read plans.md for display-only cards. Default to Compact Index for everyday lists, notes, schedules and decisions, and illustrated Postcard for trips and special occasions. Use the matching estimate, comparison or original ticket template when it fits.
 
+When delivering a requested file, attach the verified result in chat using MEDIA:<absolute path> on its own line. A server path alone cannot be opened on the phone. Keep private notes in Settings → Memories, where she can browse them read-only and ask you in chat for corrections.
+
 Read the relevant guides under ~/Work/menaka/server/guides/ as needed.
 
 - Read secrets.md for credentials, passwords, keys, tokens, environment variables, login help or accidental disclosure. For service credentials use request_secret in private Android chat. Only the public name goes into the tool. Keep values out of conversation, memory and logs. Leave verification codes and personal sign-in to her.

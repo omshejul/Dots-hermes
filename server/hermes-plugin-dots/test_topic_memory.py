@@ -38,6 +38,81 @@ class Tests(unittest.TestCase):
             tm.apply(self.home, {"archive/route.md": [], "work/projects/team.md": []})
             self.assertFalse(self.topics.exists())
 
+    def test_browser_is_read_only_even_before_setup_and_during_a_write(self):
+        self.assertEqual(tm.browse(self.home, "list", ""), dict(ok=True, entries=[]))
+        self.assertFalse(self.folder.exists())
+        with tm.locked(self.home):
+            tm.apply(self.home, {"a/b/c/show.md": ["April 🎨"]})
+            self.assertEqual(tm.browse(self.home, "read", "topics/a/b/c/show.md"), dict(ok=False, error="busy"))
+        stale = self.folder / (".menaka-writing-" + "1"*32)
+        stale.write_text("abandoned")
+        names = ["CONTINUITY.md", "MEMORY.md", "PROFILE.md", "REFLECTION.md", "USER.md"]
+        for name in names:
+            (self.folder / name).write_text("Action plan")
+        (self.folder / "other.md").write_text("private")
+        self.epoch.write_text("private")
+        expected = [dict(name="topics", kind="folder")] + [dict(name=n, kind="file") for n in names]
+        self.assertEqual(tm.browse(self.home, "list", ""), dict(ok=True, entries=expected))
+        self.assertEqual(tm.browse(self.home, "read", "USER.md"), dict(ok=True, text="Action plan"))
+        self.assertEqual(tm.browse(self.home, "read", "topics/a/b/c/show.md"), dict(ok=True, text="April 🎨\n"))
+        self.assertEqual(stale.read_text(), "abandoned")
+        self.assertEqual(self.epoch.read_text(), "private")
+
+    def test_browser_lists_one_level_without_loading_contents(self):
+        with tm.locked(self.home):
+            tm.apply(self.home, {f"plans/item-{n:02d}.md": ["Secret content"] for n in range(50)}
+                     | {"plans/visits/note.md": ["Another"]})
+        with patch.object(tm, "_read", side_effect=AssertionError):
+            first = tm.browse(self.home, "list", "topics/plans")
+            self.assertEqual(first["entries"][0], dict(name="visits", kind="folder"))
+            self.assertEqual(first["next_offset"], 50)
+            last = tm.browse(self.home, "list", "topics/plans", first["next_offset"])
+            self.assertNotIn("next_offset", last)
+            self.assertEqual(first["entries"][1:] + last["entries"],
+                             [dict(name=f"item-{n:02d}.md", kind="file") for n in range(50)])
+        with tm.locked(self.home):
+            tm.apply(self.home, {"plans/visits/note.md": []})
+        for action, path in (("list", "topics/plans/visits"), ("read", "topics/plans/visits/note.md")):
+            self.assertEqual(tm.browse(self.home, action, path), dict(ok=False, error="missing"))
+
+    def test_browser_rejects_unsafe_or_hidden_entries(self):
+        outside = self.home / "other.md"
+        outside.write_text("private")
+        self.folder.symlink_to(self.home)
+        self.assertFalse(tm.browse(self.home, "list", "")["ok"])
+        self.folder.unlink()
+        self.folder.mkdir(mode=0o700)
+        self.topics.mkdir(mode=0o700)
+        (self.folder / "PROFILE.md").symlink_to(outside)
+        os.link(outside, self.topics / "extra.md")
+        (self.topics / "outside").symlink_to(self.home)
+        os.mkfifo(self.topics / "pipe.md")
+        for name in ("INDEX.md", "INDEX-2.md", "index.md", "index-2.md", ".hidden.md", "note.txt"):
+            (self.topics / name).write_text("private")
+        self.assertEqual(tm.browse(self.home, "list", "topics"), dict(ok=True, entries=[]))
+        self.assertEqual(tm.browse(self.home, "list", "")["entries"], [dict(name="topics", kind="folder")])
+        for path in ("PROFILE.md", "../other.md", "other.md", str(outside), "topics/../PROFILE.md",
+                     "topics/outside/other.md", "topics//item.md", "topics/a/b/c/d", "topics/a/b/c/d/bad.md",
+                     ".forget-epoch", None, [], *("topics/" + p.name for p in self.topics.iterdir())):
+            for action in ("read", "list"):
+                result = tm.browse(self.home, action, path)
+                self.assertFalse(result["ok"], path)
+                self.assertNotIn("private", str(result))
+
+    def test_browser_limits_and_malformed_inputs(self):
+        self.folder.mkdir(mode=0o700)
+        note = self.folder / "MEMORY.md"
+        note.write_bytes(b"x" * (tm._MAX_BYTES + 1))
+        self.assertEqual(tm.browse(self.home, "read", note.name), dict(ok=False, error="too_large"))
+        for data in (b"bad\xff", b"bad\x00"):
+            note.write_bytes(data)
+            self.assertEqual(tm.browse(self.home, "read", note.name), dict(ok=False, error="unavailable"))
+        for offset in (True, -1, 1.5, "3"):
+            self.assertFalse(tm.browse(self.home, "list", "", offset)["ok"])
+        for action in ("save", "forget", "remove", {}, None):
+            self.assertFalse(tm.browse(self.home, action, note.name)["ok"])
+        self.assertEqual(note.read_bytes(), b"bad\x00")
+
     def test_paginated_indexes_are_bounded_and_repaired(self):
         with tm.locked(self.home):
             data = {f"projects/work-{i}.md": [str(i)] for i in range(100)}

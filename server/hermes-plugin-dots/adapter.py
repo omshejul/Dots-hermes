@@ -432,6 +432,33 @@ def _search_ranked(candidates, ranking):
     return dict(hits=[candidates[n-1] for n in order], answer=answer.strip(), sources=len(sources))
 
 
+async def _memory_files(adapter, ws, frame):
+    """Read-only Settings request. Never enqueue a turn or broadcast a note."""
+    from .topic_memory import browse
+
+    client = adapter._clients.get(ws)
+    ref = frame.get("ref")
+    if (ws is None or not client or not isinstance(ref, str)
+            or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", ref)):
+        return
+
+    def private():
+        return (adapter._clients.get(ws) is client and client.get("native") is True
+                and client.get("web") is None and client.get("hello") and client.get("foreground") is True
+                and adapter._agent_name == "Menaka" and hasattr(adapter, "reminders")
+                and OWNER not in adapter._rooms and not adapter._owner_room_admissions)
+
+    result = dict(ok=False, error="unavailable")
+    if (private() and frame.keys() <= {"type", "ref", "action", "path", "offset"}
+            and ("offset" not in frame or frame.get("action") == "list")):
+        boundary = adapter._history.reset_seq
+        answer = await asyncio.to_thread(browse, adapter.reminders.home, frame.get("action"),
+                                         frame.get("path"), frame.get("offset", 0))
+        if private() and adapter._history.reset_seq == boundary:
+            result = answer
+    await adapter._push(dict(type="memory_files", ref=ref, **result), ws)
+
+
 async def _search_chat(adapter, ws, frame, boundary):
     from zoneinfo import ZoneInfo
     from .reminder_voice import search_json
@@ -1342,6 +1369,9 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def _on_frame(self, frame: dict[str, Any], ws: "web.WebSocketResponse") -> None:
         kind = frame.get("type")
+        if kind == "memory_files":
+            await _memory_files(self, ws, frame)
+            return
         if kind in ("message", "voice", "file", "file_part", "clear_main") and hasattr(self, "morning"):
             await self.morning.yield_to_chat()
         if kind == "care_battery":
@@ -1381,6 +1411,7 @@ class DotsAdapter(BasePlatformAdapter):
             if kind == "routine_access":
                 return
         if kind == "hello":
+            self._clients[ws]["hello"] = True
             self._clients[ws]["reactions"] = frame.get("reactions") is True
             self._clients[ws]["device_info"] = frame.get("device_info") is True and self._clients[ws].get("web") is None
             self._clients[ws]["secret_input"] = frame.get("secret_input") is True

@@ -3,10 +3,81 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, patch
 
 from . import morning, topic_memory
 from .adapter import _History, DotsAdapter, ticket_context
 from .place_bridge import PlaceBridge
+
+
+class MemoryFiles(IsolatedAsyncioTestCase):
+    def setUp(self):
+        home = Path(self.enterContext(TemporaryDirectory()))
+        hist = _History(home / "history.db")
+        self.addCleanup(hist._db.close)
+        with topic_memory.locked(home):
+            topic_memory.apply(home, {"plans/exhibition.md": ["April"]})
+        self.ws, self.web = object(), object()
+        self.a = SimpleNamespace(
+            _clients={self.ws: dict(native=True, web=None, foreground=True),
+                      self.web: dict(native=False, web="browser", foreground=True, hello=True)},
+            _agent_name="Menaka", _agent_id="test", _rooms={}, _owner_room_admissions=0,
+            _history=hist, _push=AsyncMock(), _public_activities=lambda: ({}, {}), _dots_payload=lambda: [],
+            reminders=SimpleNamespace(home=home, hint=lambda: 0, followup_until=lambda: 0))
+        self.frame = dict(type="memory_files", ref="17e4531f-6372-4da1-927e-f5b87f0b577d",
+                          action="read", path="topics/plans/exhibition.md")
+
+    async def request(self, ws=None, **changes):
+        target = ws or self.ws
+        self.a._push.reset_mock()
+        await DotsAdapter._on_frame(self.a, {**self.frame, **changes}, target)
+        self.a._push.assert_awaited_once()
+        reply, recipient = self.a._push.await_args.args
+        self.assertIs(recipient, target)
+        self.assertEqual(reply.pop("type"), "memory_files")
+        self.assertEqual(reply.pop("ref"), self.frame["ref"])
+        return reply
+
+    async def test_native_hello_then_private_listing_and_read_never_enter_history(self):
+        self.assertFalse((await self.request())["ok"])
+        await DotsAdapter._on_frame(self.a, dict(type="hello", foreground=True), self.ws)
+        writes = self.a._history._db.total_changes
+        self.assertEqual(await self.request(action="list", path="", offset=0),
+                         dict(ok=True, entries=[dict(name="topics", kind="folder")]))
+        self.assertEqual(await self.request(), dict(ok=True, text="April\n"))
+        self.assertTrue(self.a._clients[self.ws]["foreground"])
+        self.assertEqual(self.a._history._db.total_changes, writes)
+        await DotsAdapter._on_frame(self.a, dict(type="presence", foreground=False), self.ws)
+        self.assertFalse((await self.request())["ok"])
+
+    async def test_browser_room_generic_and_changed_requests_cannot_read(self):
+        unavailable = dict(ok=False, error="unavailable")
+        self.a._clients[self.ws]["hello"] = True
+        with patch.object(topic_memory, "browse", side_effect=AssertionError):
+            self.assertEqual(await self.request(self.web), unavailable)
+            for extra in (dict(chat="other"), dict(room=["other"]), dict(offset=0), dict(attachment="file")):
+                self.assertEqual(await self.request(**extra), unavailable)
+            self.a._rooms["owner"] = object()
+            self.assertEqual(await self.request(), unavailable)
+            self.a._rooms.clear()
+            self.a._owner_room_admissions = 1
+            self.assertEqual(await self.request(), unavailable)
+            self.a._owner_room_admissions = 0
+            self.a._agent_name = "Other"
+            self.assertEqual(await self.request(), unavailable)
+            self.a._push.reset_mock()
+            await DotsAdapter._on_frame(self.a, {**self.frame, "ref": "bad"}, self.ws)
+            self.a._push.assert_not_awaited()
+
+    async def test_reset_during_read_suppresses_stale_text(self):
+        self.a._clients[self.ws]["hello"] = True
+
+        def reset(*args):
+            self.a._history.reset_seq += 1
+            return dict(ok=True, text="obsolete")
+
+        with patch.object(topic_memory, "browse", side_effect=reset):
+            self.assertEqual(await self.request(), dict(ok=False, error="unavailable"))
 
 
 class PrivateNotes(IsolatedAsyncioTestCase):
