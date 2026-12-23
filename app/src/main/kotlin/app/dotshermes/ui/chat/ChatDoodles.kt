@@ -3,22 +3,37 @@ package app.dotshermes.ui.chat
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Shader
+import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
 import androidx.core.graphics.PathParser
+import androidx.core.graphics.withSave
+import app.dotshermes.ui.components.ease
 import app.dotshermes.ui.theme.DoodleDensity
 import app.dotshermes.ui.theme.Ink
+import kotlin.math.PI
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 @Composable
-internal fun ChatDoodles(doodles: DoodleDensity, thumbnail: Boolean = false) {
+internal fun ChatDoodles(
+    doodles: DoodleDensity,
+    thumbnail: Boolean = false,
+    motion: DoodleMotion? = null,
+    composerHeightPx: Int = 0,
+) {
     val density = LocalDensity.current.density * if (thumbnail) .52f else 1f
     val dark = Ink.dark
     val pattern = remember(density, dark, doodles, thumbnail) {
@@ -36,13 +51,11 @@ internal fun ChatDoodles(doodles: DoodleDensity, thumbnail: Boolean = false) {
             color = if (dark) 0x23FFC9AB else 0x26904266
             if (thumbnail) alpha = 104
         }
+        val motifs = mutableListOf<Motif>()
         fun motif(path: String, x: Float, y: Float, angle: Float, scale: Float) {
-            canvas.save()
-            canvas.translate(x * spacing, y * spacing)
-            canvas.rotate(angle)
-            canvas.scale(scale, scale)
-            canvas.drawPath(requireNotNull(PathParser.createPathFromPathData(path)), pen)
-            canvas.restore()
+            val mark = Motif(requireNotNull(PathParser.createPathFromPathData(path)), x * spacing, y * spacing, angle, scale)
+            motifs += mark
+            mark.draw(canvas, pen, mark.x, mark.y, 0f)
         }
         motif(doodlePaths[0], 23f, 28f, -14f, 0.9f)
         motif(doodlePaths[1], 85f, 19f, 16f, 0.69f)
@@ -72,12 +85,81 @@ internal fun ChatDoodles(doodles: DoodleDensity, thumbnail: Boolean = false) {
         motif("M-1.5 0a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0", 12f, 182f, 0f, 0.65f)
         motif("M-1.5 0a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0", 80f, 215f, 0f, 0.65f)
         motif("M-1.5 0a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0", 248f, 122f, 0f, 0.65f)
-        Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        val fill = Paint(Paint.FILTER_BITMAP_FLAG).apply {
             shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
         }
+        DoodleTile(tile.width / density, tile.height / density, fill, pen, motifs)
     }
-    Canvas(Modifier.fillMaxSize()) {
-        drawIntoCanvas { it.nativeCanvas.drawRect(0f, 0f, size.width, size.height, pattern) }
+    val tilt = if (motion != null) animateOffsetAsState(motion.tilt, label = "wallpaper") else null
+    val ime = if (motion != null) WindowInsets.ime else null
+    val layer = if (motion != null) Modifier.graphicsLayer() else Modifier
+    Canvas(Modifier.fillMaxSize().then(layer)) {
+        val shift = tilt?.value ?: Offset.Zero
+        val ms = motion?.elapsed ?: 0f
+        drawContext.canvas.nativeCanvas.withSave {
+            val x = shift.x * density
+            val y = shift.y * density
+            translate(x, y)
+            if (ms <= 0f || ms >= TumbleMs) {
+                // Reuse the repeating tile even during tilt. Only a shake needs individual stamps.
+                drawRect(-x, -y, size.width - x, size.height - y, pattern.fill)
+            } else {
+                scale(density, density)
+                val height = (size.height - (ime?.getBottom(this@Canvas) ?: 0)) / density
+                pattern.tumble(this, size.width / density, height, composerHeightPx / density, ms)
+            }
+        }
+    }
+}
+
+private class Motif(val path: Path, val x: Float, val y: Float, val angle: Float, val scale: Float) {
+    fun draw(canvas: android.graphics.Canvas, pen: Paint, cx: Float, cy: Float, turn: Float) {
+        canvas.withSave {
+            translate(cx, cy)
+            rotate(angle + turn)
+            scale(scale, scale)
+            drawPath(path, pen)
+        }
+    }
+}
+
+private class DoodleTile(
+    val width: Float,
+    val height: Float,
+    val fill: Paint,
+    val pen: Paint,
+    val motifs: List<Motif>,
+) {
+    // All distances in dp. Each copy of the tile gets different, stable release times and spins.
+    fun tumble(canvas: android.graphics.Canvas, w: Float, h: Float, composer: Float, ms: Float) {
+        val floor = (h - composer * .75f).coerceAtLeast(1f)
+        val depth = minOf(145f, floor * .22f)
+        val alpha = pen.alpha
+        for (row in 0..((h + 24f) / height).toInt()) {
+            for (col in 0..((w + 24f) / width).toInt()) {
+                motifs.forEachIndexed { index, mark ->
+                    val x = col * width + mark.x
+                    val y = row * height + mark.y
+                    if (x > w + 20f || y > h + 20f) return@forEachIndexed
+                    val id = row * 541 + col * 37 + index
+                    val side = (id * 29 % 101 - 50) / 50f
+                    val layer = id * 47 % 89 / 89f
+                    val drop = (floor - 12f - depth * layer - y).coerceAtLeast(0f)
+                    val time = ms - id * 97 % 170
+                    val flight = 240f + 510f * sqrt(drop / floor)
+                    val fall = (time / flight).coerceIn(0f, 1f)
+                    val bounce = ((time - flight) / 185f).coerceIn(0f, 1f)
+                    val lift = ms.ease(1150f + 450f * layer, TumbleMs - 300f * layer)
+                    val drift = fall * (1f - lift)
+                    val dx = 28f * side * drift + 12f * sin(lift * 2f * PI.toFloat()) * side
+                    val dy = drop * fall * drift - minOf(12f, drop * .05f) * 4f * bounce * (1f - bounce)
+                    // Lighten the strokes as the shapes gather above the composer.
+                    pen.alpha = (alpha * (1f - .5f * fall * fall * (1f - lift))).roundToInt()
+                    mark.draw(canvas, pen, x + dx, y + dy, side * 214f * drift)
+                }
+            }
+        }
+        pen.alpha = alpha
     }
 }
 

@@ -210,6 +210,7 @@ fun ChatScreen(
     onReport: ((ChatMessage) -> Unit)? = null,
     onWatchBrowser: (() -> Unit)? = null,
     onOpenBrowser: (() -> Unit)? = null,
+    chatUncovered: Boolean = canRead,
 ) {
     val palette = LocalDotPalette.current
     val context = LocalContext.current
@@ -576,7 +577,8 @@ fun ChatScreen(
     }
 
     Box(Modifier.fillMaxSize().background(Ink.Surface)) {
-        ChatDoodles(appearance.doodles)
+        val wallpaper = if (chatUncovered && chatLoaded && headerVisible) rememberDoodleMotion() else null
+        ChatDoodles(appearance.doodles, motion = wallpaper, composerHeightPx = composerHeightPx)
         Box(Modifier.fillMaxSize().imePadding()
             .then(if (menu != null || attachmentsOpen || nav.browser != null) Modifier.clearAndSetSemantics {} else Modifier)) {
             LazyColumn(

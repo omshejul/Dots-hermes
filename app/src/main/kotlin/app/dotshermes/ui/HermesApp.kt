@@ -245,13 +245,15 @@ fun HermesApp(
             label = "root",
         ) { inChat ->
             if (inChat) {
+                val uncovered = !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen && !viewing &&
+                    !webPairOpen && !webSessionsOpen && placeInput == null && !showUpdate && !showSetup
                 ChatScreen(
                     onReport = if (supportLink == null) null else ({ selectedMessage = it; supportOpen = true }),
                     chatLoaded = transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
                         !transition.isRunning && showChat,
                     chatUnread = unread[activeChat] ?: 0,
-                    canRead = !demo && !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen && !viewing &&
-                        !webPairOpen && !webSessionsOpen && placeInput == null && !showUpdate && !showSetup,
+                    canRead = uncovered && !demo,
+                    chatUncovered = uncovered && !opening,
                     updateState = if (showUpdate || recordingActive) UpdateState.Idle else updateState,
                     onUpdate = onUpdate,
                     state = chat,
