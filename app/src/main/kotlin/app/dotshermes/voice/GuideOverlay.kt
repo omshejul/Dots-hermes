@@ -23,8 +23,11 @@ internal class GuideOverlay(
     private val onReturn: () -> Unit,
 ) {
     private val context: Context by lazy {
-        if (Build.VERSION.SDK_INT >= 30) activity.createWindowContext(LayoutParams.TYPE_APPLICATION_OVERLAY, null)
-        else activity.applicationContext
+        if (Build.VERSION.SDK_INT >= 30) {
+            @Suppress("DEPRECATION")
+            activity.createDisplayContext(activity.windowManager.defaultDisplay)
+                .createWindowContext(LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+        } else activity.applicationContext
     }
     private val wm by lazy { context.getSystemService(WindowManager::class.java) }
     private val density get() = context.resources.displayMetrics.density
