@@ -122,6 +122,15 @@
         <receiver android:name=".push.ReminderReceiver" android:exported="false" />
         <activity android:name=".push.ReminderActivity" android:exported="false"
             android:excludeFromRecents="true" android:taskAffinity="com.omshejul.dots.reminders" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".attach.AskMenakaActivity" android:exported="true"
+            android:label="Ask Menaka" android:excludeFromRecents="true"
+            android:theme="@style/Theme.DotsHermes.Widget" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
         <activity android:name=".attach.ShareActivity" android:exported="true"
             android:theme="@style/Theme.DotsHermes.Widget" android:windowSoftInputMode="adjustResize"
             android:excludeFromRecents="true" android:taskAffinity="com.omshejul.dots.share">
