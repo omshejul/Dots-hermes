@@ -50,6 +50,12 @@ class AppearanceTest {
         header.performClick()
         listOf("Feel her voice", "Goodbye gesture", "Ask Menaka", "Quick capture", "Doodle motion")
             .forEach { rule.onNodeWithText(it).assertIsOn() }
+        val tile = rule.onNodeWithText("Add to Quick Settings")
+        tile.assertExists()
+        rule.onNodeWithText("Quick capture").performClick()
+        tile.assertDoesNotExist()
+        rule.onNodeWithText("Quick capture").performClick()
+        tile.assertExists()
         rule.onNodeWithText("Feel her voice").performClick()
         header.performClick()
         rule.onNodeWithText("Feel her voice").assertDoesNotExist()
