@@ -2,6 +2,7 @@ package app.dotshermes.voice
 
 import android.app.*
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.Rect
@@ -36,16 +37,16 @@ internal class ScreenProjection(
 
     fun requestIntent(): Intent = manager.createScreenCaptureIntent()
 
-    fun start(resultCode: Int, data: Intent) {
+    // The one-app picker can open the chosen app before returning a grant.
+    // Establish microphone access while the call is still visible.
+    fun prepare(choose: () -> Unit) {
         if (isActive) return
-        if (resultCode != Activity.RESULT_OK) return onStopped(null)
         if (ScreenShareService.pending != null) return onStopped("Another share is starting")
         val capture = Capture()
         current = capture
-        // Keep the single-use grant in memory. A stale notification or a service restart
-        // cannot recreate a projection without another user-approved system prompt.
         ScreenShareService.pending = ShareStart(capture.id, { service ->
-            capture.start(service, data)
+            capture.attach(service)
+            choose()
         }, { capture.finish(FAILED) })
         try {
             ContextCompat.startForegroundService(activity, Intent(activity, ScreenShareService::class.java)
@@ -54,6 +55,9 @@ internal class ScreenProjection(
             capture.finish(FAILED)
         }
     }
+
+    // A grant is never saved or reused on service restart.
+    fun start(data: Intent) { current?.start(data) }
 
     fun setInCall(visible: Boolean) {
         if (visible == inCall) return
@@ -77,10 +81,15 @@ internal class ScreenProjection(
         private var height = 0
         var bounds: Rect? = null
 
-        fun start(host: ScreenShareService, data: Intent) {
+        fun attach(host: ScreenShareService) {
             service = host
             host.end = { finish(null) }
+        }
+
+        fun start(data: Intent) {
+            if (projection != null) return
             try {
+                requireNotNull(service).share(id)
                 val source = requireNotNull(manager.getMediaProjection(Activity.RESULT_OK, data))
                 projection = source
                 source.registerCallback(this, main)
@@ -221,21 +230,7 @@ class ScreenShareService : Service() {
         } else if (request != null && action == request.id) {
             pending = null
             try {
-                val channel = "screen-sharing"
-                getSystemService(NotificationManager::class.java).createNotificationChannel(
-                    NotificationChannel(channel, "Screen sharing", NotificationManager.IMPORTANCE_LOW))
-                val open = PendingIntent.getActivity(this, 0, Intent(this, VoiceCallActivity::class.java)
-                    .setAction("call-${request.id}")
-                    .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                    PendingIntent.FLAG_IMMUTABLE)
-                val stop = PendingIntent.getService(this, 0, Intent(this, ScreenShareService::class.java)
-                    .setAction("stop-${request.id}"), PendingIntent.FLAG_IMMUTABLE)
-                val notification = NotificationCompat.Builder(this, channel)
-                    .setSmallIcon(R.drawable.ic_stat_hermes).setContentTitle("Sharing your screen with Menaka")
-                    .setContentText("Tap to return to your call").setContentIntent(open)
-                    .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-                    .setOngoing(true).addAction(0, "Stop sharing", stop).build()
-                startForeground(710, notification)
+                foreground(request.id, sharing = false)
                 active = request.id
                 request.begin(this)
             } catch (_: Exception) {
@@ -244,6 +239,34 @@ class ScreenShareService : Service() {
             }
         } else if (end == null) stopSelfResult(startId)
         return START_NOT_STICKY
+    }
+
+    internal fun share(id: String) {
+        check(active == id)
+        foreground(id, sharing = true)
+    }
+
+    private fun foreground(id: String, sharing: Boolean) {
+        val channel = "screen-sharing"
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(channel, "Screen sharing", NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(this, 0, Intent(this, VoiceCallActivity::class.java)
+            .setAction("call-${id}")
+            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 0, Intent(this, ScreenShareService::class.java)
+            .setAction("stop-${id}"), PendingIntent.FLAG_IMMUTABLE)
+        val notification = NotificationCompat.Builder(this, channel)
+            .setSmallIcon(R.drawable.ic_stat_hermes).setContentTitle(
+                if (sharing) "Sharing your screen with Menaka" else "In a call with Menaka")
+            .setContentText("Tap to return to your call").setContentIntent(open)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setOngoing(true).addAction(0, if (sharing) "Stop sharing" else "Cancel sharing", stop).build()
+        if (Build.VERSION.SDK_INT >= 29) {
+            val mic = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+            val screen = if (sharing) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
+            startForeground(710, notification, mic or screen)
+        } else startForeground(710, notification)
     }
 
     override fun onDestroy() {

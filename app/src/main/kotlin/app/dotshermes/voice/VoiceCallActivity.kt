@@ -57,8 +57,8 @@ class VoiceCallActivity : ComponentActivity() {
         val grant = it.data
         if (it.resultCode == RESULT_OK && grant != null && !isFinishing && state == null &&
             guide.available && !getSystemService(KeyguardManager::class.java).isDeviceLocked) {
-            projection.start(it.resultCode, grant)
-        }
+            projection.start(grant)
+        } else projection.stop()
     }
     // Locking after a proximity stop need not trigger another onStop.
     private val sleepReceiver = object : BroadcastReceiver() {
@@ -156,7 +156,10 @@ class VoiceCallActivity : ComponentActivity() {
         try {
             if (permission) overlayPermission.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:$packageName")))
-            else capturePermission.launch(projection.requestIntent())
+            else projection.prepare {
+                if (!inCall || isFinishing || state != null) projection.stop()
+                else capturePermission.launch(projection.requestIntent())
+            }
         } catch (_: Exception) {
             choosing = false
             guide.error = "Couldn’t open sharing settings."
@@ -187,6 +190,7 @@ class VoiceCallActivity : ComponentActivity() {
     }
 
     private fun sharingStopped(reason: String?) {
+        choosing = false
         overlay.hide()
         guide.sharing = false
         guide.error = reason

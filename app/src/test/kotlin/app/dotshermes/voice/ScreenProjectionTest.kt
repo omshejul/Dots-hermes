@@ -105,6 +105,12 @@ class ScreenProjectionTest {
             assertNull(ScreenShareService.pending)
             service.onStartCommand(grant, 0, 2)
             assertEquals(1, started)
+            assertEquals(android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                service.foregroundServiceType)
+            assertTrue(runCatching { service.share("stale") }.isFailure)
+            service.share("new")
+            assertEquals(android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION, service.foregroundServiceType)
             val notification = shadowOf(service).lastForegroundNotification
             val open = shadowOf(notification.contentIntent).savedIntent
             assertEquals(VoiceCallActivity::class.java.name, open.component?.className)
