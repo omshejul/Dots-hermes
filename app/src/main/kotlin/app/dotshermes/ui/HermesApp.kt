@@ -192,6 +192,7 @@ fun HermesApp(
     var manualOpen by remember(supportLink, activeChat, demo, requested) { mutableStateOf(false) }
     val viewing = liveOpen || manualOpen
     var secretsOpen by remember(supportLink) { mutableStateOf(false) }
+    var memoriesOpen by remember(supportLink, agentSheetOpen) { mutableStateOf(false) }
     var supportOpen by remember(supportLink) { mutableStateOf(false) }
     var selectedMessage by remember(supportLink) { mutableStateOf<ChatMessage?>(null) }
     var needsSetup by remember(link?.id, link?.config) {
@@ -466,6 +467,7 @@ fun HermesApp(
                             onDelete = { viewModel.deleteDot(sub.id) }, onPreview = { editPreview = it })
                     }
                     else -> AgentSettings(
+                        onMemories = if (supportLink == null) null else ({ memoriesOpen = true }),
                         onSecrets = if (supportLink?.url == BuildConfig.DEFAULT_GATEWAY_URL) ({ secretsOpen = true }) else null,
                         onRequestChange = if (supportLink == null) null else ({ selectedMessage = null; supportOpen = true }),
                         agentId = activeAgent.orEmpty(),
@@ -487,6 +489,13 @@ fun HermesApp(
                         },
                     )
                 }
+            }
+        }
+        if (agentSheetOpen && memoriesOpen && supportLink != null) {
+            val repo = AppContainer.agents.repo(supportLink.id)
+            val state by repo.connection.collectAsStateWithLifecycle()
+            app.dotshermes.ui.agent.MemoriesDialog(repo.memoryFiles, (state as? ConnectionState.Connected)?.online == true) {
+                memoriesOpen = false
             }
         }
         val secret by app.dotshermes.device.SecretPrompt.pending.collectAsStateWithLifecycle()

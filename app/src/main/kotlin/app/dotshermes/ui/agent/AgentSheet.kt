@@ -104,6 +104,7 @@ fun AgentSettings(
     scheduled: List<app.dotshermes.data.gateway.ScheduledReminder>? = null,
     onRequestChange: (() -> Unit)? = null,
     onSecrets: (() -> Unit)? = null,
+    onMemories: (() -> Unit)? = null,
 ) {
     val palette = LocalDotPalette.current
     val connected = connection as? ConnectionState.Connected
@@ -190,9 +191,14 @@ fun AgentSettings(
         val device = agentId.isNotEmpty() &&
             app.dotshermes.AppContainer.agents.store.get(agentId)?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL
         val secrets = onSecrets.takeIf { connected?.demo == false }
-        if (device || secrets != null) {
+        val memories = onMemories.takeIf { connected?.demo == false }
+        if (device || secrets != null || memories != null) {
             Spacer(Modifier.height(15.dp))
             GroupedCard(Modifier.settingsEntrance(entrance, 1)) {
+                if (memories != null) {
+                    SettingsRow(Icons.Outlined.FolderOpen, "Memories", onClick = memories)
+                    if (device || secrets != null) Hairline(49.dp)
+                }
                 if (device) {
                     var deviceOpen by rememberSaveable(agentId) { mutableStateOf(false) }
                     SettingsRow(Icons.Outlined.Smartphone, "Device access") { deviceOpen = true }

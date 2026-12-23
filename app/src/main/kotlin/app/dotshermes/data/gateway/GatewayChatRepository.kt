@@ -156,6 +156,14 @@ class GatewayChatRepository(
             config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL &&
             (_connection.value as? ConnectionState.Connected)?.online == true && socket?.send(frame) == true
     }
+    internal val memoryFiles = MemoryFiles(enabled = {
+        val link = app.dotshermes.AppContainer.agents.store.get(localAgent)
+        !retired && foreground && context.inUse() && activeMainChat() &&
+            !app.dotshermes.AppContainer.chatRepository.isDemo &&
+            link != null && link.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL && link.config == config &&
+            !link.remoteId.isNullOrBlank() && link.remoteId == _serverAgent.value?.id &&
+            (_connection.value as? ConnectionState.Connected)?.online == true
+    }) { frame -> socket?.send(frame) == true }
     override val messages: StateFlow<List<ChatMessage>> =
         combine(chats, _activeChat, receipts.hidden) { all, chat, hidden ->
             val rows = all[chat]?.messages.orEmpty()
@@ -921,6 +929,7 @@ class GatewayChatRepository(
     }
 
     private fun closeSocket() {
+        memoryFiles.reset()
         consent?.result?.complete(false)
         SecretPrompt.pending.value?.takeIf { it.agent == localAgent }?.close(true)
         DraftReview.pending.value?.takeIf { it.agent == localAgent }?.cancel()
@@ -976,6 +985,7 @@ class GatewayChatRepository(
                     if (foreground && webSocket === socket && !retired &&
                         config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) browser.receive(frame)
                 } else if (type == "chat_search") chatSearch.receive(frame)
+                else if (type == "memory_files") memoryFiles.receive(frame)
                 else if (type == "device_request") deviceInfo(webSocket, frame)
                 else scope.launch(serial) {
                     if (webSocket !== socket || retired) return@launch
@@ -990,8 +1000,9 @@ class GatewayChatRepository(
                         webSocket.cancel()
                     }
                 }
-            } catch (e: JSONException) {
-                Log.w(TAG, "Trame illisible", e)
+            } catch (_: JSONException) {
+                // Android's parser can include the original private frame in its exception message.
+                Log.w(TAG, "Trame illisible")
             }
         }
 
@@ -1017,6 +1028,7 @@ class GatewayChatRepository(
     /** Coupure : échec de la première connexion, ou reconnexion avec backoff sans quitter le chat. */
     private fun onDropped(reason: String?, tokenRefused: Boolean = false) {
         chatSearch.reset()
+        memoryFiles.reset()
         consent?.result?.complete(false)
         SecretPrompt.pending.value?.takeIf { it.agent == localAgent }?.close(true)
         DraftReview.pending.value?.takeIf { it.agent == localAgent }?.cancel()
@@ -1341,6 +1353,7 @@ class GatewayChatRepository(
                 val result = frame.optString("result")
                 if (result == "ok") {
                     chatSearch.reset()
+                    memoryFiles.reset()
                     liveReplyId = null
                     expireTickets(clear = true)
                     lastSeq = maxOf(lastSeq, frame.getLong("seq"))
@@ -1465,6 +1478,7 @@ class GatewayChatRepository(
         confirmed(replayed)
         if (frame.optBoolean("reset")) {
             chatSearch.reset()
+            memoryFiles.reset()
             expireTickets(clearedThrough = frame.optLong("reset_seq"))
             // Nouvelle fenêtre (première connexion ou trop de retard) : le dot principal repart de sa page
             // la plus récente, les sous-dots rechargeront la leur à l'ouverture. On garde le non-envoyé.
