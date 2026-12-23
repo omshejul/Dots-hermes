@@ -14,7 +14,7 @@ internal data class PaperPose(
     val blink: Float = 0f, val swing: Float = 0f,
     val arch: Float = 0f, val wide: Float = 0f,
     val purse: Float = 0f, val frown: Float = 0f, val jaw: Float = 0f,
-    val flush: Float = 0f,
+    val flush: Float = 0f, val wink: Float = 0f,
 ) {
     companion object {
         val Rest = PaperPose()
@@ -66,6 +66,7 @@ internal fun poseAt(from: PaperPose, to: PaperPose, ms: Float): PaperPose {
         mix(from.arch, to.arch, brow), mix(from.wide, to.wide, ease(70, 250)),
         mix(from.purse, to.purse, ease(84, 357)), mix(from.frown, to.frown, ease(50, 360)),
         mix(from.jaw, to.jaw, ease(97, 360)), mix(from.flush, to.flush, ease(122, 504)),
+        mix(from.wink, to.wink, ease(44, 247)),
     )
 }
 

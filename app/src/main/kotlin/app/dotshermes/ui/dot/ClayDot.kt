@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -61,10 +62,15 @@ private val WingLeftPivot = TransformOrigin(0.4003f, 0.3326f)
 private val WingRightPivot = TransformOrigin(0.5933f, 0.3094f)
 
 @Composable
-internal fun MenakaAvatar(palette: DotPalette, modifier: Modifier, mood: DotMood? = null) {
+internal fun MenakaAvatar(
+    palette: DotPalette,
+    modifier: Modifier,
+    mood: DotMood? = null,
+    entrance: State<PaperPose>? = null,
+) {
     val context = LocalContext.current
     val style = LocalHairStyle.current
-    val pose = key(palette.id, style) { mood?.let { rememberPaperPose(it) } }
+    val pose = entrance ?: key(palette.id, style) { mood?.let { rememberPaperPose(it) } }
     val portrait = remember(context, palette.id, style, pose) {
         Modifier.drawWithCache {
             val side = size.minDimension.roundToInt().coerceAtLeast(1)

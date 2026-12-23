@@ -154,6 +154,29 @@ class AppearanceTest {
         assertFalse(smiling.sameAs(playful))
     }
 
+    @Test fun editNameAndCancel() {
+        AppContainer.init(app)
+        val store = AppearanceStore(app, "edit-profile")
+        rule.setContent {
+            view = LocalView.current
+            val look by store.state.collectAsState()
+            DotsTheme(look.palette, dark = true) {
+                Box(Modifier.fillMaxSize().background(Ink.Grouped).verticalScroll(rememberScrollState()).padding(16.dp)) {
+                    AgentSettings(AgentProfile("Menaka", ""), ConnectionState.Connected("test", 1), look,
+                        store::setName, {}, {}, store::setPalette, "1", "Check for updates", {}, {}, store::setDoodles)
+                }
+            }
+        }
+        rule.onNodeWithText("Menaka").performClick()
+        rule.onNode(hasSetTextAction()).performTextReplacement("Mena")
+        rule.onNodeWithText("Cancel").performClick()
+        rule.onNodeWithText("Menaka").assertIsDisplayed().performClick()
+        rule.onNode(hasSetTextAction()).performTextReplacement("Mena")
+        rule.onNodeWithText("Save").performClick()
+        rule.onNodeWithText("Mena").assertIsDisplayed()
+        assertEquals("Mena", store.state.value.name)
+    }
+
     @Test fun customColorAndDoodleSettings() {
         AppContainer.init(app)
         val store = AppearanceStore(app, "pickers")
@@ -163,16 +186,21 @@ class AppearanceTest {
             DotsTheme(look.palette, dark = true) {
                 Box(Modifier.fillMaxSize().background(Ink.Grouped).verticalScroll(rememberScrollState()).padding(16.dp)) {
                     AgentSettings(AgentProfile("Menaka", ""), ConnectionState.Connected("test", 1), look,
-                        {}, {}, {}, store::setPalette, "1", "Check for updates", {}, {}, store::setDoodles)
+                        store::setName, {}, {}, store::setPalette, "1", "Check for updates", {}, {}, store::setDoodles)
                 }
             }
         }
-        rule.onNode(hasText("Menaka") and hasClickAction() and !hasSetTextAction()).performClick()
+        rule.onNodeWithContentDescription("View portrait").performClick()
         rule.onNodeWithContentDescription("Menaka portrait").assertIsDisplayed()
             .assertWidthIsAtLeast(320.dp).assertHeightIsAtLeast(320.dp)
         snapshot("full-portrait", org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView)
         rule.onNodeWithContentDescription("Close").performClick()
         rule.onNodeWithContentDescription("Menaka portrait").assertDoesNotExist()
+        rule.onNodeWithText("Reminders").performClick()
+        rule.onNodeWithText("Loading scheduled reminders…").assertExists()
+        rule.onNodeWithText("Done").performClick()
+        rule.onNodeWithText("Dense").assertDoesNotExist()
+        rule.onNodeWithText("Appearance").performClick()
         rule.onNodeWithText("Dense").performScrollTo().assertIsSelected()
         rule.onNodeWithText("Medium").performClick().assertIsSelected()
         assertEquals(DoodleDensity.Medium, AppearanceStore(app, "pickers").state.value.doodles)

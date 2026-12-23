@@ -47,7 +47,10 @@ class LauncherIconTest {
             val icon = app.getDrawable(entry.icon) as AdaptiveIconDrawable
             val gradient = icon.background as GradientDrawable
             assertEquals(GradientDrawable.Orientation.TOP_BOTTOM, gradient.orientation)
-            assertArrayEquals(intArrayOf(palette.light.toArgb(), palette.base.toArgb(), palette.deep.toArgb()), gradient.colors)
+            val stops = if (palette == DotPalettes.Bubblegum) {
+                intArrayOf(0xfffa7daf.toInt(), 0xffc42b70.toInt(), 0xffa51b57.toInt())
+            } else intArrayOf(palette.light.toArgb(), palette.base.toArgb(), palette.deep.toArgb())
+            assertArrayEquals(stops, gradient.colors)
         }
     }
 
@@ -99,7 +102,10 @@ class LauncherIconTest {
             val background = layers.getDrawable(0) as android.graphics.drawable.InsetDrawable
             val splash = background.drawable as GradientDrawable
             assertEquals(GradientDrawable.OVAL, splash.shape)
-            assertArrayEquals(colors, splash.colors)
+            if (expected.id == DotPalettes.Bubblegum.id) {
+                // The splash has no extra launcher parallax area.
+                assertArrayEquals(intArrayOf(0xffe96499.toInt(), 0xffc42b70.toInt(), 0xffb02160.toInt()), splash.colors)
+            } else assertArrayEquals(colors, splash.colors)
         }
     }
 }

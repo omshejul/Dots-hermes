@@ -2,10 +2,10 @@
     <item>
         <inset android:inset="16.67%">
             <shape android:shape="oval">
-                <gradient android:angle="270"
-                    android:startColor="#FFE6F0"
+                <gradient android:angle="270" android:centerY="0.56"
+                    android:startColor="#E96499"
                     android:centerColor="@color/ic_launcher_bubblegum"
-                    android:endColor="#A61E5C" />
+                    android:endColor="#B02160" />
             </shape>
         </inset>
     </item>

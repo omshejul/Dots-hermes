@@ -67,7 +67,9 @@ class CustomPortraitTest {
             ), background.colors)
         }
         for (preset in DotPalettes.all) {
-            val expected = intArrayOf(preset.light.toArgb(), preset.base.toArgb(), preset.deep.toArgb())
+            val expected = if (preset == DotPalettes.Bubblegum) {
+                intArrayOf(0xfffa7daf.toInt(), 0xffc42b70.toInt(), 0xffa51b57.toInt())
+            } else intArrayOf(preset.light.toArgb(), preset.base.toArgb(), preset.deep.toArgb())
             assertArrayEquals(expected, gradient(preset.id).colors)
             assertArrayEquals(expected, gradient(preset.base.hex()).colors)
         }

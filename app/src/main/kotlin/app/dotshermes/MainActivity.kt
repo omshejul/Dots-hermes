@@ -34,8 +34,16 @@ import app.dotshermes.widget.TaskWidget
 
 class MainActivity : ComponentActivity() {
 
+    private var opening by mutableStateOf(false)
+
+    override fun onPause() {
+        opening = false
+        super.onPause()
+    }
+
     /** Notification touchée : on ouvre la conversation du dot qui a écrit. */
     override fun onNewIntent(intent: Intent) {
+        opening = false
         super.onNewIntent(intent)
         openChatFrom(intent)
     }
@@ -149,6 +157,9 @@ class MainActivity : ComponentActivity() {
         savedInstanceState?.getStringArray("asked")?.forEach { name ->
             Access.entries.find { it.name == name }?.let { asked.add(it) }
         }
+        opening = savedInstanceState == null && intent.action == Intent.ACTION_MAIN &&
+            intent.hasCategory(Intent.CATEGORY_LAUNCHER) && !intent.hasExtra(Notifications.EXTRA_CHAT) &&
+            AppContainer.agents.store.agents.value.isNotEmpty() && android.animation.ValueAnimator.areAnimatorsEnabled()
         returning = savedInstanceState?.getBoolean("returning") == true
         setContent {
             val appearance by AppContainer.agents.activeAppearance.collectAsState()
@@ -166,7 +177,8 @@ class MainActivity : ComponentActivity() {
             }
             var ready by remember { mutableStateOf(BuildConfig.PHONE_INVITE.isEmpty() ||
                 AppContainer.agents.store.agents.value.isNotEmpty()) }
-            if (ready) HermesApp(allowDeviceSetup = prompt == null && !returning) else Activate { ready = true }
+            if (ready) HermesApp(allowDeviceSetup = prompt == null && !returning,
+                opening = opening, onOpened = { opening = false }) else Activate { ready = true }
             prompt?.let { access ->
                 val (title, detail, button) = when (access) {
                     Access.ALERTS -> Triple("Allow reminders?", "Turn on notifications so Menaka can remind you when a task is due.", "Continue")

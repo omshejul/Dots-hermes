@@ -49,7 +49,7 @@ fun ProfilePortrait(name: String, look: DotAppearance, size: Dp, modifier: Modif
 }
 
 @Composable
-private fun Portrait(look: DotAppearance, modifier: Modifier, greeting: DotMood? = null) {
+internal fun Portrait(look: DotAppearance, modifier: Modifier, greeting: DotMood? = null) {
     ClayDot(look.palette, if (look.species == DotSpecies.Menaka) modifier
         else modifier.clip(CircleShape).background(Color(0xFFF9E4CF)),
         accessory = look.accessory, species = look.species,

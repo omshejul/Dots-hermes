@@ -27,18 +27,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -48,7 +44,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -61,7 +56,18 @@ import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.displayName
 import app.dotshermes.ui.components.GroupedCard
 import app.dotshermes.ui.components.Hairline
-import app.dotshermes.ui.components.ProfilePortrait
+import app.dotshermes.ui.components.SettingsPortrait
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.Icon
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import app.dotshermes.ui.components.PortraitViewer
 import app.dotshermes.ui.theme.DotPalette
 import app.dotshermes.ui.theme.DoodleDensity
@@ -102,114 +108,153 @@ fun AgentSettings(
     val palette = LocalDotPalette.current
     val connected = connection as? ConnectionState.Connected
 
-    run {
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            var portraitVisit by rememberSaveable(agentId) { mutableIntStateOf(0) }
-            var viewingPortrait by rememberSaveable(agentId) { mutableStateOf(false) }
-            ProfilePortrait(appearance.displayName, appearance, 72.dp,
-                Modifier.clickable(onClickLabel = "View portrait", role = androidx.compose.ui.semantics.Role.Button) {
-                    viewingPortrait = true
-                })
-            if (viewingPortrait) PortraitViewer(appearance, portraitVisit) {
-                viewingPortrait = false
-                portraitVisit++
-            }
-            if (!appearance.zenMode) Text(profile.tagline, style = MaterialTheme.typography.bodyMedium, color = Ink.Secondary)
+    val entrance = rememberSettingsEntrance()
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        var portraitVisit by rememberSaveable(agentId) { androidx.compose.runtime.mutableIntStateOf(0) }
+        var viewingPortrait by rememberSaveable(agentId) { mutableStateOf(false) }
+        var editingName by rememberSaveable(agentId) { mutableStateOf(false) }
+        var placesOpen by rememberSaveable { mutableStateOf(false) }
+        var remindersOpen by rememberSaveable(agentId) { mutableStateOf(false) }
+        var appearanceOpen by rememberSaveable(agentId) { mutableStateOf(false) }
 
+        Box(contentAlignment = Alignment.Center) {
+            SettingsPortrait(appearance)
+            Box(Modifier.size(87.dp).clip(CircleShape).clickable(
+                onClickLabel = "View portrait", role = Role.Button,
+            ) { viewingPortrait = true }.semantics { contentDescription = "View portrait" })
+        }
+        if (viewingPortrait) PortraitViewer(appearance, portraitVisit) { viewingPortrait = false; portraitVisit++ }
+        Row(Modifier.settingsEntrance(entrance, -1).clip(RoundedCornerShape(16.dp))
+            .clickable(role = Role.Button, onClickLabel = "Edit name") { editingName = true }
+            .heightIn(min = 48.dp).padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(appearance.displayName, Modifier.weight(1f, fill = false), fontSize = 25.sp,
+                fontWeight = FontWeight.Bold, color = Ink.Primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Outlined.Edit, null, Modifier.padding(start = 7.dp).size(16.dp), tint = Ink.Secondary)
+        }
+        if (editingName) {
+            var draft by rememberSaveable(agentId) { mutableStateOf(appearance.name) }
+            val save = { onName(draft); editingName = false }
+            app.dotshermes.places.ReminderEditor(onDismissRequest = { editingName = false }, title = { Text("Edit name") },
+                text = {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it.take(app.dotshermes.ui.AGENT_NAME_MAX) },
+                        label = { Text(stringResource(R.string.settings_name)) },
+                        placeholder = { Text(DEFAULT_AGENT_NAME) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { save() }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                },
+                confirmButton = { TextButton(onClick = save) { Text("Save") } },
+                dismissButton = { TextButton(onClick = { editingName = false }) { Text("Cancel") } })
+        }
+        if (!appearance.zenMode) Text(profile.tagline, style = MaterialTheme.typography.bodyMedium, color = Ink.Secondary)
+
+        Row(Modifier.fillMaxWidth().padding(top = 13.dp, bottom = 25.dp)) {
             if (connected?.demo == false) {
-                SectionLabel("Reminders")
-                ProfileReminders(agentId, scheduled, connected.online)
+                SettingsShortcut(entrance, 0, Icons.Outlined.CalendarToday, "Reminders") { remindersOpen = true }
             }
-            Spacer(Modifier.height(20.dp))
-            GroupedCard {
-                var placesOpen by remember { mutableStateOf(false) }
-                LinkRow("Places") { placesOpen = true }
-                if (placesOpen) app.dotshermes.places.PlacesDialog { placesOpen = false }
-                if (agentId.isNotEmpty() && app.dotshermes.AppContainer.agents.store.get(agentId)?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
-                    Hairline()
-                    var deviceOpen by remember(agentId) { mutableStateOf(false) }
-                    LinkRow("Device access") { deviceOpen = true }
-                    if (deviceOpen) app.dotshermes.device.DeviceAccessDialog(agentId) { deviceOpen = false }
-                }
-                Hairline()
-                if (connected?.demo != true) {
-                    VoiceStylePicker()
-                    Hairline()
-                }
-                SoundPicker()
-                Hairline()
-                SoundPicker(true)
-                Hairline()
-                LinkRow(stringResource(R.string.activity_title), onOpenActivity)
-                if (connected?.demo == false && onSecrets != null) {
-                    Hairline()
-                    LinkRow("Secrets", onSecrets)
-                }
-                if (connected?.demo == false && onRequestChange != null) {
-                    Hairline()
-                    LinkRow("Request a change", onRequestChange)
-                }
-            }
-
-            if (!appearance.zenMode) {
-                SectionLabel(stringResource(R.string.settings_connection))
-                GroupedCard {
-                    InfoRow(stringResource(R.string.connect_gateway), connected?.gatewayUrl ?: "—")
-                    Hairline()
-                    InfoRow(stringResource(R.string.settings_latency), connected?.let { stringResource(R.string.latency_ms, it.latencyMs) } ?: "—")
-                    Hairline()
-                    InfoRow(stringResource(R.string.settings_encryption), if (connected?.demo == false) "TLS · Let's Encrypt" else "—")
-                    Hairline()
-                    InfoRow(stringResource(R.string.settings_source), stringResource(if (connected?.demo == false) R.string.settings_source_gateway else R.string.settings_source_demo))
-                    if (connected?.demo == false && onAddAgent != null) {
-                        Hairline()
-                        Text(
-                            stringResource(R.string.agents_add_row),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = palette.deep,
-                            modifier = Modifier.fillMaxWidth().clickable(onClick = onAddAgent).padding(horizontal = 16.dp, vertical = 13.dp),
-                        )
-                    }
-                }
-            }
-
-            if (connected?.demo == false && onConnectBrowser != null && onBrowserSessions != null) {
-                // Un navigateur reçoit tous les agents connectés, pas seulement celui-ci : section à part.
-                SectionLabel(stringResource(R.string.web_section))
-                GroupedCard {
-                    LinkRow(stringResource(R.string.web_connect_row), onConnectBrowser)
-                    Hairline()
-                    LinkRow(stringResource(R.string.web_sessions_row), onBrowserSessions)
-                }
-            }
-
-            SectionLabel("Appearance")
-            GroupedCard {
-                NameField(appearance.name, onName)
-                Hairline()
+            SettingsShortcut(entrance, 1, Icons.Outlined.LocationOn, "Places") { placesOpen = true }
+            SettingsShortcut(entrance, 2, Icons.Outlined.History, stringResource(R.string.activity_title), onOpenActivity)
+        }
+        if (placesOpen) app.dotshermes.places.PlacesDialog { placesOpen = false }
+        if (remindersOpen && connected?.demo == false) {
+            AlertDialog(onDismissRequest = { remindersOpen = false }, title = { Text("Reminders") },
+                text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ProfileReminders(agentId, scheduled, connected.online)
+                } },
+                confirmButton = { TextButton(onClick = { remindersOpen = false }) { Text("Done") } })
+        }
+        GroupedCard(Modifier.settingsEntrance(entrance, 0)) {
+            SettingsRow(Icons.Outlined.Palette, "Appearance", expanded = appearanceOpen) { appearanceOpen = !appearanceOpen }
+            if (appearanceOpen) {
                 ThemePicker(appearance.theme, onTheme)
                 Hairline()
                 AccentPicker(appearance.palette, onPalette)
                 Hairline()
                 DoodlePicker(appearance.doodles, onDoodles)
             }
+            Hairline(49.dp)
+            if (connected?.demo != true) {
+                VoiceStylePicker()
+                Hairline(49.dp)
+            }
+            SoundPicker()
+            Hairline(49.dp)
+            SoundPicker(true)
+        }
 
-            Spacer(Modifier.height(16.dp))
-            GroupedCard {
-                Box(Modifier.fillMaxWidth().clickable(onClick = onUpdateRow)) {
-                    InfoRow(stringResource(R.string.settings_version, appVersion), updateStatus)
+        val device = agentId.isNotEmpty() &&
+            app.dotshermes.AppContainer.agents.store.get(agentId)?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL
+        val secrets = onSecrets.takeIf { connected?.demo == false }
+        if (device || secrets != null) {
+            Spacer(Modifier.height(15.dp))
+            GroupedCard(Modifier.settingsEntrance(entrance, 1)) {
+                if (device) {
+                    var deviceOpen by rememberSaveable(agentId) { mutableStateOf(false) }
+                    SettingsRow(Icons.Outlined.Smartphone, "Device access") { deviceOpen = true }
+                    if (deviceOpen) app.dotshermes.device.DeviceAccessDialog(agentId) { deviceOpen = false }
+                }
+                if (secrets != null) {
+                    if (device) Hairline(49.dp)
+                    SettingsRow(Icons.Outlined.Lock, "Secrets", onClick = secrets)
                 }
             }
-
-            Spacer(Modifier.height(12.dp))
-            Text(
-                stringResource(if (multipleAgents) R.string.agents_remove else R.string.settings_disconnect),
-                style = MaterialTheme.typography.labelLarge,
-                color = Ink.Danger,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().clickable(onClick = onDisconnect).padding(16.dp),
-            )
         }
+        if (connected?.demo == false && onRequestChange != null) {
+            Spacer(Modifier.height(15.dp))
+            GroupedCard(Modifier.settingsEntrance(entrance, 2)) {
+                SettingsRow(Icons.Outlined.ChatBubbleOutline, "Request a change", onClick = onRequestChange)
+            }
+        }
+
+        if (!appearance.zenMode) {
+            SectionLabel(stringResource(R.string.settings_connection))
+            GroupedCard {
+                InfoRow(stringResource(R.string.connect_gateway), connected?.gatewayUrl ?: "—")
+                Hairline()
+                InfoRow(stringResource(R.string.settings_latency), connected?.let { stringResource(R.string.latency_ms, it.latencyMs) } ?: "—")
+                Hairline()
+                InfoRow(stringResource(R.string.settings_encryption), if (connected?.demo == false) "TLS · Let's Encrypt" else "—")
+                Hairline()
+                InfoRow(stringResource(R.string.settings_source), stringResource(if (connected?.demo == false) R.string.settings_source_gateway else R.string.settings_source_demo))
+                if (connected?.demo == false && onAddAgent != null) {
+                    Hairline()
+                    Text(
+                        stringResource(R.string.agents_add_row),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = palette.deep,
+                        modifier = Modifier.fillMaxWidth().clickable(onClick = onAddAgent).padding(horizontal = 16.dp, vertical = 13.dp),
+                    )
+                }
+            }
+        }
+
+        if (connected?.demo == false && onConnectBrowser != null && onBrowserSessions != null) {
+            // Un navigateur reçoit tous les agents connectés, pas seulement celui-ci : section à part.
+            SectionLabel(stringResource(R.string.web_section))
+            GroupedCard {
+                LinkRow(stringResource(R.string.web_connect_row), onConnectBrowser)
+                Hairline()
+                LinkRow(stringResource(R.string.web_sessions_row), onBrowserSessions)
+            }
+        }
+
+        Text("Menaka $appVersion · $updateStatus", color = Ink.Secondary,
+            fontSize = 13.sp, textAlign = TextAlign.Center,
+            modifier = Modifier.settingsEntrance(entrance, 3).fillMaxWidth()
+                .clickable(role = Role.Button, onClick = onUpdateRow).padding(vertical = 18.dp))
+
+        Text(
+            stringResource(if (multipleAgents) R.string.agents_remove else R.string.settings_disconnect),
+            style = MaterialTheme.typography.labelLarge,
+            color = Ink.Danger,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onDisconnect).padding(16.dp),
+        )
     }
 }
 
@@ -217,30 +262,6 @@ fun AgentSettings(
 private fun SectionLabel(label: String) {
     Text(label, style = MaterialTheme.typography.labelMedium, color = Ink.Secondary,
         modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 22.dp, bottom = 8.dp))
-}
-
-/** Nom affiché dans l'en-tête, le champ de saisie et les notifications ; vide = nom par défaut. */
-@Composable
-private fun NameField(name: String, onName: (String) -> Unit) {
-    val palette = LocalDotPalette.current
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.settings_name), style = MaterialTheme.typography.bodyLarge, color = Ink.Primary)
-        Spacer(Modifier.weight(1f).padding(horizontal = 8.dp))
-        Box(Modifier.weight(1.4f), contentAlignment = Alignment.CenterEnd) {
-            if (name.isEmpty()) {
-                Text(DEFAULT_AGENT_NAME, style = MaterialTheme.typography.bodyLarge, color = Ink.Tertiary, textAlign = TextAlign.End)
-            }
-            BasicTextField(
-                value = name,
-                onValueChange = onName,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.deep, textAlign = TextAlign.End),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
 }
 
 @Composable
@@ -301,10 +322,7 @@ private fun VoiceStylePicker() {
     val styles = mapOf("warm" to "Warm and clear", "calm" to "Soft and calm", "bright" to "Bright and lively")
     var choice by remember { mutableStateOf(prefs.getString("style", "warm")) }
     var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().clickable { open = true }.padding(horizontal = 16.dp, vertical = 13.dp)) {
-        Text("Voice style", Modifier.weight(1f), color = Ink.Primary)
-        Text(styles[choice].orEmpty(), color = LocalDotPalette.current.deep)
-    }
+    SettingsRow(Icons.Outlined.GraphicEq, "Voice style", styles[choice]) { open = true }
     if (open) AlertDialog(onDismissRequest = { open = false }, title = { Text("Voice style") },
         text = { Column {
             styles.forEach { (id, label) ->
@@ -327,13 +345,8 @@ private fun SoundPicker(alarm: Boolean = false) {
     var saved by remember { mutableStateOf(if(alarm) Alarms.sound(context) else ChatSound.current(context)) }
     var system by remember { mutableStateOf(if (alarm) null else ChatSound.systemUri(context)) }
     var open by rememberSaveable { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().clickable { open = true }.padding(horizontal = 16.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), color = Ink.Primary)
-        Text(saved?.label ?: systemToneName(system), color = LocalDotPalette.current.deep,
-            modifier = Modifier.fillMaxWidth(.44f), textAlign = TextAlign.End,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+    SettingsRow(if (alarm) Icons.Outlined.Alarm else Icons.Outlined.Notifications,
+        label, saved?.label ?: systemToneName(system)) { open = true }
     if (!open) return
     var choice by rememberSaveable { mutableStateOf(saved) }
     var picked by rememberSaveable { mutableStateOf(system) }

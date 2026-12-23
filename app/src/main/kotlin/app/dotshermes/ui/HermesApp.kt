@@ -105,6 +105,8 @@ internal fun Startup(look: DotAppearance, connection: ConnectionState, saved: Bo
 @Composable
 fun HermesApp(
     allowDeviceSetup: Boolean,
+    opening: Boolean = false,
+    onOpened: () -> Unit = {},
     viewModel: HermesViewModel = viewModel {
         HermesViewModel(AppContainer.chatRepository, AppContainer.agents, AppContainer.voiceRecorder, AppContainer.voicePlayer, AppContainer.attachments)
     },
@@ -321,6 +323,13 @@ fun HermesApp(
             }
         }
 
+
+        if (opening) {
+            if (allowDeviceSetup && !showSetup && !showUpdate && !recordingActive && showChat &&
+                activeChat == MAIN_CHAT && appearance.species == app.dotshermes.ui.dot.DotSpecies.Menaka
+            ) app.dotshermes.ui.components.LaunchGreeting(appearance, onOpened)
+            else LaunchedEffect(Unit) { onOpened() }
+        }
 
         if (showSetup && link != null) key(link.id, link.config) {
             val access = DeviceAccess(context, link.id)

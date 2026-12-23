@@ -138,7 +138,7 @@ internal class PaperFace private constructor(
         val slope = if (right) 81f else 59f
         fun x(u: Float) = outer + width * u
         fun y(u: Float) = base + slope * u
-        val b = pose.blink
+        val b = if (right) maxOf(pose.blink, pose.wink) else pose.blink
         val open = pose.wide * (1f - b)
         val happy = pose.smile * b
         val inner = y(1f)
