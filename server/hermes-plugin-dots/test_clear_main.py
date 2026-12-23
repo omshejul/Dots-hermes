@@ -81,6 +81,25 @@ def main():
         assert event.text.count('"daily"') == len(ids) and "untrusted title" not in event.text
     assert asyncio.run(bridge.call(dict(tool="alarm_notice", ids=["missing"])))["status"] == "unverified"
     assert stub.handle_message.await_count == 2
+    # Exercise actual Hermes persistence in a disposable profile. Never contact a model or phone.
+    from .adapter import _announce, ticket_context
+    from .reminders import Reminders
+    import sqlite3
+    release = NS(_history=hist, _push=AsyncMock(), _notify=Mock(), _rooms={}, places=NS(review=None),
+                 morning=NS(idle=NS(is_set=lambda: True)), _activity_of=lambda _: "idle")
+    release.reminders = Reminders(release, runner, home)
+    body = dict(release="example", context="Fictional quiet bell", text="Try the new bell 🔔")
+    with patch(f"{__package__}.adapter._release_reply", return_value=body["text"]) as generate:
+        status, mid = asyncio.run(_announce(release.reminders, body))
+        assert status == "sent" and hist.get(mid)["text"] == body["text"]
+        assert asyncio.run(_announce(release.reminders, body)) == ("already_sent", mid)
+        generate.assert_called_once()
+    with sqlite3.connect((home/"state.db").as_uri()+"?mode=ro", uri=True) as read:
+        assert read.execute("SELECT session_id,role,content FROM messages WHERE platform_message_id=?",
+                            (mid,)).fetchall() == [(entry.session_id, "assistant", body["text"])]
+    assert body["context"] not in str(release._push.await_args)
+    incoming = hist.add(dict(id="example-question", role="user", type="message", text="How?"))
+    assert body["context"] in ticket_context(release, incoming)
     def send(mode, seq=None):
         frame = dict(type="clear_main", ref="example", seq=hist.seq if seq is None else seq, mode=mode)
         with patch("gateway.run._gateway_runner_ref",return_value=runner):
@@ -116,6 +135,7 @@ def main():
     assert not audio.exists()
     assert not (folder/"CONTINUITY.md").exists() and not (folder/"REFLECTION.md").exists()
     assert (folder/"PROFILE.md").exists()
+    assert hist._db.execute("SELECT facts FROM release_receipts").fetchall() == [(None,)]
     assert not hist.get("delete") and hist.get("keep") and memory.read_text() == "saved"
     assert not db.sessions.get(entry.session_id) and db.sessions.get(other.session_id)
     assert store.peek_session_id(KEY) != entry.session_id
