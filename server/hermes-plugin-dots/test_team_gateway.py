@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
-from . import adapter, delegation, heartbeat as h, place_bridge, reminders, reminder_voice
+from . import adapter, delegation, heartbeat as h, place_bridge, reminders, reminder_voice, specialists
 
 
 class TeamGateway(IsolatedAsyncioTestCase):
@@ -44,6 +44,101 @@ class TeamGateway(IsolatedAsyncioTestCase):
 
     async def signal(self):
         await adapter.DotsAdapter._on_frame(self.r.a, {"type":"care_battery","percent":1}, self.ws)
+
+    async def review_packet(self, results, *, role="work", now=None):
+        """Have the planner consult one adviser, which notes the first item without taking action."""
+        self.phone["routines"] = None
+
+        def answer(prompt, payload, *args, stage=None, **kwargs):
+            if stage == "heartbeat":
+                return json.dumps({"consult": role} if role else {})
+            source = next(iter(json.loads(payload)["evidence"]))
+            return json.dumps(dict(source=source, priority="note", finding="Check the deadline."))
+
+        self.reply.reset_mock()
+        self.reply.side_effect = answer
+        await h.plan(self.r, results, [], now or self.now)
+        calls = [c for c in self.reply.call_args_list if c.kwargs["stage"] != "heartbeat"]
+        self.assertEqual([c.kwargs["stage"] for c in calls], ["specialist_" + role] if role else [])
+        if calls:
+            return json.loads(calls[0].args[1])
+
+    async def test_open_task_survives_a_week_and_repeated_reviews_under_new_aliases(self):
+        estimate = dict(id="a", title="Estimate", status="needsAction", due="2030-01-20")
+        first = await self.review_packet({"tasks": [estimate]})
+        earlier = dict(id="b", title="Drawings", status="needsAction", due="2030-01-12")
+        results = {"tasks": [earlier, estimate]}
+        shifted = await self.review_packet(results, now=self.now + 3600)
+        estimate_ref = next(k for k, v in shifted["evidence"].items() if v[0] == "Estimate")
+        self.assertNotIn(estimate_ref, first["evidence"])
+        self.assertEqual([item["source"] for item in shifted["previous"]], [estimate_ref])
+        for hour in range(2, 6):
+            await self.review_packet(results, now=self.now + hour*3600)
+        later = await self.review_packet(results, now=self.now + 8*86400)
+        self.assertCountEqual([item["source"] for item in later["previous"]], later["evidence"])
+
+    async def test_task_read_failure_preserves_history_but_closure_and_edits_retire_it(self):
+        estimate = dict(id="a", title="Estimate", status="needsAction")
+        results = {"tasks": [estimate]}
+        await self.review_packet(results)
+        await self.review_packet({}, role=None)
+        # A task can also be absent from a shortened prompt while still open in the full list.
+        backlog = [dict(id=str(i), title="Other", status="needsAction") for i in range(65)]
+        await self.review_packet({"tasks": backlog + [estimate]}, role=None)
+        self.assertTrue((await self.review_packet(results))["previous"])
+        await self.review_packet({"tasks": []}, role=None)
+        self.assertFalse((await self.review_packet(results))["previous"])
+        edited = {"tasks": [dict(estimate, due="2030-01-10")]}
+        self.assertFalse((await self.review_packet(edited))["previous"])
+
+    def legacy_task(self, ident, title, at, revisit=0):
+        ref = specialists.digest("task:" + h.key(ident, None, title, None))
+        reviews = json.dumps([dict(at=at, ref=ref, priority="note")])
+        self.db.execute("INSERT INTO specialist_sessions VALUES('work',?,'',?,?)", (at, revisit, reviews))
+        return {"tasks": [dict(id=ident, title=title, status="needsAction")]}
+
+    async def test_first_consultation_recognizes_an_older_legacy_task(self):
+        results = self.legacy_task("a", "Estimate", self.now - 2*86400)
+        packet = await self.review_packet(results)
+        previous, = packet["previous"]
+        self.assertEqual(packet["evidence"][previous["source"]][0], "Estimate")
+
+    async def test_first_quiet_check_preserves_a_legacy_revisit(self):
+        due = self.now + 600
+        results = self.legacy_task("b", "Drawings", self.now - 600, due)
+        await self.review_packet(results, role=None)
+        self.assertEqual(self.team.due(self.now), due)
+
+    async def test_failed_first_sync_does_not_discard_legacy_task_before_matching(self):
+        results = self.legacy_task("a", "Estimate", self.now - 2*86400)
+        await self.review_packet({}, role=None)
+        packet = await self.review_packet(results, now=self.now + 3600)
+        self.assertEqual(len(packet["previous"]), 1)
+        self.assertFalse(packet["previous"][0]["review_due"])
+
+    async def test_due_commitment_keeps_its_review_despite_newer_closed_and_waiting_topics(self):
+        self.db.execute("""INSERT INTO commitments(id,title,state,changed,review_at,version)
+            VALUES('old','Estimate','pending',?,?,'v1')""", (self.now, self.now + 600))
+        first = await self.review_packet({}, role="auditor")
+        self.assertFalse(next(iter(first["evidence"].values()))["ready"])
+        self.db.executemany("""INSERT INTO commitments(id,title,state,changed,review_at,version)
+            VALUES(?,'Other',?,?,?,'v1')""", [
+                (f"{state}-{i}", state, self.now + i + 1, review_at)
+                for state, review_at in (("completed", None), ("waiting", self.now + 3600)) for i in range(12)])
+        later = await self.review_packet({}, role="auditor", now=self.now + 600)
+        self.assertNotIn("completed", [t["state"] for t in later["evidence"].values()])
+        previous, = later["previous"]
+        topic = later["evidence"][previous["source"]]
+        self.assertEqual(topic["id"], "old")
+        self.assertTrue(topic["ready"])
+
+    async def test_work_review_deadline_change_is_new_evidence(self):
+        def results(deadline):
+            return {"unlisted": {"review:" + h.key("same"): ["Drawings", deadline, "On hold", ""]}}
+
+        await self.review_packet(results("2030-01-12"))
+        self.assertTrue((await self.review_packet(results("2030-01-12")))["previous"])
+        self.assertFalse((await self.review_packet(results("2030-01-15")))["previous"])
 
     async def test_only_unique_authorized_phone_wakes_and_value_is_reread(self):
         self.phone.update(native=False)

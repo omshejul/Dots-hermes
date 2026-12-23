@@ -155,6 +155,103 @@ class Specialists(IsolatedAsyncioTestCase):
         self.team.accept(receipts)
         self.assertEqual(self.team.rechecks(at(10, 10)), {ref})
 
+    async def mail_review(self, now, ref, reply, *, role=None, alias="gmail:1"):
+        self.data["inbox"] = {alias: "Private meeting update"}
+        self.reply.reset_mock()
+        self.reply.return_value = reply
+        _, receipts = await self.review(now, {alias: ref}, requested=role)
+        self.reply.assert_called_once()
+        self.team.accept(receipts)
+        return json.loads(self.reply.call_args.args[1])["previous"]
+
+    async def test_independent_inbox_revisits_survive_other_reviews_restart_and_skip(self):
+        first = "gmail-main:" + heartbeat.key("first")
+        later = "gmail-012345abcdef:" + heartbeat.key("later")
+        await self.mail_review(at(10), first, advice("gmail:1", "note", 10), role="work")
+        # A new turn can reuse the same local alias for a different mailbox.
+        previous = await self.mail_review(at(10, 1), later, advice("gmail:1", "note", 60), role="work")
+        self.assertEqual(previous, [])
+        self.data["inbox"] = {}
+        self.reply.return_value = advice("task:1", "note")
+        self.data["sources"] = {"task:1": ["Check draft", "", ""]}
+        for minute in range(2, 6):
+            aliases = {"task:1": "task:" + heartbeat.key(minute)}
+            _, receipts = await self.review(at(10, minute), aliases, requested="work")
+            self.team.accept(receipts)
+        self.data["sources"] = {}
+        self.schedule.record(at(10, 5))
+        self.r.a.heartbeat_schedule = heartbeat.HeartbeatSchedule(self.db, specialists=True)
+        self.team = self.r.a.heartbeat_schedule.team
+        self.assertEqual(self.r.a.heartbeat_schedule.due(at(10, 5)), at(10, 10))
+        self.assertFalse(self.team.rechecks(at(10, 9)))
+        self.assertEqual(self.team.rechecks(at(10, 10)), {first})
+        previous = await self.mail_review(at(10, 10), first, "SKIP", alias="gmail:7")
+        self.assertEqual([row["source"] for row in previous], ["gmail:7"])
+        self.assertTrue(previous[0]["review_due"])
+        self.assertEqual(self.team.due(at(10, 10)), at(11, 1))
+        self.assertFalse(self.team.rechecks(at(11)))
+        self.assertEqual(self.team.rechecks(at(11, 1)), {later})
+        await self.mail_review(at(11, 1), later, "SKIP")
+        self.assertFalse(self.team.rechecks(at(11, 2)))
+        self.assertNotIn("Private meeting update", str(self.stored()))
+
+    async def test_missing_mail_waits_for_fresh_evidence_without_hiding_the_next_wake(self):
+        first = "gmail-main:" + heartbeat.key("missing")
+        later = "gmail-main:" + heartbeat.key("pending")
+        await self.mail_review(at(10), first, advice("gmail:1", "note", 10), role="work")
+        await self.mail_review(at(10, 1), later, advice("gmail:1", "note", 60), role="work")
+        self.reply.reset_mock()
+        self.assertEqual(await self.review(at(10, 10), {"gmail:1": later}), ([], []))
+        self.reply.assert_not_called()
+        self.assertEqual(self.team.due(at(10, 10)), at(11, 1))
+        self.assertEqual(self.team.rechecks(at(10, 30)), {first})
+        self.assertEqual(self.team.rechecks(at(11, 1)), {first, later})
+        await self.mail_review(at(11, 1), later, "SKIP")
+        self.assertEqual(self.team.rechecks(at(11, 2)), {first})
+        await self.mail_review(at(11, 2), first, "SKIP")
+        self.assertFalse(self.team.rechecks(at(11, 3)))
+
+    async def test_one_finding_keeps_other_due_mail_for_the_next_ordinary_check(self):
+        first = "gmail-main:" + heartbeat.key("quote")
+        second = "gmail-main:" + heartbeat.key("visit")
+        await self.mail_review(at(10), first, advice("gmail:1", "note", 15), role="work")
+        await self.mail_review(at(10, 5), second, advice("gmail:1", "note", 10), role="work")
+        self.data["inbox"] = {"gmail:1": "Quote", "gmail:2": "Visit"}
+        self.reply.return_value = advice("gmail:2")
+        findings, receipts = await self.review(at(10, 15), {"gmail:1": first, "gmail:2": second})
+        self.team.accept(receipts)
+        self.assertEqual([item["source"] for item in findings], ["gmail:2"])
+        self.assertEqual(self.team.rechecks(at(10, 30)), {first})
+        await self.mail_review(at(10, 30), first, "SKIP")
+        self.assertFalse(self.team.rechecks(at(10, 31)))
+
+    async def test_mail_review_cannot_schedule_a_wake_at_its_expiry(self):
+        ref = "gmail-main:" + heartbeat.key("expires")
+        await self.mail_review(at(10), ref, advice("gmail:1", "note", 1440), role="work")
+        self.assertEqual(self.team.due(at(10)), float("inf"))
+
+    async def test_legacy_mail_watch_honors_its_role_deadline_once(self):
+        ref = "gmail-main:" + heartbeat.key("legacy")
+        old = dict(at=at(10), ref=s.digest(ref), priority="note", watch=ref)
+        self.db.execute("INSERT INTO specialist_sessions VALUES (?,?,?,?,?)",
+                        ("work", at(10), "", at(10, 10), json.dumps([old])))
+        self.assertFalse(self.team.rechecks(at(10, 9)))
+        self.assertEqual(self.team.rechecks(at(10, 10)), {ref})
+        await self.mail_review(at(10, 10), ref, "SKIP")
+        self.assertFalse(self.team.rechecks(at(10, 11)))
+
+    async def test_same_mail_has_separate_role_history_and_cannot_be_refetched_after_a_day(self):
+        ref = "gmail-main:" + heartbeat.key("meeting")
+        await self.mail_review(at(10), ref, advice("gmail:1", "note", 10), role="personal")
+        previous = await self.mail_review(at(10, 1), ref, advice("gmail:1", "next", 60), role="work")
+        self.assertEqual(previous, [])
+        previous = await self.mail_review(at(10, 10), ref, "SKIP")
+        self.assertEqual(self.reply.call_args.kwargs["stage"], "specialist_personal")
+        self.assertEqual([row["priority"] for row in previous], ["note"])
+        self.assertFalse(self.team.rechecks(at(10, 11)))
+        self.assertEqual(self.team.rechecks(at(11, 1)), {ref})
+        self.assertFalse(self.team.rechecks(at(10, 1, day=2)))
+
     def test_wake_shortens_planned_interval_without_postponing_an_existing_wake(self):
         self.schedule.decide(120)
         self.schedule.record(at(10))

@@ -239,6 +239,7 @@ async def phone_timing(r, bridge, timing, seq):
 async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     from .reminder_voice import SOL, isolated_reply
     from .reminders import checkin, stamp, quiet_since, ready_after, wake_until
+    from .specialists import SPECIALISTS, live_sources, low, select, trip_evidence
     from .morning import notes
     from . import care, initiative, followups, commitments, delegation
     db = r.db
@@ -327,30 +328,34 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
                and (not last_check or any(m.get("role") == "user" and not m.get("room")
                     and not m.get("control") and m.get("ts", 0) > last_check for m in recent)))
     today = datetime.fromtimestamp(now, IST).date()
+    schedule = getattr(r.a, "heartbeat_schedule", None)
+    team = getattr(schedule, "team", None)
+    epoch = team.epoch if team else None
+    # Promote pending checks before both planner and specialist limits are applied.
+    live = live_sources(results, active, topics) if team else None
+    due_refs = {x["ref"] for x in team.pending(now, live)} if team else set()
     candidates.update(list(reversed(recent_sources.items()))[:16])
     candidates.update(sorted(active.items(), key=lambda x: x[1][1] or "9999"))
     remaining = 3 - db.execute("SELECT count(*) FROM planned WHERE sent>=?", (since,)).fetchone()[0]
     work = {k:v for k,v in candidates.items() if k in known}
-    candidates = dict(list((k,v) for k,v in candidates.items() if k not in known)[:60])
+    candidates = select(((k,v) for k,v in candidates.items() if k not in known), 60, due_refs)
     # Reserve space across the horizon so a busy week cannot crowd out later months.
     future = results.get("outlook", [])
-    for low, high in ((1,7),(8,30),(31,90)):
+    for start_day, end_day in ((1,7),(8,30),(31,90)):
         window = [(date,title,ident) for date,title,ident in future
-                  if low <= (datetime.fromisoformat(date).date()-today).days <= high]
-        for date,title,ident in window[:24]:
-            target = work if "event:"+ident in known else candidates
-            target["event:"+ident] = [title,date]
+                  if start_day <= (datetime.fromisoformat(date).date()-today).days <= end_day]
+        events = select((("event:"+ident, [title, date]) for date, title, ident in window), 24, due_refs)
+        for source, details in events.items():
+            target = work if source in known else candidates
+            target[source] = details
     memory = notes(r.home)
-    work = dict(list(work.items())[:20])
+    work = select(work.items(), 20, due_refs)
     work.update(("open:"+key(line), line) for line in memory["CONTINUITY.md"][:50])
     finished = results.get("worker_results", {})
     state = initiative.planning(db, {**work, **candidates}, active if "tasks" in results else None, now,
                                 context=[*finished, *inbox, *unlisted])
     options = delegation.opportunities(db, candidates, prep_sources)
     existing = list(db.execute("SELECT title,due FROM tasks WHERE next IS NOT NULL ORDER BY due"))
-    schedule = getattr(r.a, "heartbeat_schedule", None)
-    team = getattr(schedule, "team", None)
-    epoch = team.epoch if team else None
     remaining = max(0, min(remaining, 2))
     prompt = Path(__file__).with_name("HEARTBEAT.md").read_text()
 
@@ -388,7 +393,6 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
         summary = response.get("routines")
         if summary and bridge.routine_consent() is consent:
             state["routines"] = summary
-            from .specialists import low
             if (can_nudge and low(summary.get("battery_now", {})) and battery_source not in known
                     and not db.execute("SELECT 1 FROM tasks WHERE next BETWEEN ? AND ?", (now-900,now+900)).fetchone()):
                 candidates[battery_source] = "Charging suggestion only, if it would help now"
@@ -429,7 +433,6 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     receipts = []
     items = None
     if team:
-        from .specialists import SPECIALISTS, trip_evidence
         if not valid():
             raise delegation.UsageSkipped
         failures = {"failure:"+key(m.get("id")): [m.get("name"),m.get("ts")] for m in recent
@@ -437,13 +440,13 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
                     and not (m.get("room") or m.get("speaker")) and m.get("ts",0) > (now-86400)*1000}
         trip = trip_evidence(recent, data["can_delegate"], originals)
         failures = dict(list(failures.items())[-6:])
-        advice, receipts = await team.review(r, data, originals, failures, now, valid, trip=trip)
+        advice, receipts = await team.review(r, data, originals, failures, now, valid, trip=trip, live=live)
         if not receipts:
             # Ordinary checks use one decision. Only a useful second opinion needs a revision.
             items = await decide(consult_options=SPECIALISTS)
             role = items.get("consult") if isinstance(items, dict) else None
             if role in SPECIALISTS and valid():
-                advice, receipts = await team.review(r, data, originals, failures, now, valid, requested=role)
+                advice, receipts = await team.review(r, data, originals, failures, now, valid, requested=role, live=live)
         if advice:
             for item in advice:
                 route = item.pop("route", None)
@@ -472,7 +475,7 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     for ref in finished:
         delegation.received(db, ref.partition(":")[2])
     if team:
-        team.accept(receipts)
+        team.accept(receipts, live=live, now=now)
         if advice and advice[-1]["priority"] == "now":
             team.defer(now)
     if schedule:

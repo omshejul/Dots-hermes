@@ -2,13 +2,14 @@
 import asyncio
 from datetime import datetime
 import hashlib
+from itertools import islice
 import json
 import logging
 import re
 from pathlib import Path
 import time
 
-from . import heartbeat, reminder_voice
+from . import commitments, heartbeat, reminder_voice
 from .delegation import PRIVATE, UsageSkipped
 from .place_bridge import SPECIALISTS
 from .reminders import IST
@@ -70,12 +71,52 @@ def public_route(route, text):
         return dict(origin=origin, destination=destination, mode=mode)
 
 
-def packets(data, failures, *, battery=True):
+def reference(source, value):
+    """Match evidence across changes to aliases, display order and readiness flags."""
+    if source.startswith("topic:"):
+        return digest(["topic", value.get("id"), value.get("state"), value.get("title"), value.get("note")])
+    if source.startswith(("meeting:", "turn:", "failure:")):
+        return digest(value)
+    if source.startswith(("review:", "context:")):
+        return digest([source, value])
+    return digest(source)
+
+
+def live_sources(results, tasks, topics):
+    """Only complete reads can retire durable reviews. Never infer closure from a prompt slice."""
+    open_topics = {digest(commitments.public(row)): reference("topic:", row) for row in topics.values()
+                   if row["state"] not in commitments.CLOSED}
+    live = {"topic": set(open_topics.values()), "legacy_topics": open_topics}
+    if "tasks" in results:
+        live["task"] = {digest(k) for k in tasks}
+    if "unlisted" in results:
+        live["review"] = {reference(k, v) for k, v in results["unlisted"].items()}
+    if "outlook" in results:
+        live["event"] = {digest("event:"+ident) for _, _, ident in results["outlook"]}
+    if "calendar" in results:
+        live["meeting"] = {digest([when, title]) for when, _, title in results["calendar"]}
+    return live
+
+
+def select(rows, limit, due, originals=None):
+    """Give due sources first choice of existing prompt space, preserving order otherwise."""
+    if due:
+        originals = originals or {}
+        rows = sorted(rows, key=lambda row: reference(originals.get(row[0], row[0]), row[1]) not in due)
+    return dict(islice(rows, limit))
+
+
+def packets(data, failures, *, battery=True, originals=None, due=()):
     """Project existing planner evidence onto the five questions. Never distribute draft bodies."""
+    def pick(rows, limit):
+        return select(rows, limit, due, originals)
+
     items = {**data["sources"], **data["context_only"]}
     tasks = {k:v for k,v in items.items() if k.startswith("task:")}
     events = {k:v for k,v in items.items() if k.startswith("event:")}
-    topics = {"topic:"+str(i):v for i,v in enumerate(data["commitments"][:12])}
+    open_topics = (("topic:"+str(i), v) for i,v in enumerate(data["commitments"])
+                   if v.get("state") not in commitments.CLOSED)
+    topics = pick(sorted(open_topics, key=lambda row: not row[1].get("ready")), 12)
     owner = {ref:text for _,ref,text in data["lookback"][-12:] if ref.startswith("chat:")}
     dialogue = {f"turn:{i}":row for i,row in enumerate(data["lookback"][-8:])}
     routine = data.get("routines", {})
@@ -86,14 +127,16 @@ def packets(data, failures, *, battery=True):
         care["context:routines"] = routine
     if data["wake_reason"]:
         care["context:unlock"] = data["wake_reason"]
-    meetings = {"meeting:"+str(i):[when, title] for i,(when, _, title) in enumerate(data["calendar"][:8])}
-    inbox = dict(list(data["inbox"].items())[:20])
+    meetings = pick((("meeting:"+str(i), [when, title]) for i,(when, _, title) in enumerate(data["calendar"])), 8)
+    inbox = pick(data["inbox"].items(), 20)
+    selected = pick(tasks.items(), 16)
+    short = dict(islice(selected.items(), 8))
     return {
-        "personal": {**owner, **topics, **dict(list(tasks.items())[:16]), **inbox},
-        "work": {**dict(list(data["work_review_unlisted"].items())[:12]), **meetings, **inbox, **dict(list(tasks.items())[:8])},
+        "personal": {**owner, **topics, **selected, **inbox},
+        "work": {**pick(data["work_review_unlisted"].items(), 12), **meetings, **inbox, **short},
         "care": care,
         "auditor": {**failures, **topics, **dialogue, **data["worker_results"]},
-        "planning": {**meetings, **dict(list(events.items())[:16]), **dict(list(tasks.items())[:8]), **inbox},
+        "planning": {**meetings, **pick(events.items(), 16), **short, **inbox},
     }
 
 
@@ -117,6 +160,41 @@ def parse(raw, evidence, role=None):
     return result
 
 
+def _reviews(raw, revisit, now, live=None):
+    """One opaque receipt per source. Transient evidence matches the one-day inbox/chat window."""
+    latest = {}
+    rows = json.loads(raw)
+    # Older versions tracked just one role deadline. Preserve watched references or,
+    # without a watch, the last review. Bind once before converting to per-source state.
+    if revisit and rows and all("kind" not in x for x in rows):
+        for x in [x for x in rows if x.get("watch")] or rows[-1:]:
+            x["due"] = revisit
+    for row in rows:
+        ref = row["ref"]
+        kind = row.get("kind")
+        if not kind and live:
+            # Old reviews lacked a kind. Only carry a durable match if its reference is exact.
+            ref = row["ref"] = live["legacy_topics"].get(ref, ref)
+            kind = next((k for k, refs in live.items() if ref in refs), None)
+            if kind:
+                row["kind"] = kind
+        if kind in (None, "recent") and row["at"] <= now - 86400:
+            # An outage on the first upgraded check can hide an old task or event.
+            # Allow only those unclassified legacy hashes their original grace period.
+            incomplete = live is not None and not {"task", "event", "meeting"} <= live.keys()
+            if kind or row.get("watch") or not incomplete or row["at"] <= now - 7*86400:
+                continue
+        if live and kind in live and ref not in live[kind]:
+            continue
+        latest.setdefault(ref, {}).update(row)
+    return latest
+
+
+def _receipt(role, checked, signature, reviews):
+    revisit = min((x["due"] for x in reviews.values() if x.get("due")), default=0)
+    return role, checked, signature, revisit, json.dumps(list(reviews.values()))
+
+
 class Team:
     def __init__(self, db, changed):
         self.db = db
@@ -124,6 +202,7 @@ class Team:
         self.lock = asyncio.Lock()
         self.epoch = 0
         self.wakes = {}
+        self.retry_at = 0
         self.after = {}
         self.last_route = None
         db.execute("""CREATE TABLE IF NOT EXISTS specialist_sessions(
@@ -138,30 +217,41 @@ class Team:
 
     def due(self, last):
         times = list(self.wakes.values())
-        times.extend(t for t, in self.db.execute("SELECT revisit FROM specialist_sessions WHERE revisit>?", (last,)))
+        for revisit, raw in self.db.execute("SELECT revisit,reviews FROM specialist_sessions WHERE revisit>0"):
+            if revisit > last:
+                times.append(revisit)
+            else:
+                # An overdue source can be unavailable. Wait for an ordinary check, without
+                # hiding a later deadline for another source or spinning on the missing one.
+                if self.retry_at > last:
+                    times.append(self.retry_at)
+                times.extend(x["due"] for x in json.loads(raw) if x.get("due", 0) > last)
         return min(times, default=float("inf"))
+
+    def pending(self, now, live=None):
+        for revisit, raw in self.db.execute("SELECT revisit,reviews FROM specialist_sessions WHERE revisit BETWEEN 1 AND ?", (now,)):
+            for x in _reviews(raw, revisit, now, live).values():
+                if 0 < x.get("due", 0) <= now:
+                    yield x
 
     def rechecks(self, now):
         """Ask the existing inbox reader to refresh only the opaque references due for review."""
-        refs = set()
-        for raw, in self.db.execute("SELECT reviews FROM specialist_sessions WHERE revisit BETWEEN 1 AND ?", (now,)):
-            refs.update(x["watch"] for x in json.loads(raw) if x.get("watch") and x["at"] > now-86400)
-        return refs
+        return {x["watch"] for x in self.pending(now) if x.get("watch") and x["at"] > now-86400}
 
     def defer(self, now):
         # Another action took priority. Keep opportunities that did not reach the planner.
         for role, at in self.wakes.items():
             if at <= now:
                 self.wakes[role] = now + 180
-        for role, in self.db.execute("SELECT role FROM specialist_sessions WHERE revisit BETWEEN 1 AND ?", (now,)):
-            self.wakes.setdefault(role, now + 180)
+        # Retry the pending checks themselves, never turn them into unrelated role wakes.
+        self.retry_at = now + 180
 
-    def session(self, role, now):
+    def session(self, role, now, live=None):
         row = self.db.execute("SELECT checked,signature,revisit,reviews FROM specialist_sessions WHERE role=?",
                               (role,)).fetchone()
         if not row:
-            return 0, "", 0, []
-        return *row[:3], [x for x in json.loads(row[3]) if x["at"] > now-7*86400]
+            return 0, "", 0, {}
+        return *row[:3], _reviews(row[3], row[2], now, live)
 
     async def ask(self, r, role, packet, valid):
         if not await asyncio.to_thread(heartbeat.allowed):
@@ -179,13 +269,15 @@ class Team:
         if valid():
             return parse(raw, packet["evidence"], role)
 
-    async def review(self, r, data, originals, failures, now, valid, *, trip=None, requested=None):
+    async def review(self, r, data, originals, failures, now, valid, *, trip=None, requested=None, live=None):
         """Stage receipts until Menaka has actually received the findings."""
         findings, receipts = [], []
-        for role, evidence in packets(data, failures, battery=requested != "care").items():
+        due_refs = {x["ref"] for x in self.pending(now, live)}
+        evidence_by_role = packets(data, failures, battery=requested != "care", originals=originals, due=due_refs)
+        for role, evidence in evidence_by_role.items():
             if (requested and role != requested) or not valid():
                 continue
-            _, signature, revisit, reviews = self.session(role, now)
+            _, signature, revisit, reviews = self.session(role, now, live)
             due = 0 < revisit <= now
             event = self.wakes.get(role, now+1) <= now
             if role == "planning" and trip:
@@ -195,22 +287,28 @@ class Team:
                 signature = trip_id
             if not evidence or not (requested or due or event):
                 continue
-            if role == "care" and event and not due and not low(data.get("routines", {}).get("battery_now", {})):
-                self.wakes.pop(role, None)
-                continue
             # Turn-local aliases can change on every heartbeat. Compare the underlying references.
             if role == "auditor":
                 for k, value in evidence.items():
                     if k.startswith("turn:"):
                         # The chat alias is only valid for this planner call.
                         evidence[k] = [value[0], "owner" if value[1] != "Menaka" else "Menaka", value[2]]
-            refs = {k:digest(originals.get(k,k)) for k in evidence}
-            for k, value in evidence.items():
-                if k.startswith(("meeting:", "topic:", "turn:", "failure:")):
-                    refs[k] = digest(value)
-            packet = dict(now=data["now"], evidence=evidence, busy=data["busy"],
-                          previous=[dict(at=datetime.fromtimestamp(x["at"], IST).isoformat(), priority=x["priority"],
-                                         source=k) for x in reviews for k,v in refs.items() if v == x["ref"]])
+            refs = {k:reference(originals.get(k,k), v) for k,v in evidence.items()}
+            matched = {ref: reviews[ref] for ref in refs.values() if ref in reviews}
+            due_now = {ref for ref, x in matched.items() if 0 < x.get("due", 0) <= now and not (
+                x.get("watch", "").startswith("whatsapp:") and data["coverage"].get("inbox_stale"))}
+            if not (requested or event or due_now):
+                continue
+            if role == "care" and event and not due_now and not low(data.get("routines", {}).get("battery_now", {})):
+                self.wakes.pop(role, None)
+                continue
+            previous = []
+            for source, ref in refs.items():
+                if ref in matched:
+                    row = matched[ref]
+                    previous.append(dict(at=datetime.fromtimestamp(row["at"], IST).isoformat(),
+                                         priority=row["priority"], source=source, review_due=ref in due_now))
+            packet = dict(now=data["now"], evidence=evidence, busy=data["busy"], previous=previous)
             if role != "care":
                 packet.update(covered=data["existing"][:16], ready=list(data["ready"]), coverage=data["coverage"])
             else:
@@ -225,31 +323,51 @@ class Team:
                 continue
             if not valid():
                 break
-            if due:
-                revisit = 0
+            for ref in due_now:
+                # A finding addresses one source. SKIP covers all the supplied checks.
+                if result and ref != refs[result["source"]]:
+                    continue
+                reviews[ref].pop("due")
+                reviews[ref].pop("watch", None)
             if result:
                 ref = refs[result["source"]]
-                review = dict(at=now, ref=ref, priority=result["priority"])
+                original = originals.get(result["source"], result["source"])
+                kind = original.partition(":")[0]
+                if kind not in ("topic", "task", "review", "event", "meeting"):
+                    kind = "recent"
+                review = reviews.setdefault(ref, {})
+                review.update(at=now, ref=ref, priority=result["priority"], kind=kind)
                 if "route" in result:
-                    if any(x["ref"] == ref and x.get("routed") for x in reviews):
+                    if review.get("routed"):
                         result.pop("route")
                     review["routed"] = True
-                reviews.append(review)
-                if result["revisit_minutes"]:
-                    at = now + 60*result["revisit_minutes"]
-                    revisit = min(revisit or at, at)
-                    original = originals.get(result["source"])
-                    if original and heartbeat.INBOX_REF.fullmatch(original):
-                        reviews[-1]["watch"] = original
+                minutes = result["revisit_minutes"]
+                if minutes and (kind != "recent" or minutes < 1440):
+                    at = now + 60*minutes
+                    review["due"] = min(review.get("due", at), at)
+                    if heartbeat.INBOX_REF.fullmatch(original):
+                        review["watch"] = original
                 if result["priority"] != "note":
                     findings.append(dict(role=role, **result))
-            receipts.append((role, now, signature, revisit, json.dumps(reviews[-4:])))
+            receipts.append(_receipt(role, now, signature, reviews))
             if result and result["priority"] == "now":
                 break
         return findings, receipts
 
-    def accept(self, receipts):
-        self.db.executemany("INSERT OR REPLACE INTO specialist_sessions VALUES (?,?,?,?,?)", receipts)
+    def accept(self, receipts, *, live=None, now=None):
+        if live is not None:
+            # Reconcile even a silent heartbeat, but only after the planner accepts the turn.
+            saved = {row[0]: tuple(row) for row in self.db.execute(
+                "SELECT role,checked,signature,revisit,reviews FROM specialist_sessions")}
+            current = {**saved, **{row[0]: row for row in receipts}}
+            rows = []
+            for role, checked, signature, revisit, raw in current.values():
+                row = _receipt(role, checked, signature, _reviews(raw, revisit, now, live))
+                if saved.get(role) != row:
+                    rows.append(row)
+        else:
+            rows = receipts
+        self.db.executemany("INSERT OR REPLACE INTO specialist_sessions VALUES (?,?,?,?,?)", rows)
         for role, checked, *_ in receipts:
             if self.wakes.get(role, checked+1) <= checked:
                 self.wakes.pop(role, None)
