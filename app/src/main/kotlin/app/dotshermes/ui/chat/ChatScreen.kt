@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
@@ -577,7 +578,12 @@ fun ChatScreen(
     }
 
     Box(Modifier.fillMaxSize().background(Ink.Surface)) {
-        val wallpaper = if (chatUncovered && chatLoaded && headerVisible) rememberDoodleMotion() else null
+        val readyForMotion = chatUncovered && chatLoaded && headerVisible
+        val goodbye = rememberGoodbye(
+            readyForMotion && activeChat == MAIN_CHAT && appearance.species == DotSpecies.Menaka &&
+                (canRead || connection?.demo == true) && WindowInsets.ime.getBottom(LocalDensity.current) == 0
+        )
+        val wallpaper = if (readyForMotion && rememberChatFeature("doodle_motion")) rememberDoodleMotion() else null
         ChatDoodles(appearance.doodles, motion = wallpaper, composerHeightPx = composerHeightPx)
         Box(Modifier.fillMaxSize().imePadding()
             .then(if (menu != null || attachmentsOpen || nav.browser != null) Modifier.clearAndSetSemantics {} else Modifier)) {
@@ -654,6 +660,7 @@ fun ChatScreen(
                     tick()
                     context.startActivity(app.dotshermes.voice.VoiceCallActivity.intent(context, agentId = agent))
                 }) else null,
+                goodbye = goodbye,
                 animatePortrait = headerVisible && (canRead || connection?.demo == true),
                 cue = when {
                     phase == DictationPhase.Recording -> DotMood.Listening
@@ -877,6 +884,7 @@ private fun ChatHeader(
     appearance: DotAppearance,
     onOpenAgent: () -> Unit,
     onCall: (() -> Unit)?,
+    goodbye: Modifier,
     animatePortrait: Boolean,
     cue: DotMood?,
     portraitTop: Dp,
@@ -946,9 +954,9 @@ private fun ChatHeader(
                 val openProfile = Modifier.semantics { contentDescription = name }.clickable(onClick = onOpenAgent)
                 val mood = if (appearance.species == DotSpecies.Menaka && cue != null) cue else activity.toMood()
                 if (heroDots.size > 1) {
-                    HeroDots(heroDots, activeChat, mood, PortraitSize, onSwitchDot, openProfile, animatePortrait)
+                    HeroDots(heroDots, activeChat, mood, PortraitSize, onSwitchDot, openProfile, animatePortrait, goodbye)
                 } else {
-                    val portrait = Modifier.size(PortraitSize).shadow(3.dp, CircleShape)
+                    val portrait = Modifier.size(PortraitSize).then(goodbye).shadow(3.dp, CircleShape)
                     val framed = if (appearance.species == DotSpecies.Menaka) portrait
                         else portrait.background(lerp(palette.base, Color.White, 0.5f))
                     ClayDot(

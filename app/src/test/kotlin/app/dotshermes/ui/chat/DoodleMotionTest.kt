@@ -7,7 +7,18 @@ import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.view.Surface
 import android.view.View
+import androidx.activity.BackEventCompat
+import androidx.activity.addCallback
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.dotshermes.ui.dot.ClayDot
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
@@ -103,6 +114,80 @@ class DoodleMotionTest {
         ui.runOnIdle { assertTrue(sensors.listeners.isEmpty()) }
     }
 
+    @Test fun goodbyeTracksBackRewindsAndHandsCommitToTheSystem() {
+        var exits = 0
+        val back = OnBackPressedDispatcher { exits++ }
+        var visible by mutableStateOf(true)
+        lateinit var view: View
+        ui.setContent {
+            view = LocalView.current
+            val hostLifecycle = LocalLifecycleOwner.current.lifecycle
+            val owner = remember { object : OnBackPressedDispatcherOwner {
+                override val lifecycle = hostLifecycle
+                override val onBackPressedDispatcher = back
+            } }
+            CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides owner) {
+                val look = DotAppearance()
+                ClayDot(look.palette, Modifier.padding(20.dp).size(PortraitSize).then(rememberGoodbye(visible)),
+                    species = look.species)
+            }
+        }
+        fun event(p: Float) = BackEventCompat(0f, 0f, p, BackEventCompat.EDGE_LEFT)
+        fun frame(name: String): Bitmap {
+            ui.mainClock.advanceTimeBy(32)
+            val image = ui.runOnIdle {
+                Bitmap.createBitmap(104, 104, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+            }
+            File("build/zen-previews").apply { mkdirs() }.resolve("goodbye-$name.png").outputStream().use {
+                image.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            return image
+        }
+        ui.waitForIdle()
+        ui.mainClock.autoAdvance = false
+        ui.runOnIdle {
+            var closed = false
+            val overlay = back.addCallback { closed = true }
+            back.onBackPressed()
+            assertTrue(closed)
+            assertEquals(0, exits)
+            overlay.remove()
+        }
+        val home = frame("home")
+        ui.runOnIdle {
+            back.dispatchOnBackStarted(event(0f))
+            back.dispatchOnBackProgressed(event(.35f))
+        }
+        val early = frame("early")
+        assertFalse(home.sameAs(early))
+        ui.runOnIdle { back.dispatchOnBackProgressed(event(.9f)) }
+        val late = frame("late")
+        assertFalse(early.sameAs(late))
+        ui.runOnIdle { back.dispatchOnBackCancelled() }
+        val returning = frame("return")
+        assertFalse(home.sameAs(returning))
+        ui.mainClock.advanceTimeBy(220)
+        assertTrue(home.sameAs(frame("restored")))
+        ui.runOnIdle {
+            assertEquals(0, exits)
+            back.dispatchOnBackStarted(event(0f))
+            back.dispatchOnBackProgressed(event(.7f))
+            back.onBackPressed()
+            assertEquals(1, exits)
+        }
+        assertTrue(home.sameAs(frame("commit")))
+        ui.mainClock.autoAdvance = true
+        val prefs = app.getSharedPreferences("optional_features", 0)
+        ui.runOnIdle { prefs.edit().putBoolean("goodbye", false).apply() }
+        ui.runOnIdle {
+            assertFalse(back.hasEnabledCallbacks())
+            prefs.edit().remove("goodbye").apply()
+        }
+        ui.runOnIdle { assertTrue(back.hasEnabledCallbacks()); speed = 0f }
+        ui.runOnIdle { assertFalse(back.hasEnabledCallbacks()); speed = 1f; visible = false }
+        ui.runOnIdle { assertFalse(back.hasEnabledCallbacks()) }
+    }
+
     @Test fun visibleChatTiltsFallsAndReturnsToItsExactPattern() = render(dark = false)
 
     @Test
@@ -136,6 +221,13 @@ class DoodleMotionTest {
         }
         ui.waitForIdle()
         assertTrue(sensors.hasListener(sensors.listeners.single(), sensor))
+        val prefs = app.getSharedPreferences("optional_features", 0)
+        ui.runOnIdle { prefs.edit().putBoolean("doodle_motion", false).apply() }
+        ui.runOnIdle {
+            assertTrue(sensors.listeners.isEmpty())
+            prefs.edit().remove("doodle_motion").apply()
+        }
+        ui.runOnIdle { assertEquals(1, sensors.listeners.size) }
         fun sample(ms: Long, x: Float, z: Float) {
             val event = ShadowSensorManager.createSensorEvent(3, Sensor.TYPE_ACCELEROMETER)
             event.timestamp = ms * 1_000_000
