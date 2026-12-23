@@ -651,8 +651,10 @@ def _sync_whatsapp():
 def whatsapp(home, now, since=None, seen=(), *, live=False):
     if not live:
         _sync_whatsapp()
-    args = ["--read-only", "--json", "messages", "list", "--after",
-            (datetime.fromtimestamp(since, IST) if since else now - timedelta(minutes=40)).isoformat(), "--limit", "100"]
+    # A capped live scan cannot advance its cursor. Allow catch-up after a long pause.
+    start = datetime.fromtimestamp(since, IST) if since else now - timedelta(minutes=40)
+    args = ["--read-only", "--json", "messages", "list", "--after", start.isoformat(),
+            "--limit", "500" if live else "100"]
     messages = []
     cursor = []
     for _ in range(3):

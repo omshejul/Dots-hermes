@@ -128,6 +128,27 @@ class LiveInbox(TestCase):
         self.assertEqual(result["inbox_partial"], ["gmail"])
         self.assertIn(f"after:{self.stamp-86400}", " ".join(self.read.call_args.args))
 
+    def test_whatsapp_catches_up_after_pause_without_advancing_incomplete_reads(self):
+        def page(tool, *args):
+            if tool != "wacli":
+                return self.fetch(tool, *args)
+            offset = int(args[args.index("--cursor") + 1]) if "--cursor" in args else 0
+            end = offset + int(args[args.index("--limit") + 1])
+            return {"data": {"messages": self.chats[offset:end],
+                             "page": {"has_more": end < len(self.chats), "next_cursor": str(end)}}}
+
+        self.read.side_effect = page
+        self.chats = [self.chat(str(i), "News", IsForwarded=True) for i in range(700)]
+        self.chats.append(self.chat("oldest", "Meeting moved to Friday"))
+        cursors = {"whatsapp": self.stamp - 6 * 3600}
+        result = h.live_inbox(self.home, self.now, cursors, set())
+        self.assertIn("whatsapp", result["inbox_checked"])
+        self.assertIn("Meeting moved to Friday", str(result["inbox_context"]))
+        self.chats *= 3
+        result = h.live_inbox(self.home, self.now, cursors, set())
+        self.assertNotIn("whatsapp", result["inbox_checked"])
+        self.assertEqual(result["inbox_partial"], ["whatsapp"])
+
     def test_incomplete_mail_read_does_not_advance_its_cursor(self):
         with patch.object(h,"_mail_search",return_value={"messages": [],"nextPageToken":"partial"}):
             result = h.live_inbox(self.home, self.now, {}, set())
