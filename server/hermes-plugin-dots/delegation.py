@@ -670,8 +670,9 @@ direct read-only service tools. Leave browsing to the browser agent. Never reope
 worker transcripts. State any remaining gap.
 For a requested ticket, find and verify the original and use present_ticket once with the supplied
 owner_turn. After it reports presented, return [SKIP]. No external actions, delegation, attachments
-or progress updates. Give the answer or specific gap in plain text. For comparisons, estimates or
-timelines, use the matching three-tilde card format in plans.md when useful. Cite sources by name.
+or progress updates. Use the matching three-tilde card in plans.md whenever it helps her scan or
+share details. Choose Compact Index for everyday lists and Postcard for special occasions. Respect
+her requested format. Short answers and specific gaps can be plain text. Cite sources by name.
 Omit links, private codes and internal details.
 """
     event = MessageEvent(text=instruction + json.dumps(evidence, ensure_ascii=False),

@@ -56,7 +56,7 @@ class Cards(unittest.TestCase):
             with self.subTest(name):
                 root = ElementTree.fromstring(src)
                 for node in root.iter():
-                    self.assertIn(node.tag, ("svg","g","defs","use","circle","path","rect","ellipse"))
+                    self.assertIn(node.tag, ("svg","g","defs","use","circle","path","rect","ellipse","linearGradient","stop"))
                     self.assertFalse(any(k.startswith("on") for k in node.attrib))
                     self.assertTrue(node.attrib.get("href", "#").startswith("#"))
 
@@ -69,6 +69,29 @@ class Cards(unittest.TestCase):
         visible = _search_text(dict(type="message", role="agent", id="test", text=result))
         self.assertIn("Hawa Mahal", visible)
         self.assertNotIn("stroke-width", visible)
+
+    def test_index_and_postcard_keep_the_same_data_and_search_text(self):
+        template = """~~~menaka-index
+A weekend
+Food | Tea & cake
+Museum | Studio | 4 pm
+~~~"""
+        plain = card(template)
+        illustrated = card(template.replace("menaka-index", "menaka-index postcard"))
+        self.assertNotIn("<svg", plain)
+        self.assertIn('class="art scene"', illustrated)
+        self.assertIn('class="lid postcard"', illustrated)
+        self.assertEqual(plain.split('<h1>')[1], illustrated.split('<h1>')[1])
+        for text in (plain, illustrated):
+            self.assertIn("Tea &amp; cake", text)
+            self.assertIn("<aside>4 pm</aside>", text)
+            self.assertNotIn("stop:before", text)
+            self.assertEqual(_search_text(dict(type="message", role="agent", id="test", text=text)),
+                             "A weekend Food Tea & cake Museum Studio 4 pm")
+            self.assertLessEqual(len(text), MAX_MESSAGE_LENGTH)
+        self.assertEqual(card(template[:-3], streaming=True), "…")
+        self.assertNotIn("html-preview", card(template.replace("4 pm", "4 pm | extra")))
+        self.assertIn("art scene", card(COMPARE.replace("train,taxi", "postcard")))
 
     def test_compare_keeps_both_columns_and_optional_advice(self):
         value = card(COMPARE)

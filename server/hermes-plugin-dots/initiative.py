@@ -232,6 +232,73 @@ def valid_ticket(data, mime):
 
 # Static line art shares the phone's accent. Only exact catalog keys can select it.
 _ART = {
+    "postcard": """<svg aria-hidden="true" class="art scene" viewBox="0 0 360 108">
+<defs><linearGradient id="lake" x1="0" x2="0" y1="0" y2="1"><stop stop-color="currentColor" stop-opacity=".21"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient><g id="rip"><path d="M0 0h10m5 0h20m-30 3h26M9 6h7m4 0h6"/></g><g id="tower">
+<path fill="var(--background)" d="M-7 0h14v19H-7z"/>
+<path d="M-8 0h16L6-2H-6ZM-6-2Q-7-6-1-9L0-11 1-9Q8-6 6-2Z" fill="var(--accent-surface)"/>
+<path d="M0-14v4M-2-10h4M-6 7H6M-9 1H9M-8 8H8M-2-2Q-3-5 0-10q3 5 2 8"/>
+<path d="M-5 7V3Q-3 0-1 3V7M1 7V3Q3 0 5 3V7M-5 10h10" stroke-width=".8"/>
+</g></defs>
+<circle cx="241" cy="43" r="34" fill="currentColor" opacity=".072"/>
+<circle cx="241" cy="43" r="24" fill="currentColor" opacity=".24"/>
+<path d="M0 40Q18 32 36 43T110 49L192 60Q215 43 228 49T261 49L290 36Q303 28 313 37T342 33L360 24V78H0" fill="currentColor" opacity=".1"/>
+<path d="m0 64 13-6 20 6 25-5 98 7q28 6 49-4t34 0q14 6 41-7t39-7q11 6 41-8v38H0" fill="currentColor" opacity=".19"/>
+<path d="M0 76h360v32H0Z" fill="url(#lake)"/>
+<g fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round">
+<path d="M4 76h352M18 81h21m-12 3h6m118-3h43m8 0h12m114 4h20M145 90h33m-19 4h7m-85 4h17m197 1h16" opacity=".45"/>
+<path d="M37 26q5 0 7 4 0-5 7-6m10-9q5 0 6 4 2-4 6-5m216 8q5 0 7 4 2-4 6-5m-22-7q3 0 5 3 2-4 5-4" />
+<g transform="translate(17 0)">
+<path d="M5 73v-7q-2-7 4-6 0-10 8-5 5-3 6 3t6 7v7M165 68q-6-7-1-8-3-8 3-8 4-9 8-1 8-1 7 7 8-1 4 10" fill="var(--accent-surface)"/>
+<path d="M16 73v-19h16V42h24V31h20V19h32V39h29V47h23V73" fill="var(--background)"/>
+<path d="M84 20q-1-4 7-8 8 4 7 8M91 8v4M75 20h33M80 27h23v10H80zM87 38v-8q4-5 9 0v8M31 46h25M50 40h20M53 33h21m46 10h16"/>
+<use href="#tower" transform="translate(77 21) scale(0.81)"/>
+<use href="#tower" transform="translate(106 21) scale(0.81)"/>
+<use href="#tower" transform="translate(54 34) scale(0.75)"/>
+<use href="#tower" transform="translate(127 39) scale(0.79)"/>
+<use href="#tower" transform="translate(33 45) scale(0.7)"/>
+
+<path d="M12 69v-9h25V49h31V39h47v12h25v-5h19v14h14v9Z" fill="var(--background)"/>
+<path d="M64 41h55l-6-4H69ZM33 52h36m46 1h25m-72-9h47M12 62h24m31 0h48M38 59h29m48 0h24M75 47v15m33-15v15M7 69h174l9 7H-1Z" fill="var(--accent-surface)"/>
+<use href="#tower" transform="translate(147 44) scale(0.95)"/>
+<use href="#tower" transform="translate(24 58) scale(0.64)"/>
+<use href="#tower" transform="translate(164 58) scale(0.63)"/>
+
+<g stroke-width=".8" fill="var(--accent-surface)"><path d="M79 55v-5q1.4-2.7 2.8 0v5Z"/>
+<path d="M85 55v-5q1.4-2.7 2.8 0v5Z"/>
+<path d="M91 55v-5q1.4-2.7 2.8 0v5Z"/>
+<path d="M97 55v-5q1.4-2.7 2.8 0v5Z"/>
+<path d="M103 55v-5q1.4-2.7 2.8 0v5Z"/>
+<path d="M42 58v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M48 58v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M54 58v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M60 58v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M119 58v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M125 58v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M131 58v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M39 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M45 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M51 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M57 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M63 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M69 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M75 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M81 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M87 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M98 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M104 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M110 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M116 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M122 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M128 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M134 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M142 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M147 67v-3q1.25-2.7 2.5 0v3Z"/>
+<path d="M152 67v-3q1.25-2.7 2.5 0v3Z"/></g>
+<path d="M87 69V59q4-5 9 0v10M2 73h184M67 48h7v12h-7m41-12h7v12h-7M11 71h162" stroke-width=".9"/>
+</g>
+<g stroke-width="1" opacity=".36"><use href="#rip" x="65" y="81"/><use href="#rip" x="98" y="86"/><use href="#rip" x="110" y="79"/><use href="#rip" x="221" y="82"/><path d="M229 92h14m-12 4h20m-9 3h3"/></g>
+<g transform="translate(273 86)"><path d="M-5-1Q16 3 43-2L37 4H2Z" fill="var(--background)"/><path d="M4-1v-8h22v9M0-8l5-4h21l5 4ZM15-8v8M32-3l7 9" fill="var(--accent-surface)"/><path d="M1 7h18m5 0h8" opacity=".55"/></g>
+</g></svg>""",
     "jaipur": """<svg class="art" viewBox="0 0 145 104" aria-hidden="true">
 <circle class="wash" cx="70" cy="53" r="45"/>
 <circle cx="109" cy="23" r="11" fill="currentColor" opacity=".27"/>
@@ -356,6 +423,10 @@ _CARD_STYLE = """
 body{font-variant-numeric:tabular-nums;overflow-wrap:anywhere;letter-spacing:-.012em}
 .lid,.line,.when,.facts{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem}
 .lid{align-items:center;margin-bottom:.65rem}h1{letter-spacing:-.026em}
+.postcard{display:block}
+.postcard h1{font:600 1.375rem/1.16 Georgia,serif !important}
+.postcard .art{width:auto;max-width:100%;height:6rem;margin:0 auto .5rem}
+.postcard .scene{width:100%;height:auto;max-height:9rem}
 .art{display:block;width:40%;flex:none;color:var(--accent)}
 .draw{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
 .wash{fill:currentColor;opacity:.12}.solid{fill:currentColor}
@@ -368,17 +439,20 @@ _ESTIMATE = """
 .sum{border-top:1px dashed var(--muted-foreground);padding:.62rem 0 0;font-size:1rem;font-weight:600}
 .sum data{font-size:1.38rem;color:var(--accent);line-height:1.15}
 """
-_TIMELINE = """
-.stops{border-top:1px solid var(--border);display:grid;grid-template-columns:fit-content(32%) 1fr;
-    column-gap:1.25rem;padding-top:.8rem;font-size:.94rem}
-.stops aside{text-align:right;line-height:1.3rem;color:var(--muted-foreground);font-size:.84rem}
-.stop{position:relative;line-height:1.3rem}
-.stop:not(:last-child){padding-bottom:.72rem}
-.stop:before{content:"";position:absolute;left:-.87rem;top:.43rem;border-radius:50%;
-    width:.45rem;height:.45rem;background:var(--accent)}
-.stop:not(:last-child):after{content:"";position:absolute;left:calc(-.645rem - .5px);top:.87rem;
-    bottom:-.43rem;width:1px;opacity:.45;background:var(--accent)}
-.stop aside{text-align:left;line-height:1.15rem}
+_INDEX = """
+.stops{display:grid;grid-template-columns:fit-content(34%) minmax(0,1fr);font-size:.94rem;line-height:1.35}
+.stops>*{padding:.53rem 0;border-top:1px solid var(--border);min-width:0}
+.stops>:nth-last-child(-n+2){padding-bottom:0}
+.stops>aside{padding-right:.9rem;font-size:.82rem;line-height:1.28rem;color:var(--accent);font-weight:600}
+.stop{font-weight:500;text-wrap:pretty}
+.stop aside{font-size:.86rem;font-weight:400;color:var(--muted-foreground)}
+.postcard+.stops>*{border:0;padding-top:.3rem;padding-bottom:.3rem}
+.postcard+.stops>aside{font-weight:400;color:var(--muted-foreground)}
+@media(max-width:15rem){
+    .stops{grid-template-columns:1fr}
+    .stops>.stop{padding-top:0;border:0}
+    .stops>aside{padding-right:0;padding-bottom:0}
+}
 """
 _COMPARE = """
 table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:.9rem}
@@ -402,7 +476,9 @@ address{font-style:normal;margin-top:.4rem;color:var(--muted-foreground);font-si
 
 
 def _card(style, title, contents, art="", venue=""):
-    heading = f'<div class="lid"><div><h1>{title}</h1>{venue}</div>{_ART.get(art, "")}</div>'
+    illustration = _ART.get(art, "")
+    lid = "lid postcard" if illustration else "lid"
+    heading = f'<div class="{lid}">{illustration}<h1>{title}</h1>{venue}</div>'
     return ('```html-preview\n<!doctype html><html><head><meta charset="utf-8"><style>'
             + _CARD_STYLE + style + '</style></head><body>' + heading + contents + '</body></html>\n```')
 
@@ -416,14 +492,14 @@ def _layout(kind, art, title, rows):
         label, total = rows[-1]
         lines += f'<div class="line sum"><div>{label}</div><data>{total}</data></div>'
         return _card(_ESTIMATE, title, lines, art)
-    if kind == "timeline":
+    if kind in ("index", "timeline"):
         stops = []
         for row in rows:
             if len(row) not in (2, 3):
                 raise ValueError
             note = f'<aside>{row[2]}</aside>' if len(row) == 3 else ""
-            stops.append(f'<aside>{row[0]}</aside><div class="stop"><strong>{row[1]}</strong>{note}</div>')
-        return _card(_TIMELINE, title, '<div class="stops">' + "".join(stops) + '</div>', art)
+            stops.append(f'<aside>{row[0]}</aside><div class="stop">{row[1]}{note}</div>')
+        return _card(_INDEX, title, '<div class="stops">' + "".join(stops) + '</div>', art)
 
     first, second = rows[0]
     icons = art.split(",") if "," in art else ("", "")
@@ -434,7 +510,8 @@ def _layout(kind, art, title, rows):
     header = f'<thead><tr><th></th><th>{a}{first}</th><th>{b}{second}</th></tr></thead>'
     data = "".join(f'<tr><th scope="row"><aside>{k}</aside></th><td>{x}</td><td>{y}</td></tr>'
                    for k, x, y in rows[1:])
-    return _card(_COMPARE, title, f'<table>{header}<tbody>{data}</tbody></table>{take}')
+    return _card(_COMPARE, title, f'<table>{header}<tbody>{data}</tbody></table>{take}',
+                 art if "," not in art else "")
 
 
 _FENCE = re.compile(r"(?m)^ {0,3}(`{3,}|~{3,})([^\n]*)$")
@@ -448,7 +525,7 @@ def render_card(text, limit, *, streaming=False):
     if not start:
         return text
     info = start[2].strip().lower().split()
-    if not info or info[0] not in ("menaka-estimate", "menaka-timeline", "menaka-compare"):
+    if not info or info[0] not in ("menaka-index", "menaka-estimate", "menaka-timeline", "menaka-compare"):
         return text
     before = text[:start.start()]
     end = _FENCE.search(text, start.end())
