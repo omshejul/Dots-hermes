@@ -37,7 +37,8 @@ click TAB REF navigates or filters, and text TAB reads visible results. Use fill
 for non-sensitive terms in the site's search field. Never type in a message box.
 Refresh refs after navigation. Respect takeover: let the owner finish, then read the page again
 before continuing or closing. Never repeat an interrupted action blindly.
-Use close TAB when done, including on failure. Handback is not permission to send or change data.
+Before returning, run close TAB for every tab you opened, including retries and failed lookups.
+Never close someone else's tabs. Handback is not permission to send or change data.
 Verify details in the relevant section before closing. Separate search snippets from what you
 actually opened. Return a brief answer with the source name, supporting facts and gaps. Keep raw
 page text, markup, screenshots, transcripts and tool logs out of the handoff."""
@@ -694,6 +695,7 @@ async def returns(r):
         delay = 5
         try:
             delay = await return_one(r) or delay
+            await r.a._live_browser.close_finished()
             if delay == 5:
                 await settle_one(r.db)
         except Exception as exc:
@@ -754,6 +756,7 @@ class LiveBrowser:
         self.lock = asyncio.Lock()
         self.state = {}
         self.seq = self.ts = 0
+        self._cleanup = {}
 
     def _phones(self):
         return {ws: c for ws, c in self.a._clients.items()
@@ -839,7 +842,7 @@ class LiveBrowser:
             c.pop("live_session", None)
         await self._announce()
 
-    async def _find(self, jobs):
+    async def _tabs(self, jobs):
         # Try the local socket before crossing SSH. Do not let a paused Mac delay a VPS tab.
         sockets = ["vps.sock", "browser.sock"] if "browser" in jobs.values() else ["browser.sock"]
         for socket in sockets:
@@ -853,8 +856,29 @@ class LiveBrowser:
                 for row in result["tabs"]:
                     if (isinstance(row, dict) and row.get("job") == job and row.get("work") is work
                             and isinstance(row.get("id"), str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", row["id"])):
-                        return (job, socket, row["id"]), row
-        return None, {}
+                        yield (job, socket, row["id"]), row
+
+    async def close_finished(self):
+        """Catch tabs left behind when a browser worker exits without closing them."""
+        finished = dict(self.r.db.execute("""SELECT id,kind FROM work_jobs
+            WHERE kind IN ('browser','work_browser') AND created>?
+            AND state IN ('ready','answered','skipped','failed','cancelled')""", (time.time()-RETENTION,)))
+        for job in self._cleanup.keys() - finished.keys():
+            del self._cleanup[job]
+        # Recheck after a takeover, a slow navigation or a temporary disconnect.
+        # Use the existing return loop, even when no phone is watching.
+        now, jobs = time.monotonic(), {}
+        passes = (0, 5, 50)
+        for job, kind in finished.items():
+            first, attempt = self._cleanup.get(job, (now, 0))
+            if attempt < len(passes) and now - first >= passes[attempt]:
+                jobs[job] = kind
+                self._cleanup[job] = first, attempt + 1
+        if not jobs:
+            return
+        async for (_, socket, ident), row in self._tabs(jobs):
+            if "owner" in row and row["owner"] is None:
+                await _browser_request(socket, f"/tabs/{ident}/close", {})
 
     async def _poll(self):
         async with self.lock:
@@ -870,7 +894,7 @@ class LiveBrowser:
                 await self._stop()
             previous = self.tab
         # A discovery round trip must not delay presence changes or taking control.
-        tab, row = await self._find(jobs)
+        tab, row = await anext(self._tabs(jobs), (None, {}))
         async with self.lock:
             if self.viewer is None and previous is self.tab:
                 if self.tab and self.tab != tab:

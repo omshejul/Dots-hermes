@@ -3,7 +3,7 @@ import sqlite3
 import time
 from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 
 from . import delegation as d
 from .adapter import DotsAdapter
@@ -83,6 +83,45 @@ class BrowserView(IsolatedAsyncioTestCase):
         self.assertNotIn("v_one", str(self.push.await_args_list))
         self.assertNotIn(self.job, str(self.push.await_args_list))
         self.assertEqual(self.db.total_changes, writes)
+
+    async def test_finish_closes_all_matching_tabs_on_both_hosts_without_a_viewer(self):
+        self.clients.clear()
+        await self.live.close_finished()
+        self.request.assert_not_awaited()
+        self.db.execute("UPDATE work_jobs SET state='ready'")
+        self.request.side_effect = [
+            dict(tabs=[self.tab, dict(self.tab, id="v_two"), dict(self.tab, job="b"*32),
+                       dict(self.tab, id="../unsafe"), dict(self.tab, work=True)]),
+            {}, {}, dict(tabs=[dict(self.tab, id="mac"), dict(self.tab, job=None)]), {}]
+        await self.live.close_finished()
+        self.assertEqual(self.request.await_args_list, [
+            call("vps.sock", "/live"), call("vps.sock", "/tabs/v_one/close", {}),
+            call("vps.sock", "/tabs/v_two/close", {}), call("browser.sock", "/live"),
+            call("browser.sock", "/tabs/mac/close", {})])
+        self.push.assert_not_awaited()
+
+    async def test_cancelled_work_waits_for_handback_and_retries_a_disconnected_mac(self):
+        self.db.execute("UPDATE work_jobs SET kind='work_browser'")
+        d.cancel_requested(self.db, "t")
+        tab = dict(self.tab, id="work", work=True)
+        self.request.side_effect = [None, dict(tabs=[dict(tab, owner="phone")]), dict(tabs=[tab]), {}]
+        for now in (100, 101, 105, 150, 200):
+            with patch.object(d.time, "monotonic", return_value=now):
+                await self.live.close_finished()
+        self.assertEqual(self.request.await_args_list,
+                         [call("browser.sock", "/live")]*3 + [call("browser.sock", "/tabs/work/close", {})])
+
+    async def test_restart_recovers_failed_and_skipped_tabs_but_leaves_active_work(self):
+        self.db.execute("UPDATE work_jobs SET state='failed'")
+        self.db.executemany("""INSERT INTO work_jobs(id,turn,kind,state,created)
+                            VALUES (?,?,'browser',?,?)""",
+                            [(key*32,key,state,time.time()) for key,state in
+                             (("b","skipped"),("c","pending"),("d","unconfirmed"))])
+        self.request.side_effect = [dict(tabs=[dict(self.tab, id=k, job=k*32) for k in "abcd"]),
+                                    {}, {}, dict(tabs=[])]
+        await d.LiveBrowser(self.r).close_finished()
+        self.assertCountEqual([c.args[1] for c in self.request.await_args_list if len(c.args) == 3],
+                              ["/tabs/a/close", "/tabs/b/close"])
 
     async def test_take_release_stale_duplicate_foreign_and_invalid_input(self):
         await self.live._poll()
