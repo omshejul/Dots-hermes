@@ -1,5 +1,5 @@
 [Unit]
-Description=Menaka Test one-device guest browser
+Description=Menaka Test paired work browser
 
 [Service]
 User=shruti-codex
@@ -10,5 +10,4 @@ PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
 PrivateTmp=yes
 ProtectSystem=strict
-ReadWritePaths=/home/shruti-codex/.config/menaka-browser-test
 TimeoutStopSec=50

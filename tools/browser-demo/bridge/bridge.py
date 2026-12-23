@@ -1,4 +1,4 @@
-"""Socket-activated, single-install Menaka Test viewer for one fresh Mac guest tab."""
+"""Menaka Test viewer for one new tab in the Mac's existing work profile."""
 import asyncio
 import hmac
 import os
@@ -20,7 +20,7 @@ MAC = "browser.sock"
 IDLE = 300
 
 
-class Guest(delegation.LiveBrowser):
+class WorkTab(delegation.LiveBrowser):
     """Only the job and tab we opened exist from this viewer’s perspective."""
 
     def __init__(self, ws):
@@ -30,17 +30,20 @@ class Guest(delegation.LiveBrowser):
         self.ident = None
 
     def _jobs(self):
-        return {self.job: "browser"}
+        return {self.job: "work_browser"}
 
     async def _push(self, frame, ws):
         await ws.send_json(frame)
 
-    async def _find(self, jobs):
+    async def _tabs(self, jobs):
         listing = await delegation._browser_request(MAC, "/live")
         for row in (listing or {}).get("tabs", []):
-            if row.get("job") == self.job and row.get("id") == self.ident and row.get("work") is False:
-                return (self.job, MAC, self.ident), row
-        return None, {}
+            if row.get("job") == self.job and row.get("id") == self.ident and row.get("work") is True:
+                yield (self.job, MAC, self.ident), row
+
+    # Earlier gateways discover one tab through _find instead of iterating _tabs.
+    async def _find(self, jobs):
+        return await anext(self._tabs(jobs), (None, {}))
 
     async def open(self, url):
         # A long first navigation would stall the serial relay for another active job.
@@ -49,7 +52,7 @@ class Guest(delegation.LiveBrowser):
         # Navigation takes longer than the four-second live control deadline.
         path = Path.home() / ".config/menaka-work" / MAC
         async with ClientSession(connector=UnixConnector(path=str(path)), timeout=ClientTimeout(total=35)) as http:
-            async with http.post("http://localhost/public-navigate", allow_redirects=False,
+            async with http.post("http://localhost/navigate", allow_redirects=False,
                                  json=dict(url=url, job=self.job, newTab=True)) as response:
                 if response.status != 200:
                     raise ConnectionError
@@ -79,7 +82,7 @@ async def receive(ws, seconds):
 
 
 def application(token_path):
-    # A private directory holds a disposable token and its first installation UUID.
+    # Only the existing paired installation can use the signed-in profile.
     if stat.S_IMODE(token_path.parent.stat().st_mode) != 0o700:
         raise ValueError("Use a private 0700 token directory")
     if stat.S_IMODE(token_path.stat().st_mode) != 0o600:
@@ -106,14 +109,14 @@ def application(token_path):
         auth = request.headers.get("Authorization", "").encode()
         if ("Origin" in request.headers or not hmac.compare_digest(auth, b"Bearer " + token.encode())
                 or not re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", device)
-                or (binding.exists() and binding.read_text() != device)):
+                or not binding.is_file() or not hmac.compare_digest(binding.read_bytes(), device.encode())):
             raise web.HTTPUnauthorized()
         if active is not None:
             raise web.HTTPConflict()
         ws = web.WebSocketResponse(max_msg_size=16384, compress=False, heartbeat=45, timeout=3)
         active = ws
         idle.cancel()
-        guest = Guest(ws)
+        tab = WorkTab(ws)
         try:
             await ws.prepare(request)
             first = await receive(ws, 10)
@@ -125,20 +128,18 @@ def application(token_path):
                     or not urlsplit(url).hostname or urlsplit(url).username is not None):
                 raise ValueError
             # The Mac relay independently checks public DNS and redirects for every request.
-            if not binding.exists():
-                binding.write_text(device)
-            await guest.open(url)
+            await tab.open(url)
             while (frame := await receive(ws, IDLE)) is not None:
                 if frame.get("type") not in ("browser_watch", "browser_input"):
                     raise ValueError
-                await guest.receive(ws, frame)
+                await tab.receive(ws, frame)
         except (ValueError, RecursionError):
             await ws.close(code=1008)
         except (ClientError, OSError, KeyError, TimeoutError):
             await ws.close(code=1013)
         finally:
             # Closing the socket can cancel the handler midway through releasing control.
-            cleanup = asyncio.create_task(guest.shutdown())
+            cleanup = asyncio.create_task(tab.shutdown())
             try:
                 await asyncio.shield(cleanup)
             except asyncio.CancelledError:

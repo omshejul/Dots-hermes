@@ -20,6 +20,8 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         token.write_text("a" * 64)
         token.chmod(0o600)
         self.headers = {"Authorization": "Bearer " + "a" * 64, "X-Menaka-Test-Device": str(uuid.uuid4())}
+        self.binding = home / "token.device"
+        self.binding.write_text(self.headers["X-Menaka-Test-Device"])
         self.tab = {}
         self.calls = []
         self.closed = asyncio.Event()
@@ -37,8 +39,9 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         if request.path == "/live":
             return web.json_response({"tabs": [self.tab] if self.tab else []})
         data = await request.json()
-        if request.path == "/public-navigate":
-            self.tab = dict(job=data["job"], id=str(uuid.uuid4()), work=False, epoch=1,
+        if request.path == "/navigate":
+            self.assertIs(data["newTab"], True)
+            self.tab = dict(job=data["job"], id=str(uuid.uuid4()), work=True, epoch=1,
                             host="example.org", desktop=False, owner=None)
             return web.json_response({"tabId": self.tab["id"]})
         if request.path == f"/tabs/{self.tab['id']}/close" and self.tab["owner"] is None:
@@ -59,7 +62,23 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             await self.client.ws_connect("/dots/test-browser", headers={**self.headers, **headers})
         self.assertEqual(failure.exception.status, status)
 
-    async def test_guest_control_and_disconnect(self):
+    async def test_missing_pairing_cannot_be_claimed(self):
+        self.binding.unlink()
+        await self.denied(401)
+        self.assertFalse(self.binding.exists())
+
+    async def test_only_new_work_tab_is_visible(self):
+        tab = bridge.WorkTab(object())
+        tab.ident = str(uuid.uuid4())
+        expected = dict(job=tab.job, id=tab.ident, work=True)
+        for other in (dict(expected, work=False), dict(expected, id=str(uuid.uuid4())),
+                      dict(expected, job=uuid.uuid4().hex)):
+            self.tab = other
+            self.assertEqual(await tab._find(tab._jobs()), (None, {}))
+        self.tab = expected
+        self.assertEqual([row async for _, row in tab._tabs(tab._jobs())], [expected])
+
+    async def test_work_control_and_disconnect(self):
         await self.denied(401, Authorization="Bearer wrong")
         await self.denied(401, Origin="https://example.org")
         ws = await self.client.ws_connect("/dots/test-browser", headers=self.headers)
