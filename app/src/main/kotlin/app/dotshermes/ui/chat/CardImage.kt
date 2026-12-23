@@ -30,7 +30,12 @@ internal suspend fun WebView.captureCardImage(cssHeight: Int, background: Int): 
         layoutParams = FrameLayout.LayoutParams(width, fullHeight)
         check(withTimeoutOrNull(3_000) { awaitCardLayout(cssHeight) } == true)
         check(isAttachedToWindow && height == fullHeight)
-        drawCard(width, height, background, ::draw)
+        // Replace the chat bubble's inset so text doesn't touch the exported image edges.
+        val inset = ceil(14 * resources.displayMetrics.density).toInt()
+        drawCard(width + 2 * inset, height + 2 * inset, background) { canvas ->
+            canvas.translate(inset.toFloat(), inset.toFloat())
+            draw(canvas)
+        }
     } finally {
         if (isAttachedToWindow) layoutParams = original
     }

@@ -27,11 +27,13 @@ internal fun cardWhatsAppText(source: String): String {
     for (row in body.select(".line, .facts > div")) {
         val label = row.firstElementChild() ?: continue
         label.replaceWith(TextNode(bold(label.text()) + "  "))
-        row.line(row.wholeText())
+        val gap = if (row.hasClass("sum")) "\n" else ""
+        row.replaceWith(TextNode(gap + row.wholeText() + "\n"))
     }
     for (label in body.select(".stops > aside")) {
         label.replaceWith(TextNode("\n" + bold(label.text()) + "  "))
     }
+    for (take in body.select(".take")) take.before(TextNode("\n"))
     for (note in body.select(".stop > aside")) note.before(TextNode("\n  "))
     for (time in body.select(".when time + time")) time.before(TextNode("  "))
     for (title in body.select("h1,h2,h3,h4,h5,h6")) title.line(bold(title.text()) + "\n")

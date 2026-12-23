@@ -12,12 +12,12 @@ class CardTextTest {
 
     @Test fun estimateKeepsBothAmountsAndTotal() {
         val text = cardWhatsAppText("""<h1>Office</h1><div class="line"><div>Desk</div><data>₹1,000</data></div><div class="line"><div>Chair</div><data>₹800</data></div><div class="line sum"><div>Total</div><data>₹1,800</data></div>""")
-        assertEquals("*Office*\n\n*Desk*  ₹1,000\n\n*Chair*  ₹800\n\n*Total*  ₹1,800", text)
+        assertEquals("*Office*\n\n*Desk*  ₹1,000\n*Chair*  ₹800\n\n*Total*  ₹1,800", text)
     }
 
     @Test fun comparisonKeepsPricesWithOptionsAndAdvice() {
         val text = cardWhatsAppText("""<h1>Journey</h1><table><thead><tr><th></th><th>Train</th><th>Cab</th></tr></thead><tbody><tr><th><aside>Time</aside></th><td>3 h</td><td>4 h</td></tr><tr><th>Price</th><td>₹501</td><td>₹901</td></tr></tbody></table><div class="take">Take the train.</div>""")
-        assertEquals("*Journey*\n\n*Train*\nTime  3 h\nPrice  ₹501\n\n*Cab*\nTime  4 h\nPrice  ₹901\nTake the train.", text)
+        assertEquals("*Journey*\n\n*Train*\nTime  3 h\nPrice  ₹501\n\n*Cab*\nTime  4 h\nPrice  ₹901\n\nTake the train.", text)
     }
 
     @Test fun ticketsRetainTheirVenueDateTimeAndAllFacts() {
