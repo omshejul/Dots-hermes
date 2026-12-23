@@ -1,4 +1,5 @@
 """Private replies to synthetic, user-requested work. No worker, model or phone calls."""
+import json
 import sqlite3
 import tempfile
 import threading
@@ -79,6 +80,162 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.assertEqual(self.results(), [])
         self.a._push.assert_not_awaited()
         self.a._notify.assert_not_called()
+
+    def lookup(self):
+        self.hist.update(self.turn, client_id=str(d.uuid.uuid4()), text="Find my orchard notes in the signed-in garden app.")
+        self.now += 600
+        self.a._turns.clear()
+        return "chat:" + heartbeat.key(self.turn)
+
+    def add_message(self, text, role="user", **extra):
+        return self.hist.add(dict(type="message", chat="owner", role=role, final=True,
+            id=d.uuid.uuid4().hex, client_id=d.uuid.uuid4().hex, text=text, ts=self.now*1000, **extra))
+
+    async def resume(self, source):
+        return await d.resume(self.r, source, self.hist.page("owner", None, 240)[0], self.now, self.hist.seq)
+
+    async def test_heartbeat_can_continue_an_old_partial_lookup_and_return_to_original_chat(self):
+        from . import reminder_voice
+        source = self.lookup()
+        self.add_message("The browser was unavailable.", "agent")
+        second = self.add_message("Search the spring planting and soil threads in the same account.")
+        self.add_message("I found the soil title but have not verified the notes.", "agent", work_result=True)
+        self.db.execute("INSERT INTO work_jobs(id,turn,kind,state,created) VALUES('old',?,'work_browser','answered',?)",
+                        (self.turn,self.now))
+        self.db.execute("INSERT INTO preparations VALUES ('open:stale','checklist','Plan','Look manually',?)",
+                        (self.now,))
+        for n in range(20):
+            self.add_message(f"Unrelated comment {n}")
+        self.now += 600
+        brief = "Check the spring planting and soil threads in the signed-in garden app for orchard notes."
+        def plan(prompt, payload, *args, **kwargs):
+            data = json.loads(payload)
+            key = data["lookback"][0][1]
+            self.assertNotIn(key, data["can_delegate"])
+            self.assertIn(key, data["can_resume"])
+            self.assertIn("Plan", data["ready"].values())
+            return json.dumps(dict(resume=key, delegate=[key], reminders=[
+                dict(source=data["lookback"][2][1],title="Find it yourself",at="2030-01-05T17:00")], prepare=dict(
+                source=key, kind="checklist", title="Checklist", body="Instructions")))
+        item = dict(kind="work_browser", related=[1,second["seq"]], brief=brief)
+        self.a._live_browser = Mock()
+        with patch.object(heartbeat,"collect",return_value={"calendar":[]}), \
+             patch.object(reminder_voice,"isolated_reply",side_effect=plan), \
+             patch.object(d,"continuation_brief",return_value=item) as scope, \
+             patch.object(d,"continuation_needed",return_value=True) as veto:
+            await heartbeat.tick(self.r)
+            self.assertNotIn("Plan", str(scope.call_args))
+            self.assertNotIn("browser was unavailable", str(scope.call_args))
+            self.assertIn("soil title", str(veto.call_args))
+            self.start.assert_called_once()
+            self.assertEqual(self.start.call_args.args[1:], ("work_browser", brief))
+            self.a._live_browser.start.assert_called_once()
+            self.a._working.assert_not_awaited()
+            self.assertEqual(self.db.execute("SELECT count(*) FROM preparations").fetchone(),(1,))
+            self.assertFalse(self.db.execute("SELECT * FROM tasks").fetchall())
+            self.assertNotIn("orchard", str(self.db.execute("SELECT * FROM work_jobs").fetchall()))
+            self.assertEqual(await d.ready_jobs(self.db,self.now), {})
+            self.assert_quiet()
+            await d.return_one(self.r)
+            self.assertEqual(self.event.metadata["gateway_session_id"], "sid")
+            self.assertEqual(self.event.reply_anchor_override, self.turn)
+            self.assertIn("unchanged gap", self.event.text)
+            await self.finish("I found your spring orchard notes.")
+            self.assertEqual([m["reply_to"] for m in self.results()], [self.turn])
+            self.assertFalse(await self.resume(source))
+            self.assertFalse(await self.resume("chat:" + heartbeat.key(second["id"])))
+            self.start.assert_called_once()
+
+    async def test_resume_cannot_derive_permission_from_a_summary_relay_or_quoted_message(self):
+        source = self.lookup()
+        request = self.hist.get(self.turn)
+        for change in (dict(client_id="widget-done"), dict(client_id=""), dict(role="agent"),
+                        dict(room=["dot"]), dict(speaker="Other"), dict(control=True),
+                        dict(text="> Search my account"), dict(reply_to="other"), dict(kind="file"),
+                        dict(text="/stop"), dict(ts=(self.now-d.RETENTION)*1000), dict(ts=self.now*1000)):
+            self.assertFalse(d.resumable(self.r, [dict(request,**change)], self.now))
+        with patch.object(d, "continuation_brief") as scope:
+            for invalid in (dict(source=source), "open:" + heartbeat.key(self.turn), "worker:old", "chat:1"):
+                self.assertFalse(await self.resume(invalid))
+            self.add_message("/stop")
+            self.assertFalse(await self.resume(source))
+            scope.assert_not_called()
+        self.start.assert_not_called()
+
+    async def test_later_cancellation_and_changed_or_uncertain_work_veto_resume(self):
+        source = self.lookup()
+        item = dict(kind="work_browser",related=[1],brief="Look for orchard notes in the garden app")
+        self.add_message("... "*300 + "I already found it. Please stop.")
+        with patch.object(d, "continuation_brief", return_value=item) as scope, \
+             patch.object(d, "continuation_needed", return_value=False) as veto:
+            self.assertFalse(await self.resume(source))
+            self.assertIn("Please stop.", str(veto.call_args))
+            veto.return_value = True
+            for invalid in (None,{},dict(item,kind="send"),dict(item,related=[]),dict(item,related=[1,900]),
+                            dict(item,brief="Open https://example.org")):
+                scope.return_value = invalid
+                self.assertFalse(await self.resume(source))
+            scope.return_value = item
+            def cancel(*args):
+                # This check runs in an executor. Advance the cursor like a new arrival.
+                self.hist.seq += 1
+                return True
+            veto.side_effect = cancel
+            self.assertFalse(await self.resume(source))
+            for status in ("pending","unconfirmed","ready","skipped","cancelled"):
+                self.db.execute("INSERT OR REPLACE INTO work_jobs(id,turn,state) VALUES('old',?,?)",
+                                (self.turn,status))
+                self.assertFalse(await self.resume(source))
+        self.start.assert_not_called()
+
+    async def test_retry_failures_are_quiet_and_single_use(self):
+        for kind in ("research", "inbox", "browser", "work_browser"):
+            self.db.execute("DELETE FROM work_jobs")
+            source = self.lookup()
+            item = dict(kind=kind, related=[1], brief="Check the requested source for the spring orchard guide.")
+            with patch.object(d,"continuation_brief",return_value=item), patch.object(d,"continuation_needed",return_value=True):
+                self.assertTrue(await self.resume(source))
+                self.inspect.return_value = ("failed","")
+                await d.return_one(self.r)
+                self.assertFalse(await self.resume(source))
+                self.handle.assert_not_awaited()
+                self.assert_quiet()
+
+    async def test_an_unconfirmed_quote_or_an_interrupted_launch_cannot_duplicate_the_search(self):
+        source = self.lookup()
+        self.add_message("> Original lookup\n\nDid you find it?", reply_to=self.turn)
+        quoted = self.hist.page("owner",None,1)[0][0]["id"]
+        item = dict(kind="work_browser", related=[1], brief="Find orchard notes in the signed-in garden app.")
+        with patch.object(d,"continuation_brief",return_value=item), patch.object(d,"continuation_needed",return_value=True):
+            for state in ("pending", "unconfirmed", "ready"):
+                self.db.execute("INSERT OR REPLACE INTO work_jobs(id,turn,kind,state,created) VALUES(?,?,?,?,?)",
+                                ("prior",quoted,"work_browser",state,self.now))
+                self.assertFalse(await self.resume(source))
+            self.start.assert_not_called()
+            self.db.execute("UPDATE work_jobs SET state='answered'")
+            self.start.side_effect = OSError
+            self.assertFalse(await self.resume(source))
+            self.assertFalse(await self.resume(source))
+            self.start.assert_called_once()
+            self.assert_quiet()
+
+    async def test_explicit_stop_or_expired_session_discards_continuation(self):
+        source = self.lookup()
+        item = dict(kind="work_browser", related=[1], brief="Check for orchard notes in the garden app.")
+        def expire(*args):
+            self.runner.session_store.peek_session_id.return_value = "another"
+            return True
+        with patch.object(d,"continuation_brief",return_value=item), patch.object(d,"continuation_needed",side_effect=expire) as veto:
+            self.assertFalse(await self.resume(source))
+            self.runner.session_store.peek_session_id.return_value = "sid"
+            veto.side_effect, veto.return_value = None, True
+            self.assertTrue(await self.resume(source))
+            d.cancel_requested(self.db,self.turn)
+            self.assertFalse(await self.resume(source))
+            await d.return_one(self.r)
+            self.assert_quiet()
+            self.inspect.assert_not_called()
+            self.start.assert_called_once()
 
     async def test_card_delivery_and_replay_then_streamed_edit(self):
         from .test_visual_cards import ESTIMATE, PLAN

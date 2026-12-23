@@ -202,15 +202,16 @@ def _planner_input(**data):
     for name in maps:
         data[name] = {short(k): v for k, v in data[name].items()}
     data["lookback"] = [[when, short(who), text] for when, who, text in data["lookback"]]
-    for name in ("can_prepare", "can_delegate", "can_catch_up", "update_sources"):
-        data[name] = [short(ref) for ref in data[name]]
+    for name in ("can_prepare", "can_delegate", "can_resume", "can_catch_up", "update_sources"):
+        if name in data:
+            data[name] = [short(ref) for ref in data[name]]
     return data, {v:k for k,v in aliases.items()}
 
 
 def _planner_output(raw, originals):
     """Restore source references before the usual eligibility checks and persistence."""
     def restore(row):
-        for field in ("source", "delegate"):
+        for field in ("source", "delegate", "resume"):
             if isinstance(row.get(field), str):
                 row[field] = originals.get(row[field], row[field])
         for field in ("delegate", "retire", "drop_questions"):
@@ -404,6 +405,7 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     data, originals = _planner_input(now=datetime.fromtimestamp(now, IST).isoformat(), sources=references(candidates),
                               inbox=inbox, held_questions=held, can_ask=can_ask,
                               work_review_unlisted=unlisted, can_delegate=options,
+                              can_resume=list(delegation.resumable(r, recent, now)),
                               worker_results=finished,
                               coverage={k:len(v) for k,v in results.items() if k in (
                                   "inbox_checked","inbox_unavailable","inbox_partial","inbox_stale")},
@@ -488,6 +490,18 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     if isinstance(items, dict):
         if "wake_on_unlock" in items:
             unlock.decide(db, items["wake_on_unlock"], now)
+        if items.get("resume"):
+            await delegation.resume(r, items["resume"], recent, now, seq)
+            if not valid():
+                return
+            # Even a lost launch receipt reserves the lookup. Leave unrelated work alone.
+            claimed = delegation.resumed_keys(db)
+            for ref in claimed:
+                candidates.pop(ref, None)
+                eligible.pop(ref, None)
+                replies.pop(ref, None)
+            state["can_prepare"] = [k for k in state["can_prepare"] if k not in claimed]
+            options = [k for k in options if k not in claimed]
         saved = commitments.review(db, items.get("updates"), topics, replies, now, seq,
                                    can_nudge, candidates, eligible)
         if not saved:

@@ -2816,7 +2816,7 @@ class DotsAdapter(BasePlatformAdapter):
             try:
                 # Normal replies and ticket cards already settled their own receipt.
                 status = str(getattr(outcome, "value", outcome)).lower()
-                if status == "failure":
+                if status == "failure" and not work.resumed:
                     await work.deliver(self.reminders, "I couldn’t finish checking that for you.")
                 else:
                     work.finish(self.reminders, "skipped" if status == "success" else "cancelled")
