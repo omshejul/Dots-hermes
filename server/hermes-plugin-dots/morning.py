@@ -242,6 +242,10 @@ class Morning:
                     if not await self.check(now.date().isoformat()):
                         await asyncio.sleep(600)
                         continue
+                except BlockingIOError:
+                    # A brief backup lock may overlap a late start.
+                    await asyncio.sleep(600)
+                    continue
                 except Exception as exc:
                     log.warning("Menaka morning maintenance deferred (%s)", type(exc).__name__)
                     if now.hour < 9:
