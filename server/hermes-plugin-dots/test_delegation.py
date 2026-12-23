@@ -25,6 +25,8 @@ class Delegation(IsolatedAsyncioTestCase):
         self.receipt = dict(threadId="scratch-thread", runId="run-one")
         self.finding = "Class moved to Saturday."
         self.allowed = self.enterContext(patch.object(heartbeat, "allowed", return_value=True))
+        self.credits = self.enterContext(patch.object(heartbeat, "ALLOW_CREDITS"))
+        self.credits.is_file.return_value = False
         self.cli = d.command
         self.command = self.enterContext(patch.object(d, "command"))
 
@@ -66,6 +68,17 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertIn("--readonly", prompt)
         self.assertIn("--read-only", prompt)
         self.assertIn(json.dumps(self.args["brief"]), prompt)
+
+    def test_credit_worker_skips_usage_and_remains_read_only(self):
+        self.credits.is_file.return_value = True
+        self.command.return_value = self.receipt
+        d.start("job", "inbox", self.args["brief"])
+        prompt = self.command.call_args.kwargs["body"]
+        self.assertNotIn("automation-usage-allowed", prompt)
+        self.assertIn("Skip all usage checks", prompt)
+        self.assertIn("Do not buy credits or reset limits.", prompt)
+        self.assertIn("No external changes, messages, purchases, approvals", prompt)
+        self.assertIn("--readonly", prompt)
 
     async def test_browser_is_private_and_accepts_only_its_own_worker(self):
         args = dict(self.args, kind="browser", brief="Compare public dates on a calendar")

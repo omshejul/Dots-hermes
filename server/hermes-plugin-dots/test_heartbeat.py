@@ -21,6 +21,20 @@ class Check(IsolatedAsyncioTestCase):
                                  a=SimpleNamespace(send=AsyncMock()), db=self.db,
                                  busy=lambda: False, home=Path("test"))
 
+    def test_host_credit_opt_in_skips_guard_until_removed(self):
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(h, "ALLOW_CREDITS", Path(tmp) / "allow-credits"),
+              patch.object(h.subprocess, "run") as guard):
+            h.ALLOW_CREDITS.touch()
+            self.assertTrue(h.allowed())
+            guard.assert_not_called()
+            h.ALLOW_CREDITS.unlink()
+            guard.return_value.returncode = 1
+            self.assertFalse(h.allowed())
+            guard.assert_called_once_with([h.GUARD, "--quiet"], timeout=20, capture_output=True)
+            guard.return_value.returncode = 0
+            self.assertTrue(h.allowed())
+
     def test_quiet_hours(self):
         for hour in (0, 7, 22, 23):
             self.assertIsNone(h.choose(self.mail, self.now.replace(hour=hour), set(), True))

@@ -19,6 +19,7 @@ Run python3 -B -m unittest test_reader test_dispatch from this directory for iso
 
 ## Local gateway and T3
 
+- Background work, assignments and technical help require included usage by default. To allow credits and skip usage checks, create an empty `~/.config/menaka/allow-credits` file as the VPS service user. Remove it to restore checks for new work.
 - Install the root-owned gateway launcher alongside reader.py. Link `bin/gog` and `bin/wacli` there to `../reader.py` for normal chat queries and action history. Install phone.conf as the user service drop-in and reload systemd. Keep the phone socket for account operations.
 - Append menaka.profile once at the end of the service account’s ~/.profile so login shells retain the same command selection. Verify ordinary sessions keep the original PATH.
 - Install server/menaka_t3.py as `~/.local/bin/menaka-t3` (0700) and the t3-projects skill in `~/.hermes/skills`. Remove the old shruti_t3 MCP entry from the Hermes profile. Keep menaka_personal for phone tools and technical_consult.

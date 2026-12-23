@@ -207,6 +207,26 @@ class TechnicalRepairs(unittest.TestCase):
             self.assertEqual(broker.handle(value), dict(status="invalid"))
         self.run.assert_not_called()
 
+    def test_credit_opt_in_skips_only_usage_for_consults_and_support(self):
+        marker = self.root / ".config/menaka/allow-credits"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        self.guard_error = FileNotFoundError()
+        with patch.dict(self.info, pendingRequestCount=1):
+            self.assertEqual(broker.handle(CONSULT), dict(status="busy"))
+            self.assertEqual(broker.handle(self.feedback()), dict(status="busy"))
+        self.assertEqual(self.consult_and_read(CONSULT)["advice"], ADVICE)
+        self.assertEqual(broker.handle(self.feedback())["status"], "sent")
+        problem = self.feedback(action="problem", message="Preview", message_id="selected")
+        self.assertEqual(broker.handle(problem)["status"], "sent")
+        self.assertEqual(len(self.sent), 3)
+        for prompt in self.sent:
+            self.assertNotIn("automation-usage-allowed", prompt)
+            self.assertIn("Skip all usage checks", prompt)
+            self.assertIn("Do not buy credits or reset limits.", prompt)
+            self.assertIn("no authorization", prompt)
+        self.assertFalse(any(c.args[0][-1] == "--quiet" for c in self.run.call_args_list))
+
     def test_busy_skip_and_uncertain_receipts(self):
         self.guard_error = FileNotFoundError()
         self.assertEqual(broker.handle(self.feedback()), dict(status="skipped"))
