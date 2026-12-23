@@ -16,7 +16,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -121,17 +120,21 @@ internal fun ReadOnlyDocument(name: String, text: String, modifier: Modifier = M
         Column(modifier.fillMaxSize()) {
             val current = body
             if (current != null && current !is DocumentBody.Plain && text.isNotBlank()) {
-                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).selectableGroup()
-                    .clip(RoundedCornerShape(14.dp)).background(Ink.Fill).padding(3.dp)) {
-                    for (raw in listOf(false, true)) {
-                        val active = source == raw
-                        Box(Modifier.weight(1f).clip(RoundedCornerShape(11.dp))
-                            .then(if (active) Modifier.background(Ink.Raised) else Modifier)
-                            .selectable(active, role = Role.Tab) { source = raw }
-                            .heightIn(min = 42.dp), contentAlignment = Alignment.Center) {
-                            Text(if (raw) "Source" else if (current is DocumentBody.Sheet) "Table" else "Preview",
-                                style = MaterialTheme.typography.labelLarge, color = Ink.Primary,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+                // Inset just the paint. Each tab still has a 48 dp target and grows with large text.
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    Box(Modifier.matchParentSize().padding(vertical = 9.dp)
+                        .background(Ink.Fill, RoundedCornerShape(9.dp)))
+                    Row(Modifier.selectableGroup()) {
+                        for (raw in listOf(false, true)) {
+                            val active = source == raw
+                            Box(Modifier.weight(1f).selectable(active, role = Role.Tab) { source = raw }
+                                .padding(horizontal = 2.dp, vertical = 11.dp)
+                                .then(if (active) Modifier.background(Ink.Raised, RoundedCornerShape(7.dp)) else Modifier)
+                                .heightIn(min = 26.dp), contentAlignment = Alignment.Center) {
+                                Text(if (raw) "Source" else if (current is DocumentBody.Sheet) "Table" else "Preview",
+                                    style = MaterialTheme.typography.labelMedium, fontSize = 13.sp, color = Ink.Primary,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+                            }
                         }
                     }
                 }
@@ -140,9 +143,9 @@ internal fun ReadOnlyDocument(name: String, text: String, modifier: Modifier = M
                 when {
                     text.isBlank() -> Text("This file is empty", color = Ink.Secondary)
                     current == null -> CircularProgressIndicator()
-                    source -> DocumentText(AnnotatedString(text), true)
+                    source -> DocumentText(AnnotatedString(text), true, belowTabs = true)
                     current is DocumentBody.Rich -> SelectionContainer {
-                        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp),
+                        LazyColumn(Modifier.fillMaxSize(), contentPadding = documentPadding(belowTabs = true),
                             verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(current.blocks) { MarkdownText(listOf(it), colors, "document") }
                         }
@@ -170,11 +173,14 @@ internal fun documentChunks(content: AnnotatedString): List<AnnotatedString> = b
     }
 }
 
+private fun documentPadding(belowTabs: Boolean) =
+    PaddingValues(start = 18.dp, end = 18.dp, top = if (belowTabs) 4.dp else 18.dp, bottom = 18.dp)
+
 @Composable
-private fun DocumentText(content: AnnotatedString, source: Boolean) {
+private fun DocumentText(content: AnnotatedString, source: Boolean, belowTabs: Boolean = false) {
     val parts = remember(content) { documentChunks(content) }
     SelectionContainer {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = documentPadding(belowTabs)) {
             items(parts) { part ->
                 Text(part, color = Ink.Primary, style = if (source) MaterialTheme.typography.bodyMedium.copy(
                     fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 21.sp,
@@ -193,7 +199,7 @@ private fun DocumentSheet(rows: List<List<String>>) {
     }
     SelectionContainer {
         LazyColumn(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())
-            .width((widths.sum() + 32).dp), contentPadding = PaddingValues(16.dp)) {
+            .width((widths.sum() + 32).dp), contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp)) {
             items(rows.size) { index ->
                 Row(Modifier.background(if (index == 0) MaterialTheme.colorScheme.primaryContainer
                     else if (index % 2 == 0) Ink.Fill else Ink.Surface)) {

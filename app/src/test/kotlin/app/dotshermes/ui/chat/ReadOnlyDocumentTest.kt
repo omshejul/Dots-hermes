@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
 import app.dotshermes.ui.theme.DotPalettes
 import app.dotshermes.ui.theme.DotsTheme
 import org.junit.Assert.*
@@ -62,6 +63,9 @@ class ReadOnlyDocumentTest {
         val source = "# Studio\n\n- [ ] Prepare sketches"
         compose.setContent { DotsTheme(DotPalettes.Sky) { ReadOnlyDocument("plans.md", source) } }
         visible("Studio")
+        compose.onNodeWithText("Preview").assertHeightIsEqualTo(48.dp)
+        compose.onNodeWithText("Source").assertHeightIsEqualTo(48.dp)
+        assertTrue(compose.onNodeWithText("Studio").getUnclippedBoundsInRoot().top <= 56.dp)
         compose.onAllNodes(isToggleable()).assertCountEquals(0)
         compose.onNodeWithText("Source").performClick()
         visible(source)
@@ -73,6 +77,7 @@ class ReadOnlyDocumentTest {
         val source = "Item,Qty\nPaper,12\nClay,3"
         compose.setContent { DotsTheme(DotPalettes.Bubblegum, dark = true) { ReadOnlyDocument("kit.csv", source) } }
         visible("Clay")
+        compose.onNodeWithText("Table").assertHeightIsEqualTo(48.dp)
         compose.onNodeWithText("Source").performClick()
         visible(source)
     }

@@ -99,6 +99,11 @@ class MemoriesDialogTest {
         capture("memory-note-dark")
         ui.onNodeWithText("Source").performClick()
         ui.onNodeWithText(body).assertIsDisplayed()
+        capture("memory-source-dark")
+        ui.onNodeWithText("Preview").performClick()
+        ui.runOnIdle { dark = false }
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("Exhibition").fetchSemanticsNodes().isNotEmpty() }
+        capture("memory-note-light")
         ui.onNodeWithContentDescription("Up one level").performClick()
         ui.onNodeWithText(body).assertDoesNotExist()
         ui.onNodeWithText("show.md").assertHasClickAction()
