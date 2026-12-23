@@ -121,7 +121,7 @@ internal fun ChatBrowser(
             val id = hit.message.id
             loading = id
             scope.launch {
-                val file = attachments.load(id)
+                val file = attachments.loadPreview(id)
                 if (file != null) opened = id to file
                 else Toast.makeText(context, "Couldn’t load this file", Toast.LENGTH_SHORT).show()
                 loading = null
@@ -264,7 +264,7 @@ private fun MediaResult(
     val file = message.content as? MessageContent.File
     val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, message.id, file?.localPath) {
         if (file?.isImage == true && attachments != null) gate.withPermit {
-            val local = attachments.load(message.id) ?: return@withPermit
+            val local = attachments.loadPreview(message.id) ?: return@withPermit
             value = withContext(Dispatchers.IO) { decodePreview(local, 360)?.asImageBitmap() }
         }
     }

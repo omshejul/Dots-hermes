@@ -8,7 +8,12 @@ import android.widget.VideoView
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -31,7 +36,6 @@ import app.dotshermes.ui.theme.Ink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.zip.ZipFile
 
 @Composable
 internal fun AttachmentViewer(
@@ -44,22 +48,39 @@ internal fun AttachmentViewer(
     close: () -> Unit,
 ) {
     val context = LocalContext.current
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    val previewName = documentName(name, mime)
+    val ext = previewName.substringAfterLast('.', "").lowercase()
+    var entry by remember(file) { mutableStateOf("") }
+    fun back() {
+        if (entry.isEmpty()) close()
+        else entry = entry.trimEnd('/').let { it.take(it.lastIndexOf('/') + 1) }
+    }
+    Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(Ink.Surface).systemBarsPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (entry.isNotEmpty()) IconButton(onClick = ::back) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Up one level", tint = Ink.Primary)
+                }
                 Column(Modifier.weight(1f)) {
-                    Text(name, color = Ink.Primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (captionBar == null) Text(formatSize(context, file.length()), color = Ink.Secondary,
-                        style = MaterialTheme.typography.labelSmall)
+                    val item = entry.trimEnd('/').substringAfterLast('/')
+                    Text(item.ifEmpty { name }, color = Ink.Primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (captionBar == null) {
+                        val details = if (entry.isNotEmpty()) name + "/" + entry.trimEnd('/').dropLast(item.length)
+                        else listOfNotNull(
+                            formatSize(context, file.length()),
+                            "Text preview".takeIf { ext in officeExtensions },
+                        ).joinToString(" · ")
+                        Text(details, color = Ink.Secondary, style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 TextButton(onClick = close) { Text("Close") }
             }
-            val ext = name.substringAfterLast('.', "").lowercase()
             var failed by remember(file) { mutableStateOf(false) }
             var previewReady by remember(file) { mutableStateOf(false) }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 when {
-                    failed -> Text("Preview unavailable", color = Ink.Secondary)
+                    failed -> CannotPreview(name, mime, external != null)
                     receivedFile?.isHtmlAttachment() == true -> HtmlAttachment(receivedFile, inViewer = true) { file }
                     mime.startsWith("video/") || mime.startsWith("audio/") || ext in listOf("mp4","m4v","mov","webm","mp3","m4a","wav","ogg") -> {
                         var player by remember { mutableStateOf<VideoView?>(null) }
@@ -112,12 +133,27 @@ internal fun AttachmentViewer(
                             }
                         }
                     }
-                    else -> {
-                        val preview by produceState<String?>(null, file) {
-                            value = withContext(Dispatchers.IO) { runCatching { readDocument(file, ext) }.getOrNull() ?: "Preview unavailable" }
-                        }
-                        SelectionContainer {
-                            Text(preview.orEmpty(), Modifier.padding(18.dp).verticalScroll(rememberScrollState()), color = Ink.Primary)
+                    else -> key(file, entry) {
+                        if (ext == "zip" && (entry.isEmpty() || entry.endsWith('/'))) {
+                            ArchiveFolder(file, entry, external != null) { entry = it }
+                        } else {
+                            val selected = entry
+                            val title = selected.substringAfterLast('/').ifEmpty { previewName }
+                            val preview by produceState<Result<String>?>(null) {
+                                value = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        if (selected.isEmpty()) readDocument(file, ext)
+                                        else readArchiveText(file, selected)
+                                    }
+                                }
+                            }
+                            val text = preview?.getOrNull()
+                            when {
+                                preview == null -> CircularProgressIndicator()
+                                text == null -> CannotPreview(title, if (entry.isEmpty()) mime else "", external != null)
+                                text.isBlank() -> Text("No text to display", color = Ink.Secondary)
+                                else -> ReadOnlyDocument(title, text, Modifier.fillMaxSize())
+                            }
                         }
                     }
                 }
@@ -125,7 +161,9 @@ internal fun AttachmentViewer(
             if (captionBar != null) {
                 if (previewReady && !failed) captionBar()
             } else if (external != null) {
-                TextButton(onClick = external, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Open with") }
+                TextButton(onClick = external, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                    Text(if (entry.isEmpty()) "Open with" else "Open archive with")
+                }
             }
         }
     }
@@ -144,26 +182,55 @@ private fun renderPage(file: File, index: Int): Pair<Bitmap, Int> =
         }
     }
 
-internal fun readDocument(file: File, ext: String): String {
-    fun excerpt(input: java.io.InputStream): String = input.bufferedReader().use { reader ->
-        val chars = CharArray(100001)
-        var n = 0
-        while (n < chars.size) {
-            val len = reader.read(chars, n, chars.size - n)
-            if (len < 0) break
-            n += len
-        }
-        String(chars, 0, n).also { require('\u0000' !in it && it.count { ch -> ch == '\uFFFD' } < 10) } +
-            if (n == chars.size) "\n… Preview truncated" else ""
+@Composable
+private fun ArchiveFolder(file: File, folder: String, external: Boolean, select: (String) -> Unit) {
+    val index by produceState<Result<ArchiveIndex>?>(null, file) {
+        value = withContext(Dispatchers.IO) { runCatching { archiveIndex(file) } }
     }
-    if (ext !in listOf("zip","docx","xlsx","pptx","odt","ods","odp")) return excerpt(file.inputStream())
-    return ZipFile(file).use { zip ->
-        val entries = zip.entries().asSequence().take(500).toList()
-        if (ext == "zip") entries.joinToString("\n") { it.name.take(160) }
-        else entries.filter { it.name in listOf("word/document.xml","content.xml","xl/sharedStrings.xml","xl/worksheets/sheet1.xml") ||
-            it.name.matches(Regex("ppt/slides/slide[0-9]+[.]xml")) }.take(12).joinToString("\n") {
-            excerpt(zip.getInputStream(it)).replace(Regex("</(w:p|a:p|row|text:p)>"), "\n")
-                .replace(Regex("<[^>]{1,1024}>"), " ").replace(Regex("[ \\t]+"), " ").trim().take(8000)
-        }.ifBlank { "Preview unavailable" }
+    val archive = index?.getOrNull()
+    if (archive == null) {
+        if (index == null) CircularProgressIndicator()
+        else CannotPreview(file.name, "application/zip", external)
+        return
+    }
+    val children = remember(archive, folder) { archive.children(folder) }
+    LazyColumn(Modifier.fillMaxSize()) {
+        if (archive.incomplete) item {
+            Text("Some entries were skipped. Preview shows up to 500 items.", Modifier.padding(16.dp),
+                color = Ink.Secondary, style = MaterialTheme.typography.bodyMedium)
+        }
+        if (children.isEmpty()) item {
+            Text("This folder has no visible files", Modifier.padding(16.dp), color = Ink.Secondary)
+        }
+        items(children, key = { it }) { path ->
+            val directory = path.endsWith('/')
+            val name = path.removePrefix(folder).trimEnd('/')
+            FileEntryRow(name, directory) { select(path) }
+        }
+    }
+}
+
+@Composable
+internal fun FileEntryRow(name: String, directory: Boolean, onOpen: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onOpen)
+        .heightIn(min = 52.dp).padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Icon(if (directory) Icons.Rounded.Folder else fileIcon("", name),
+            if (directory) "Folder" else "File",
+            tint = if (directory) MaterialTheme.colorScheme.secondary else Ink.Secondary)
+        Text(name, Modifier.weight(1f), color = Ink.Primary, maxLines = 2,
+            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+        if (directory) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Ink.Secondary)
+    }
+}
+
+@Composable
+private fun CannotPreview(name: String, mime: String, external: Boolean) {
+    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(fileIcon(mime, name), null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.secondary)
+        Text("Preview unavailable", color = Ink.Primary, style = MaterialTheme.typography.titleMedium)
+        if (external) Text("Try opening this file in another app.", color = Ink.Secondary)
     }
 }

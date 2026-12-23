@@ -111,6 +111,7 @@ dependencies {
     implementation("org.commonmark:commonmark-ext-gfm-strikethrough:$commonmark")
     implementation("org.commonmark:commonmark-ext-task-list-items:$commonmark")
     implementation("dev.snipme:highlights:1.0.0")
+    implementation("org.apache.commons:commons-csv:1.10.0")
     implementation("ru.noties:jlatexmath-android:0.2.0")
     implementation(libs.androidx.work.runtime)
     implementation("androidx.room:room-runtime:2.6.1")

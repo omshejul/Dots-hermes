@@ -49,6 +49,7 @@ import app.dotshermes.attach.formatSize
 import app.dotshermes.data.model.MessageContent
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,7 +61,16 @@ class AttachmentControls(
     val load: suspend (messageId: String) -> File?,
     val open: (File, mime: String) -> Unit,
     val historyAgent: String? = null,
-)
+) {
+    // A ticket can expire or a download can fail while the viewer is opening.
+    internal suspend fun loadPreview(id: String): File? = try {
+        load(id)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+}
 
 /**
  * Pièce jointe. Une image s'affiche en aperçu (téléchargée d'office si elle vient d'ailleurs) ;
@@ -83,7 +93,7 @@ fun FileBubble(
     val palette = LocalDotPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var loading by remember { mutableStateOf(false) }
+    var loading by remember(messageId) { mutableStateOf(false) }
     var preview by remember(messageId, attachment.localPath) { mutableStateOf<ImageBitmap?>(null) }
     var unavailable by remember(messageId, attachment.localPath) { mutableStateOf(false) }
 
@@ -97,7 +107,7 @@ fun FileBubble(
     var canExpand by remember(messageId, attachment) { mutableStateOf(false) }
     if (showImage) {
         LaunchedEffect(messageId, attachment.localPath) {
-            val file = controls.load(messageId)
+            val file = controls.loadPreview(messageId)
             preview = file?.let { withContext(Dispatchers.IO) { decodePreview(it)?.asImageBitmap() } }
             unavailable = preview == null
         }
@@ -113,7 +123,7 @@ fun FileBubble(
         if (loading) return
         scope.launch {
             loading = true
-            opened = controls.load(messageId)
+            opened = controls.loadPreview(messageId)
             if (opened == null) android.widget.Toast.makeText(context, "Couldn’t load this file", android.widget.Toast.LENGTH_SHORT).show()
             loading = false
         }
@@ -166,7 +176,7 @@ fun FileBubble(
                 CompositionLocalProvider(
                     LocalCardMenu provides CardMenu(onLongClick ?: ::open, fullScreen) { canExpand = it != null },
                 ) {
-                    HtmlAttachment(attachment) { controls.load(messageId) }
+                    HtmlAttachment(attachment) { controls.loadPreview(messageId) }
                 }
             }
         }
@@ -196,7 +206,8 @@ internal fun fileIcon(mime: String, name: String): ImageVector = when {
     mime.startsWith("image/") -> Icons.Rounded.Image
     mime.startsWith("video/") -> Icons.Rounded.Movie
     mime.startsWith("audio/") -> Icons.Rounded.MusicNote
-    mime.startsWith("text/") -> Icons.Rounded.Description
+    mime.startsWith("text/") || name.substringAfterLast('.', "").lowercase() in
+        officeExtensions + listOf("md", "markdown", "txt", "csv", "tsv", "json") -> Icons.Rounded.Description
     else -> Icons.Rounded.InsertDriveFile
 }
 
