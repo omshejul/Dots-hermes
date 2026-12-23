@@ -186,6 +186,8 @@ fun AgentSettings(
             SoundPicker()
             Hairline(49.dp)
             SoundPicker(true)
+            Hairline(49.dp)
+            OptionalFeatures()
         }
 
         val device = agentId.isNotEmpty() &&

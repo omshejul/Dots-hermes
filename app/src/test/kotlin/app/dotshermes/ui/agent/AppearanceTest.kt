@@ -44,6 +44,20 @@ class AppearanceTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private lateinit var view: View
 
+    @Test fun optionalFeaturesDefaultOnAndRememberVoiceChoice() {
+        rule.setContent { DotsTheme(DotPalettes.Sky) { Column { OptionalFeatures() } } }
+        val header = rule.onNodeWithText("Optional features")
+        header.performClick()
+        listOf("Feel her voice", "Goodbye gesture", "Ask Menaka", "Quick capture", "Doodle motion")
+            .forEach { rule.onNodeWithText(it).assertIsOn() }
+        rule.onNodeWithText("Feel her voice").performClick()
+        header.performClick()
+        rule.onNodeWithText("Feel her voice").assertDoesNotExist()
+        header.performClick()
+        rule.onNodeWithText("Feel her voice").assertIsOff()
+        assertFalse(app.getSharedPreferences("optional_features", 0).getBoolean("voice_haptics", true))
+    }
+
     @Test fun presetsAndCustomColorsSurviveRestartAndInvalidSettingsFallBack() {
         val prefs = app.getSharedPreferences("look", 0)
         prefs.edit().putString("palette", "grape").apply()

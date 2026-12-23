@@ -39,6 +39,7 @@ internal class VoiceCall(
     private val manager = context.getSystemService(AudioManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     private val audio = CallAudio(context, manager, main)
+    private val haptics = VoiceHaptics(context)
     val routes get() = audio.routes
     val proximityActive get() = audio.proximityActive
     private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -100,6 +101,7 @@ internal class VoiceCall(
             "interrupt" -> synchronized(gate) {
                 epoch++
                 queue.clear()
+                haptics.flush()
                 if (!closed) runCatching { player?.apply { pause(); flush(); play() } }.onFailure { fail() }
             }
             "error", null -> fail()
@@ -128,8 +130,11 @@ internal class VoiceCall(
         check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING)
         audio.start(track)
         // On older devices the playback route may only be reported after a write.
-        if (Build.VERSION.SDK_INT < 31 && routes.value.pending != null)
-            track.write(ByteArray(960), 0, 960, AudioTrack.WRITE_NON_BLOCKING)
+        if (Build.VERSION.SDK_INT < 31 && routes.value.pending != null) {
+            val silence = ByteArray(960)
+            val primed = track.write(silence, 0, silence.size, AudioTrack.WRITE_NON_BLOCKING)
+            if (primed > 0) haptics.written(track, silence, 0, primed)
+        }
         status(null)
         writer = thread(name = "Menaka playback") {
             runCatching {
@@ -141,7 +146,9 @@ internal class VoiceCall(
                     while (!closed && version == epoch && offset < data.size) {
                         val n = synchronized(gate) {
                             if (version != epoch || closed) 0 else
-                                track.write(data, offset, data.size - offset, AudioTrack.WRITE_NON_BLOCKING)
+                                track.write(data, offset, data.size - offset, AudioTrack.WRITE_NON_BLOCKING).also { n ->
+                                    if (n > 0) runCatching { haptics.written(track, data, offset, n) }
+                                }
                         }
                         check(n >= 0)
                         if (n == 0) Thread.sleep(5)
@@ -189,7 +196,7 @@ internal class VoiceCall(
         runCatching { recorder?.stop() }
         echo?.release()
         recorder?.release()
-        synchronized(gate) { player?.release() }
+        synchronized(gate) { haptics.close(); player?.release() }
         oldMode?.let {
             if (Build.VERSION.SDK_INT >= 31) {
                 runCatching { manager.clearCommunicationDevice() }
