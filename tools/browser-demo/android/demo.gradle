@@ -1,0 +1,22 @@
+// Loaded with -I for the separate Menaka Test package only.
+beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            def demo = new File(System.getenv('MENAKA_DEMO_DIR'))
+            def generated = new File(project.buildDir, 'browser-demo')
+            def token = System.getenv('MENAKA_BROWSER_TEST_TOKEN')
+            if (!(token ==~ /[0-9a-f]{64}/)) throw new GradleException('Missing browser test token')
+            project.androidComponents.finalizeDsl { dsl ->
+                dsl.defaultConfig.applicationId = 'com.omshejul.dots.demo'
+                dsl.defaultConfig.manifestPlaceholders.put('mapsKey', '')
+                dsl.defaultConfig.buildConfigField('boolean', 'MAPS_CONFIGURED', 'false')
+                dsl.defaultConfig.buildConfigField('String', 'BROWSER_TEST_TOKEN', '"' + token + '"')
+                dsl.sourceSets.main.manifest.srcFile(new File(generated, 'AndroidManifest.xml'))
+                dsl.sourceSets.main.kotlin.setSrcDirs([new File(generated, 'kotlin'), new File(demo, 'src')])
+                dsl.sourceSets.debug.res.srcDir(new File(demo, 'res'))
+                dsl.sourceSets.release.res.srcDir(new File(demo, 'res'))
+                dsl.sourceSets.test.kotlin.srcDir(new File(demo, 'test'))
+            }
+        }
+    }
+}

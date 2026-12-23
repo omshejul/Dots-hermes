@@ -1,0 +1,14 @@
+[Unit]
+Description=Menaka Test one-device guest browser
+
+[Service]
+User=shruti-codex
+ExecStart=/home/shruti-codex/.local/share/hermes-agent/.venv314/bin/python -B /home/shruti-codex/.local/lib/menaka-browser-test/bridge.py /home/shruti-codex/.config/menaka-browser-test/token
+UMask=0077
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/shruti-codex/.config/menaka-browser-test
+TimeoutStopSec=50

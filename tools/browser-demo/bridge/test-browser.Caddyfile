@@ -1,0 +1,8 @@
+    @menaka_test_browser {
+        method GET
+        path /dots/test-browser
+        header Upgrade websocket
+    }
+    handle @menaka_test_browser {
+        reverse_proxy unix//run/menaka-browser-test.sock
+    }

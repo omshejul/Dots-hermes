@@ -1,0 +1,6 @@
+<resources>
+    <string name="demo_greeting">Hi! 👋 This is an offline demo. Try sending “hello” or scroll up to test the sample messages.</string>
+    <string name="demo_reply_hello">Hey! 💗 Want to try the controls? Long-press a message or swipe right to reply.</string>
+    <string name="demo_seed_night_report">**This morning**\n\n- [x] Sort the inbox\n- [x] Check the backup\n- [ ] Review the weekly recap</string>
+    <string name="demo_seed_sent">Here’s a little chart you can try.\n\n```html-preview\n&lt;style&gt;button{background:var(--accent);color:var(--accent-foreground);border:none;padding:8px 16px;border-radius:20px}progress{display:block;width:100%;margin:12px 0;accent-color:var(--accent)}&lt;/style&gt;&lt;strong id=\'score\'&gt;2 of 3 tasks done&lt;/strong&gt;&lt;progress max=\'3\' value=\'2\'&gt;&lt;/progress&gt;&lt;button&gt;Finish last task&lt;/button&gt;&lt;script&gt;let p=document.querySelector(\'progress\'), b=document.querySelector(\'button\');b.onclick=()=&gt;{p.value=p.value==2?3:2;document.getElementById(\'score\').textContent=p.value+\' of 3 tasks done\';b.textContent=p.value==3?\'Reset\':\'Finish last task\'}&lt;/script&gt;\n```</string>
+</resources>

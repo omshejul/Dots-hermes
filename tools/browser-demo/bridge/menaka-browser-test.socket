@@ -1,0 +1,11 @@
+[Unit]
+Description=Menaka Test browser viewer for Caddy
+
+[Socket]
+ListenStream=/run/menaka-browser-test.sock
+SocketUser=caddy
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
