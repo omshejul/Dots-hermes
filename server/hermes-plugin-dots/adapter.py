@@ -1136,6 +1136,8 @@ class DotsAdapter(BasePlatformAdapter):
         self._end_work()
         if getattr(self, "_work_loop", None):
             self._work_loop.cancel()
+        if getattr(self, "_manual_browser", None) is not None:
+            await self._manual_browser.close(code=1001)
         if getattr(self, "_live_browser", None):
             await self._live_browser.shutdown()
             self._live_browser = None
@@ -1218,6 +1220,23 @@ class DotsAdapter(BasePlatformAdapter):
                 return web.json_response({"type": "error", "code": "unauthorized"}, status=401)
         else:
             web_session = self._web_tokens.check(web_token)
+        # A private tab never joins broadcasts, enters chat history or claims an agent job.
+        if request.headers.get("X-Menaka-Browser") == "1":
+            if (web_token is not None or origin is not None or not getattr(self, "_live_browser", None)
+                    or request.headers.get("X-Menaka-Agent") != self._agent_id):
+                return web.Response(status=403)
+            if getattr(self, "_manual_browser", None) is not None:
+                return web.Response(status=409)
+            from .delegation import manual_browser
+            ws = web.WebSocketResponse(heartbeat=45, timeout=3, max_msg_size=16384, compress=False)
+            self._manual_browser = ws
+            try:
+                await ws.prepare(request)
+                await ws.send_json({"type": "browser_ready"})
+                await manual_browser(ws)
+            finally:
+                self._manual_browser = None
+            return ws
         # Dictation has its own authenticated audio socket. Never join chat broadcasts
         # or count a recording as the owner reading a conversation.
         if request.headers.get("X-Menaka-Voice") == "1":

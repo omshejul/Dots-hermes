@@ -711,8 +711,10 @@ async def _browser_request(socket, path, body=None):
     if not route.is_socket():
         return None
     try:
+        # Initial navigation can take 22 seconds. Live controls keep their short deadlines.
+        timeout = 35 if path == "/navigate" else 1 if body is None else 4
         connector = aiohttp.UnixConnector(path=str(route), force_close=True)
-        async with aiohttp.ClientSession(connector=connector, timeout=aiohttp.ClientTimeout(total=1 if body is None else 4)) as client:
+        async with aiohttp.ClientSession(connector=connector, timeout=aiohttp.ClientTimeout(total=timeout)) as client:
             async with client.request("GET" if body is None else "POST", "http://localhost" + path,
                                       json=body, allow_redirects=False) as response:
                 if response.status != 200:
@@ -979,3 +981,96 @@ class LiveBrowser:
             elif action in ("take", "release", "viewport") or reply.get("epoch") != self.state["epoch"]:
                 self.frame = None
                 await self._watch()
+
+
+class ManualTab(LiveBrowser):
+    """One owner-initiated work tab, separate from every assignment and other viewer."""
+
+    def __init__(self, ws):
+        from types import SimpleNamespace
+        super().__init__(SimpleNamespace(a=self))
+        self._clients = {ws: dict(native=True, browser_live=True, foreground=True)}
+        self.job = uuid.uuid4().hex
+        self.ident = None
+
+    def _jobs(self):
+        return {self.job: "work_browser"}
+
+    async def _push(self, frame, ws):
+        await ws.send_json(frame)
+
+    async def _tabs(self, jobs):
+        async for tab, row in super()._tabs(jobs):
+            if tab[2] == self.ident:
+                yield tab, row
+
+    async def open(self, url):
+        # The Mac relay serializes requests. Never stall another viewer with navigation.
+        if (await _browser_request("browser.sock", "/live") or {}).get("tabs") != []:
+            raise ConnectionError
+        reply = await _browser_request("browser.sock", "/navigate", dict(url=url, job=self.job, newTab=True))
+        ident = (reply or {}).get("tabId")
+        if not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f-]{36}", ident):
+            raise ConnectionError
+        self.ident = ident
+        await self._poll()
+        if not self.tab:
+            raise ConnectionError
+        self.start()
+
+    async def shutdown(self):
+        self._clients.clear()
+        try:
+            await super().shutdown()
+        finally:
+            if self.ident:
+                await _browser_request("browser.sock", f"/tabs/{self.ident}/close", {})
+
+
+async def manual_browser(ws):
+    """Receive only a destination followed by the normal phone viewer controls."""
+    from aiohttp import ClientError, WSMsgType
+
+    async def read(timeout):
+        frame = await asyncio.wait_for(ws.receive(), timeout)
+        if frame.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED, WSMsgType.ERROR):
+            return None
+        if frame.type != WSMsgType.TEXT or not isinstance(data := frame.json(), dict):
+            raise ValueError
+        return data
+
+    tab = ManualTab(ws)
+    try:
+        first = await read(10)
+        if first is None:
+            return
+        url = first.get("url")
+        if (first != dict(type="open", url=url) or not isinstance(url, str) or not 1 <= len(url) <= 4096
+                or not url.startswith("https://") or re.search(r"[\s\\\x00-\x1f]", url)):
+            raise ValueError
+        target = urlsplit(url)
+        if not target.hostname or target.username is not None or target.port not in (None, 443):
+            raise ValueError
+        # The relay also checks public DNS and redirects. Let navigation return its tab ID
+        # before cleanup even if the phone disconnects mid-request.
+        opening = asyncio.create_task(tab.open(url))
+        try:
+            await asyncio.shield(opening)
+        except asyncio.CancelledError:
+            await asyncio.gather(opening, return_exceptions=True)
+            raise
+        while (frame := await read(300)) is not None:
+            if frame.get("type") not in ("browser_watch", "browser_input"):
+                raise ValueError
+            await tab.receive(ws, frame)
+    except (ValueError, RecursionError):
+        await ws.close(code=1008)
+    except (ClientError, OSError, TimeoutError):
+        await ws.close(code=1013)
+    finally:
+        cleanup = asyncio.create_task(tab.shutdown())
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            await cleanup
+            raise

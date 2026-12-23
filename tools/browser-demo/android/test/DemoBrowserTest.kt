@@ -2,6 +2,8 @@ package app.dotshermes
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import app.dotshermes.data.gateway.ManualBrowser
+import app.dotshermes.data.gateway.site
 import app.dotshermes.data.model.ConnectionState
 import app.dotshermes.data.model.ScreenInput
 import kotlinx.coroutines.flow.first
@@ -42,6 +44,11 @@ class DemoBrowserTest {
         ui.waitUntil(15000) { (repo.connection.value as? ConnectionState.Connected)?.demo == true }
         ui.waitUntil(10000) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
         ui.onNode(hasSetTextAction()).performTextInput("hello")
+        ui.onNodeWithContentDescription("Attachments and settings").performClick()
+        ui.onNodeWithText("Browser").performScrollTo().performClick()
+        ui.onNodeWithText("Website").assertIsDisplayed()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.onNode(hasSetTextAction()).assertTextContains("hello")
         ui.onNodeWithContentDescription("Send").performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithText("Long-press", substring = true).fetchSemanticsNodes().isNotEmpty() }
         assertTrue(repo.isDemo && AppContainer.agents.store.agents.value.isEmpty())
@@ -76,13 +83,13 @@ class DemoBrowserTest {
             }))
             server.start()
             val target = "https://www.wikipedia.org/"
-            val refused = DemoBrowser(target)
-            val live = DemoBrowser(target)
+            val refused = ManualBrowser(target)
+            val live = ManualBrowser(target)
             try {
                 runBlocking {
-                    refused.open(ui.activity, sockets)
+                    refused.open(demoRequest(ui.activity), sockets)
                     withTimeout(5000) { refused.failure.first { it != null } }
-                    live.open(ui.activity, sockets)
+                    live.open(demoRequest(ui.activity), sockets)
                 }
                 val (socket, open) = next("open")
                 val first = server.takeRequest()

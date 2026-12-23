@@ -58,6 +58,7 @@ internal fun ComposerMenu(
     onAttach: (Uri) -> Unit,
     onAlbum: (List<Uri>) -> Unit,
     onCamera: (() -> Unit)?,
+    onBrowser: (() -> Unit)? = null,
 ) {
     val tick = rememberChatTick()
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
@@ -144,6 +145,7 @@ internal fun ComposerMenu(
                     Action(Icons.Outlined.AttachFile, if (zenSettings != null) "Files" else stringResource(R.string.attach_file)) {
                         files.launch(arrayOf("*/*"))
                     }
+                    if (onBrowser != null) Action(Icons.Outlined.Language, stringResource(R.string.activity_browser), onBrowser)
                     if (zenSettings != null) {
                         Action(Icons.Outlined.Settings, "Settings", zenSettings)
                     } else {

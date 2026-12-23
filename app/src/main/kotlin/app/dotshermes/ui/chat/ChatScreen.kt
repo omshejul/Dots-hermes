@@ -209,6 +209,7 @@ fun ChatScreen(
     onUpdate: () -> Unit = {},
     onReport: ((ChatMessage) -> Unit)? = null,
     onWatchBrowser: (() -> Unit)? = null,
+    onOpenBrowser: (() -> Unit)? = null,
 ) {
     val palette = LocalDotPalette.current
     val context = LocalContext.current
@@ -332,6 +333,7 @@ fun ChatScreen(
         return state.speakerLooks[id] ?: DotAppearance(name = message.speakerName ?: "Dot", palette = DotPalettes.Sky, species = DotSpecies.Nuage)
     }
 
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val inputFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     fun beginReply(source: ChatMessage) {
@@ -787,6 +789,9 @@ fun ChatScreen(
             onOpenRoom = if (state.roomCandidates.isNotEmpty() && reply?.contains('\n') != true) ({ roomSheetOpen = true }) else null,
             onSend = ::submit,
             onAttach = ::attach,
+            onBrowser = onOpenBrowser?.takeUnless { phase == DictationPhase.Recording || phase == DictationPhase.Finishing }?.let {
+                { focusManager.clearFocus(); it() }
+            },
             onCamera = takePhoto.takeUnless { phase == DictationPhase.Recording || phase == DictationPhase.Finishing },
             onAlbum = { uris ->
                 val id = agent

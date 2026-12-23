@@ -58,6 +58,9 @@ import app.dotshermes.ui.chat.AttachmentControls
 import app.dotshermes.ui.activity.ActivitySheet
 import app.dotshermes.ui.screen.ScreenViewer
 import app.dotshermes.ui.screen.LiveBrowserViewer
+import app.dotshermes.ui.screen.BrowserDialog
+import app.dotshermes.data.gateway.browserRequest
+import okhttp3.Request
 import app.dotshermes.ui.connect.ConnectScreen
 import app.dotshermes.ui.agents.AgentMenu
 import app.dotshermes.ui.webpair.WebPairScreen
@@ -105,6 +108,7 @@ fun HermesApp(
     viewModel: HermesViewModel = viewModel {
         HermesViewModel(AppContainer.chatRepository, AppContainer.agents, AppContainer.voiceRecorder, AppContainer.voicePlayer, AppContainer.attachments)
     },
+    demoBrowser: (suspend () -> Request?)? = null,
 ) {
     val connection by viewModel.connection.collectAsStateWithLifecycle()
     val appearance by viewModel.appearance.collectAsStateWithLifecycle()
@@ -178,6 +182,13 @@ fun HermesApp(
     val watchBrowser: (() -> Unit)? = if (browserPage != null) {
         { activityOpen = false; liveOpen = true }
     } else null
+    val openTab: (suspend () -> Request?)? = when {
+        demo && activeChat == MAIN_CHAT && chat.room.isEmpty() -> demoBrowser
+        supportLink?.remoteId != null -> ({ browserRequest(supportLink) })
+        else -> null
+    }
+    var manualOpen by remember(supportLink, activeChat, demo, requested) { mutableStateOf(false) }
+    val viewing = liveOpen || manualOpen
     var secretsOpen by remember(supportLink) { mutableStateOf(false) }
     var supportOpen by remember(supportLink) { mutableStateOf(false) }
     var selectedMessage by remember(supportLink) { mutableStateOf<ChatMessage?>(null) }
@@ -189,9 +200,9 @@ fun HermesApp(
             DeviceAccess(context, link.id).needsReview())
     }
     val showSetup = (needsSetup || review) && allowDeviceSetup && !demo && !addingAgent && !recordingActive &&
-        !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen && !liveOpen && !webPairOpen &&
+        !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen && !viewing && !webPairOpen &&
         !webSessionsOpen && placeInput == null
-    val showUpdate = !liveOpen && !showSetup && updateState.shouldPrompt(deferredVersion, recordingActive)
+    val showUpdate = !viewing && !showSetup && updateState.shouldPrompt(deferredVersion, recordingActive)
     // Retour des réglages « sources inconnues » : si l'accord est donné, l'installation reprend seule.
     val waiting = updateState as? UpdateState.NeedsPermission
     LifecycleResumeEffect(waiting, recordingActive) {
@@ -206,7 +217,7 @@ fun HermesApp(
     // Statistiques d'usage : l'écran au premier plan (le plus haut des panneaux ouverts).
     val analyticsScreen = when {
         webPairOpen -> "web_pair"
-        screenOpen || liveOpen -> "live_screen"
+        screenOpen || viewing -> "live_screen"
         activityOpen -> "activity"
         webSessionsOpen -> "web_sessions"
         agentSheetOpen -> if (creatingDot || look.subDot != null) "dot_editor" else "agent_settings"
@@ -236,7 +247,7 @@ fun HermesApp(
                     chatLoaded = transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
                         !transition.isRunning && showChat,
                     chatUnread = unread[activeChat] ?: 0,
-                    canRead = !demo && !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen && !liveOpen &&
+                    canRead = !demo && !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen && !viewing &&
                         !webPairOpen && !webSessionsOpen && placeInput == null && !showUpdate && !showSetup,
                     updateState = if (showUpdate || recordingActive) UpdateState.Idle else updateState,
                     onUpdate = onUpdate,
@@ -268,6 +279,7 @@ fun HermesApp(
                     screen = screen,
                     browsing = browsing,
                     onWatchBrowser = watchBrowser,
+                    onOpenBrowser = watchBrowser ?: if (openTab != null) ({ manualOpen = true }) else null,
                     onLoadOlder = viewModel::loadOlder,
                     otherUnread = unread.filterKeys { it != activeChat }.values.sum(),
                     onOpenAgents = if (!demo && agentList.size > 1) ({ agentMenuOpen = true }) else null,
@@ -337,7 +349,7 @@ fun HermesApp(
         draft?.let { request ->
             if (request.agent == activeAgent && activeChat == app.dotshermes.data.model.MAIN_CHAT &&
                 (connection as? ConnectionState.Connected)?.online == true && !demo && !addingAgent &&
-                !agentSheetOpen && !activityOpen && !screenOpen && !liveOpen && !showSetup && !showUpdate &&
+                !agentSheetOpen && !activityOpen && !screenOpen && !viewing && !showSetup && !showUpdate &&
                 screenshot == null && remotePlace == null && !agentMenuOpen && !webPairOpen && !webSessionsOpen) {
                 key(request) { app.dotshermes.device.DraftPrompt(request) }
             } else LaunchedEffect(request) { request.cancel() }
@@ -382,6 +394,9 @@ fun HermesApp(
             )
         }
 
+        if (manualOpen && openTab != null) {
+            BrowserDialog(openTab) { manualOpen = false }
+        }
         if (liveOpen && browser != null && browserPage != null) {
             LiveBrowserViewer(browser, browserPage.session, chat.agentName) { liveOpen = false }
         }
@@ -468,7 +483,7 @@ fun HermesApp(
         val secret by app.dotshermes.device.SecretPrompt.pending.collectAsStateWithLifecycle()
         val prompt = secret
         val canEnter = supportLink != null && !addingAgent && !recordingActive && !agentMenuOpen &&
-            !supportOpen && !activityOpen && !screenOpen && !liveOpen && !showSetup && !showUpdate &&
+            !supportOpen && !activityOpen && !screenOpen && !viewing && !showSetup && !showUpdate &&
             screenshot == null && remotePlace == null && draft == null && !webPairOpen && !webSessionsOpen
         if (prompt != null && (!canEnter || agentSheetOpen || secretsOpen || prompt.agent != activeAgent || !prompt.current())) {
             LaunchedEffect(prompt) { prompt.close(true) }

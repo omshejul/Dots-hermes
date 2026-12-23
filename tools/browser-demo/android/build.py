@@ -64,7 +64,7 @@ def main():
     if Path("app/google-services.json").exists():
         sys.exit("Use a clean checkout without Firebase configuration.")
     env = dict(os.environ, DEFAULT_GATEWAY_URL="demo", MENAKA_INVITE="", UPDATE_REPO="", MENAKA_MAPS_KEY="",
-               MENAKA_DEMO_DIR=str(demo), VERSION_NAME="0.3.84-demo.3", VERSION_CODE="384")
+               MENAKA_DEMO_DIR=str(demo), VERSION_NAME="0.3.85-demo.4", VERSION_CODE="385")
     env.setdefault("JAVA_HOME", "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home")
     env.setdefault("ANDROID_HOME", str(home / "Library/Android/sdk"))
     if sys.argv[1] == "release":
@@ -80,7 +80,7 @@ def main():
     else:
         env["MENAKA_BROWSER_TEST_TOKEN"] = "0" * 64
         env.pop("SIGNING_KEYSTORE", None)
-        tasks = [":app:testDebugUnitTest", "--tests", "*DemoBrowserTest",
+        tasks = [":app:testDebugUnitTest", "--tests", "*DemoBrowserTest", "--tests", "*BrowserLauncherTest",
                  "--tests", "*LiveBrowserClientTest", "--tests", "*LiveBrowserUiTest"]
     with (home / ".codex/menaka-gradle.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
