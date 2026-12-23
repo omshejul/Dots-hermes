@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -61,6 +60,10 @@ internal fun AttachmentViewer(
                 if (entry.isNotEmpty()) IconButton(onClick = ::back) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Up one level", tint = Ink.Primary)
                 }
+                if (entry.endsWith('/')) FileFolderIcon("Folder")
+                else if (entry.isEmpty()) FileTypeIcon(name, mime)
+                else FileTypeIcon(entry.substringAfterLast('/'))
+                Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     val item = entry.trimEnd('/').substringAfterLast('/')
                     Text(item.ifEmpty { name }, color = Ink.Primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -216,9 +219,8 @@ internal fun FileEntryRow(name: String, directory: Boolean, onOpen: () -> Unit) 
         .heightIn(min = 52.dp).padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Icon(if (directory) Icons.Rounded.Folder else fileIcon("", name),
-            if (directory) "Folder" else "File",
-            tint = if (directory) MaterialTheme.colorScheme.secondary else Ink.Secondary)
+        if (directory) FileFolderIcon("Folder")
+        else FileTypeIcon(name, modifier = Modifier.size(24.dp), description = "File")
         Text(name, Modifier.weight(1f), color = Ink.Primary, maxLines = 2,
             overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
         if (directory) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Ink.Secondary)
@@ -229,7 +231,7 @@ internal fun FileEntryRow(name: String, directory: Boolean, onOpen: () -> Unit) 
 private fun CannotPreview(name: String, mime: String, external: Boolean) {
     Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(fileIcon(mime, name), null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.secondary)
+        FileTypeIcon(name, mime, Modifier.size(40.dp))
         Text("Preview unavailable", color = Ink.Primary, style = MaterialTheme.typography.titleMedium)
         if (external) Text("Try opening this file in another app.", color = Ink.Secondary)
     }

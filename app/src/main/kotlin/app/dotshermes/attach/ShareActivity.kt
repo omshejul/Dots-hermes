@@ -26,7 +26,7 @@ import app.dotshermes.AppContainer
 import app.dotshermes.places.ReminderEditor
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.chat.AttachmentViewer
-import app.dotshermes.ui.chat.fileIcon
+import app.dotshermes.ui.chat.FileTypeIcon
 import app.dotshermes.ui.chat.rememberChatTick
 import app.dotshermes.ui.displayName
 import app.dotshermes.ui.theme.DotsTheme
@@ -114,7 +114,7 @@ private fun SharedFile(file: ImportedFile, enabled: Boolean, open: () -> Unit) {
         .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         val icon = Modifier.size(48.dp).clip(RoundedCornerShape(12.dp))
         thumbnail?.let { Image(it, null, icon, contentScale = ContentScale.Crop) }
-            ?: Icon(fileIcon(file.mime, file.name), null, icon.padding(10.dp), tint = MaterialTheme.colorScheme.secondary)
+            ?: FileTypeIcon(file.name, file.mime, icon.padding(10.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(file.name, style = MaterialTheme.typography.labelLarge)

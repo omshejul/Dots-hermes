@@ -1,10 +1,13 @@
 package app.dotshermes.ui.chat
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import app.dotshermes.AppContainer
+import app.dotshermes.R
 import app.dotshermes.data.model.MessageContent
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.theme.DotsTheme
@@ -21,6 +24,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w360dp-h780dp-mdpi")
@@ -34,6 +39,55 @@ class AttachmentViewerTest {
 
     private fun waitFor(text: String) {
         ui.waitUntil(5000) { ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun usesT3NamesAndCompoundExtensionsAndFallsBackForPhoneFiles() {
+        assertEquals(R.drawable.pierre_markdown, t3FileIcon("topics/plans/SHOW.MD"))
+        assertEquals(R.drawable.pierre_agents, t3FileIcon("AGENTS.md"))
+        assertEquals(R.drawable.pierre_typescript_test, t3FileIcon("card.test.tsx:25:2"))
+        assertEquals(R.drawable.pierre_table, t3FileIcon("sales.tsv"))
+        assertEquals(R.drawable.pierre_typescript, t3FileIcon("tsconfig.build.json"))
+        assertEquals(R.drawable.pierre_npm, t3FileIcon("package.json"))
+        assertEquals(R.drawable.pierre_zip, t3FileIcon("assets.ZIP"))
+        assertEquals(R.drawable.pierre_video, t3FileIcon("show.MOV"))
+        assertEquals(null, t3FileIcon("unknown"))
+        assertEquals("audio", attachmentFormat("clip", "audio/ogg"))
+        assertEquals("md", attachmentFormat("schedule", "text/markdown; charset=utf-8"))
+        assertEquals("pdf", attachmentFormat("proposal.PDF", "application/octet-stream"))
+        assertEquals("xlsx", attachmentFormat("Expenses", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun archiveShowsDifferentIconsAndCanOpenAMarkdownEntry() {
+        val file = folder.newFile("Exhibition.zip")
+        ZipOutputStream(file.outputStream()).use { out ->
+            for (path in listOf("Photos/cover.jpg", "Brief.md", "Budget.xlsx", "Checklist.csv", "Details.docx",
+                "Floor plan.pdf", "Interview.m4a", "Invitation.png", "Layout.json", "Slides.pptx", "Walkthrough.mp4")) {
+                out.putNextEntry(ZipEntry(path))
+                if (path == "Brief.md") out.write("# Exhibition".toByteArray())
+                out.closeEntry()
+            }
+        }
+        ui.setContent {
+            DotsTheme(DotAppearance().palette, dark = false) {
+                AttachmentViewer(file, file.name, "application/zip", external = {}, close = {})
+            }
+        }
+        waitFor("Brief.md")
+        ui.onNodeWithText("Photos").assertIsDisplayed()
+        System.getenv("MENAKA_MEMORY_RENDER_DIR")?.takeIf { it.isNotBlank() }?.let { directory ->
+            val image = ui.runOnIdle {
+                val view = ShadowDialog.getLatestDialog().window!!.decorView
+                Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+            }
+            File(directory).apply { mkdirs() }.resolve("archive.png").outputStream().use {
+                image.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
+        ui.onNodeWithText("Brief.md").performClick()
+        waitFor("Exhibition")
+        ui.onNodeWithText("Source").performClick()
+        ui.onNodeWithText("# Exhibition").assertIsDisplayed()
     }
 
     @Test fun browseZipAndReturnOneLevelAtATime() {

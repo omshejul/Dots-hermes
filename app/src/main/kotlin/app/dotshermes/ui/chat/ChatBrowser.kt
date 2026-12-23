@@ -16,7 +16,6 @@ import app.dotshermes.data.gateway.SearchResults
 import app.dotshermes.ui.theme.readableAccent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -274,11 +273,7 @@ private fun MediaResult(
             val image = bitmap
             val label = file?.name ?: "Voice message"
             if (image != null) Image(image, label, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            else Icon(when {
-                file?.isImage == true -> Icons.Rounded.Image
-                file?.mime?.startsWith("video/") == true -> Icons.Rounded.Movie
-                else -> Icons.Rounded.MusicNote
-            }, label, Modifier.size(36.dp), tint = Ink.Primary)
+            else FileTypeIcon(label, file?.mime ?: "audio/ogg", Modifier.size(36.dp), label)
             if (loading) CircularProgressIndicator(Modifier.size(28.dp))
         }
         Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -317,8 +312,12 @@ private fun SearchResult(
     Row(Modifier.fillMaxWidth().combinedClickable(onClickLabel = if (canOpen) "Open" else "Show in chat",
         onLongClick = hold, onClick = activate)
         .padding(start = 6.dp, top = 9.dp, bottom = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (canOpen) Icon(if (hit.url != null) Icons.Rounded.Link else Icons.AutoMirrored.Rounded.InsertDriveFile,
-            null, Modifier.padding(end = 10.dp), tint = Ink.Primary)
+        if (canOpen) {
+            if (hit.url != null) Icon(Icons.Rounded.Link, null, Modifier.padding(end = 10.dp), tint = Ink.Primary)
+            else message.attachmentInfo?.let { (name, mime) ->
+                FileTypeIcon(name, mime, Modifier.padding(end = 10.dp).size(22.dp))
+            }
+        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("$label$who · ${formatDate(message.sentAt, "dMMMyjm")}",
                 color = if (source) LocalDotPalette.current.base.readableAccent(Ink.dark) else Ink.Secondary, maxLines = 1,

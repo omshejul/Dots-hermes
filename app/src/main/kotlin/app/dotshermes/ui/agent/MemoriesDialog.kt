@@ -12,7 +12,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,6 +34,8 @@ import app.dotshermes.data.gateway.MemoryEntry
 import app.dotshermes.data.gateway.MemoryFiles
 import app.dotshermes.data.gateway.MemoryPage
 import app.dotshermes.ui.chat.FileEntryRow
+import app.dotshermes.ui.chat.FileFolderIcon
+import app.dotshermes.ui.chat.FileTypeIcon
 import app.dotshermes.ui.chat.ReadOnlyDocument
 import app.dotshermes.ui.components.Hairline
 import app.dotshermes.ui.theme.Ink
@@ -68,6 +69,10 @@ internal fun MemoriesDialog(files: MemoryFiles, online: Boolean, close: () -> Un
                     verticalAlignment = Alignment.CenterVertically) {
                     if (path.isNotEmpty()) IconButton(onClick = ::up) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Up one level", tint = Ink.Primary)
+                    }
+                    if (note) {
+                        FileTypeIcon(path, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(6.dp))
                     }
                     Text(if (note) path.substringAfterLast('/') else "Memories",
                         Modifier.weight(1f).padding(start = if (path.isEmpty()) 12.dp else 2.dp)
@@ -104,7 +109,7 @@ private fun MemoryPath(folder: String, note: Boolean, open: (String) -> Unit) {
     Row(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = { open("") }) {
-            Icon(Icons.Rounded.FolderOpen, "All memories", Modifier.size(22.dp), tint = accent)
+            FileFolderIcon("All memories")
         }
         val parts = folder.split('/').filter { it.isNotEmpty() }
         for ((i, part) in parts.withIndex()) {

@@ -15,15 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.InsertDriveFile
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,7 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -152,13 +143,13 @@ fun FileBubble(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(if (fromUser) ink.copy(alpha = 0.18f) else palette.light),
+                    Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Ink.Surface),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (loading) {
-                        CircularProgressIndicator(Modifier.size(18.dp), color = if (fromUser) ink else palette.base, strokeWidth = 2.dp)
+                        CircularProgressIndicator(Modifier.size(18.dp), color = palette.base, strokeWidth = 2.dp)
                     } else {
-                        Icon(fileIcon(attachment.mime, attachment.name), null, tint = if (fromUser) ink else palette.deep, modifier = Modifier.size(22.dp))
+                        FileTypeIcon(attachment.name, attachment.mime)
                     }
                 }
                 Spacer(Modifier.width(12.dp))
@@ -199,16 +190,6 @@ fun FileBubble(
             else Spacer(Modifier.height(7.dp))
         }
     }
-}
-
-internal fun fileIcon(mime: String, name: String): ImageVector = when {
-    mime == "application/pdf" || name.endsWith(".pdf", true) -> Icons.Rounded.PictureAsPdf
-    mime.startsWith("image/") -> Icons.Rounded.Image
-    mime.startsWith("video/") -> Icons.Rounded.Movie
-    mime.startsWith("audio/") -> Icons.Rounded.MusicNote
-    mime.startsWith("text/") || name.substringAfterLast('.', "").lowercase() in
-        officeExtensions + listOf("md", "markdown", "txt", "csv", "tsv", "json") -> Icons.Rounded.Description
-    else -> Icons.Rounded.InsertDriveFile
 }
 
 private fun typeLabel(mime: String, name: String): String =
