@@ -3,5 +3,7 @@
     <string name="html_zoom_in">Agrandir</string>
     <string name="html_zoom_out">Réduire</string>
     <string name="html_unavailable">Aperçu indisponible</string>
-    <string name="html_copy_failed">Impossible de copier l’image. Réessayez.</string>
+    <string name="html_share">Partager en tant qu’image</string>
+    <string name="html_share_failed">Impossible de partager l’image. Réessayez.</string>
+    <string name="html_text_unavailable">Aucun texte à copier sur cette carte.</string>
 </resources>

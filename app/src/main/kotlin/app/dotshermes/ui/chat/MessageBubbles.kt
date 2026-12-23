@@ -383,12 +383,12 @@ private fun TextBubble(
     }
 
     var bounds by remember { mutableStateOf(Rect.Zero) }
-    var copyCard by remember(message.id) { mutableStateOf<CardCopy?>(null) }
+    var shareCard by remember(message.id) { mutableStateOf<CardShare?>(null) }
     val fullScreen = remember(message.id, html) { mutableStateOf(false) }
     fun openTarget(link: String?) {
-        // A failed automatic preview must never silently copy its source for WhatsApp.
-        val image = if (html) suspend { checkNotNull(copyCard).invoke() } else null
-        val expand = if (html && copyCard != null) ({ fullScreen.value = true }) else null
+        // Never share HTML source when the renderer is unavailable.
+        val image = if (html) suspend { checkNotNull(shareCard).invoke() } else null
+        val expand = if (html && shareCard != null) ({ fullScreen.value = true }) else null
         onMenu(MessageTarget(message, text, bounds, image, expand, link))
     }
     fun openMenu() = openTarget(null)
@@ -457,7 +457,7 @@ private fun TextBubble(
                         fromUser && caption.isEmpty() -> Unit
                         literal -> Text(body, style = MaterialTheme.typography.bodyLarge, color = ink)
                         blocks != null && html -> CompositionLocalProvider(
-                            LocalCardMenu provides CardMenu(::openMenu, fullScreen) { copyCard = it },
+                            LocalCardMenu provides CardMenu(::openMenu, fullScreen) { shareCard = it },
                         ) { MarkdownText(blocks, colors, message.id) }
                         blocks != null && !collapsed -> MarkdownText(blocks, colors, message.id)
                         else -> {
@@ -474,9 +474,9 @@ private fun TextBubble(
                         style = MaterialTheme.typography.labelLarge, color = if (fromUser) ink else palette.deep,
                         modifier = Modifier.clickable { pending = !expanded; expanded = !expanded }.padding(top = 10.dp, bottom = 4.dp, end = 12.dp))
                 }
-                if (html && copyCard != null) HtmlFooter(footer, avoidJump) { fullScreen.value = true }
+                if (html && shareCard != null) HtmlFooter(footer, avoidJump) { fullScreen.value = true }
             }
-            if (!html || copyCard == null) BubbleFooter(footer, Modifier.padding(horizontal = 14.dp))
+            if (!html || shareCard == null) BubbleFooter(footer, Modifier.padding(horizontal = 14.dp))
         }
         if (reactions.isNotEmpty()) ReactionBadge(reactions)
     }

@@ -45,8 +45,8 @@ import app.dotshermes.ui.theme.Ink
 import kotlinx.coroutines.delay
 
 // Only the rendered inline frame in a chat bubble participates in message actions.
-internal typealias CardCopy = suspend () -> Unit
-internal class CardMenu(val open: () -> Unit, val expanded: MutableState<Boolean>, val bind: (CardCopy?) -> Unit)
+internal typealias CardShare = suspend () -> android.net.Uri
+internal class CardMenu(val open: () -> Unit, val expanded: MutableState<Boolean>, val bind: (CardShare?) -> Unit)
 internal val LocalCardMenu = compositionLocalOf<CardMenu?> { null }
 
 // WebView does not handle navigation, downloads, file selection or permission prompts for previews.
@@ -141,7 +141,7 @@ internal fun HtmlFrame(document: String, onFailure: () -> Unit, zoom: Int? = nul
                             menu?.open()
                             true
                         }
-                        card.bind { view.copyCardImage(checkNotNull(measured), Ink.AgentBubble.toArgb()) }
+                        card.bind { view.captureCardImage(checkNotNull(measured), Ink.AgentBubble.toArgb()) }
                     }
                     view.loadDataWithBaseURL(null, document, "text/html", "utf-8", null)
                     browser = view

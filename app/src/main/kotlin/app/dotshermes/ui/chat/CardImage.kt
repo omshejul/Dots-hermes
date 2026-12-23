@@ -1,10 +1,9 @@
 package app.dotshermes.ui.chat
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.net.Uri
 import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.core.content.FileProvider
@@ -23,7 +22,7 @@ import kotlin.math.sqrt
 // The inline holder is capped, and scrolling happens inside a 100vh sandboxed iframe.
 // Enlarge only its WebView while the message is hidden behind the menu. This also
 // captures the live page without loading a second copy or running its scripts again.
-internal suspend fun WebView.copyCardImage(cssHeight: Int, background: Int) {
+internal suspend fun WebView.captureCardImage(cssHeight: Int, background: Int): Uri {
     check(isAttachedToWindow && width > 0 && cssHeight in MIN_HTML_HEIGHT until MAX_HTML_HEIGHT)
     val fullHeight = ceil(cssHeight * resources.displayMetrics.density).toInt()
     val original = layoutParams
@@ -35,8 +34,8 @@ internal suspend fun WebView.copyCardImage(cssHeight: Int, background: Int) {
     } finally {
         if (isAttachedToWindow) layoutParams = original
     }
-    try {
-        bitmap.copyCardPng(context)
+    return try {
+        bitmap.writeCardPng(context)
     } finally {
         bitmap.recycle()
     }
@@ -77,22 +76,17 @@ internal fun Bitmap.hasContent(): Boolean {
     return false
 }
 
-internal suspend fun Bitmap.copyCardPng(context: Context) = withContext(Dispatchers.IO) {
+internal suspend fun Bitmap.writeCardPng(context: Context): Uri = withContext(Dispatchers.IO) {
     check(hasContent())
     val dir = File(context.cacheDir, "cards").apply { mkdirs() }
     val file = File(dir, "${UUID.randomUUID()}.png")
-    var copied = false
-    try {
+    val uri = try {
         file.outputStream().use { check(compress(Bitmap.CompressFormat.PNG, 100, it)) }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-        // Android grants read access to the receiving app when it takes the clip.
-        val clip = ClipData.newUri(context.contentResolver, "Image", uri)
-        check(clip.description.hasMimeType("image/png"))
         ensureActive()
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-        copied = true
-    } finally {
-        if (!copied) file.delete()
+        FileProvider.getUriForFile(context, "${context.packageName}.files", file, "Menaka.png")
+    } catch (e: Exception) {
+        file.delete()
+        throw e
     }
     // Keep recent copies for readers still opening them. Never prune on failure.
     val cutoff = System.currentTimeMillis() - 86_400_000L
@@ -100,4 +94,5 @@ internal suspend fun Bitmap.copyCardPng(context: Context) = withContext(Dispatch
         .sortedByDescending { it.lastModified() }.forEachIndexed { i, old ->
             if (i >= 2 || old.lastModified() < cutoff) old.delete()
         }
+    uri
 }

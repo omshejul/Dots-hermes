@@ -3,6 +3,7 @@ package app.dotshermes.ui.chat
 import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
+import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -92,11 +93,7 @@ internal fun rememberChatExport(controls: AttachmentControls?): ExportAttachment
                         }
                         ExportAction.Share -> {
                             val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file, name)
-                            val send = Intent(Intent.ACTION_SEND).setType(mime)
-                                .putExtra(Intent.EXTRA_STREAM, uri)
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            send.clipData = ClipData.newRawUri(name, uri)
-                            context.startActivity(Intent.createChooser(send, null))
+                            context.startActivity(shareFileIntent(uri, mime, name))
                         }
                     }
                 } catch (e: CancellationException) {
@@ -113,4 +110,12 @@ internal fun rememberChatExport(controls: AttachmentControls?): ExportAttachment
             job.start()
         }
     }
+}
+
+internal fun shareFileIntent(uri: Uri, mime: String, name: String): Intent {
+    val send = Intent(Intent.ACTION_SEND).setType(mime)
+        .putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    send.clipData = ClipData.newRawUri(name, uri)
+    return Intent.createChooser(send, null)
 }

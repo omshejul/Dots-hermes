@@ -269,8 +269,12 @@ internal fun AnnotatedString.trimLines(): AnnotatedString =
 
 internal fun List<MdBlock>.hasHtmlPreview(): Boolean = any { it is MdBlock.Code && it.isHtml }
 
-internal fun whatsAppText(text: String): String =
-    DocumentReader(text, colors = null, isFinal = true).read().whatsApp().ifBlank { text }
+internal fun whatsAppText(text: String): String {
+    val blocks = DocumentReader(text, colors = null, isFinal = true).read()
+    // Export just the card, like Share as image. Exclude the rest of the conversation.
+    val card = blocks.filterIsInstance<MdBlock.Code>().firstOrNull { it.isHtml }
+    return if (card != null) cardWhatsAppText(card.code) else blocks.whatsApp().ifBlank { text }
+}
 
 private fun List<MdBlock>.whatsApp(): String = filterNot { it is MdBlock.Rule }.joinToString("\n\n") { block ->
     when (block) {

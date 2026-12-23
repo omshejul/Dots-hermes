@@ -3,5 +3,7 @@
     <string name="html_zoom_in">Zoom in</string>
     <string name="html_zoom_out">Zoom out</string>
     <string name="html_unavailable">Preview unavailable</string>
-    <string name="html_copy_failed">Couldn’t copy the image. Please try again.</string>
+    <string name="html_share">Share as image</string>
+    <string name="html_share_failed">Couldn’t share the image. Please try again.</string>
+    <string name="html_text_unavailable">No text to copy from this card.</string>
 </resources>

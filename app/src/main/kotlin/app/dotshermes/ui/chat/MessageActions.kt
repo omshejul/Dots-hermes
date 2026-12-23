@@ -58,7 +58,7 @@ import kotlinx.coroutines.launch
 
 data class MessageTarget(
     val message: ChatMessage, val text: String, val bounds: Rect,
-    val copyCard: CardCopy? = null, val expandCard: (() -> Unit)? = null,
+    val shareCard: CardShare? = null, val expandCard: (() -> Unit)? = null,
     val link: String? = null,
 ) {
     val lift = Animatable(0f)
@@ -88,13 +88,14 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
         focus.clearFocus()
         progress.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
     }
-    fun finish(copyCard: CardCopy? = null, action: () -> Unit = {}) {
+    fun finish(shareCard: CardShare? = null, action: () -> Unit = {}) {
         if (closing) return
         closing = true
         scope.launch {
-            if (copyCard != null) {
-                val copied = try {
-                    copyCard()
+            if (shareCard != null) {
+                val shared = try {
+                    val uri = shareCard()
+                    context.startActivity(shareFileIntent(uri, "image/png", "Menaka.png"))
                     true
                 } catch (e: CancellationException) {
                     throw e
@@ -103,7 +104,7 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
                 } catch (_: OutOfMemoryError) {
                     false
                 }
-                if (!copied) Toast.makeText(context, R.string.html_copy_failed, Toast.LENGTH_SHORT).show()
+                if (!shared) Toast.makeText(context, R.string.html_share_failed, Toast.LENGTH_SHORT).show()
             }
             progress.animateTo(0f, tween(155, easing = FastOutLinearInEasing))
             onDismiss()
@@ -197,7 +198,7 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
                                 }
                             }
                         }
-                        if (target.copyCard == null) Text(target.text, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                        if (target.shareCard == null) Text(target.text, maxLines = 4, overflow = TextOverflow.Ellipsis,
                             color = if (outgoing) palette.onBase else Ink.Primary, style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.widthIn(max = 296.dp).graphicsLayer {
                                 alpha = (progress.value * 3f).coerceAtMost(1f)
@@ -219,11 +220,17 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
                             if (original != null) {
                                 Action("Copy", Icons.Rounded.ContentCopy) { copy(original) }
                                 if (!outgoing) Action("Copy for WhatsApp", Icons.Rounded.Forum) {
-                                    if (target.copyCard != null) finish(copyCard = target.copyCard)
-                                    else copy(whatsAppText(original))
+                                    val value = whatsAppText(original)
+                                    if (value.isNotBlank()) copy(value)
+                                    else close { Toast.makeText(context, R.string.html_text_unavailable, Toast.LENGTH_SHORT).show() }
+                                }
+                                if (target.shareCard != null) {
+                                    Action(stringResource(R.string.html_share), Icons.Rounded.Share) {
+                                        finish(shareCard = target.shareCard)
+                                    }
                                 }
                                 Action("Select text", Icons.Rounded.SelectAll) { selecting = true }
-                                Action("Share", Icons.Rounded.Share) {
+                                if (target.shareCard == null) Action("Share", Icons.Rounded.Share) {
                                     close {
                                         val share = Intent(Intent.ACTION_SEND).setType("text/plain")
                                             .putExtra(Intent.EXTRA_TEXT, original)

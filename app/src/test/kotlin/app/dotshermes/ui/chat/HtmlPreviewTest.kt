@@ -84,16 +84,21 @@ class HtmlPreviewTest {
             val view = webViews().single()
             // Robolectric stubs WebView.performLongClick, so dispatch to its installed listener.
             assertTrue(shadowOf(view).onLongClickListener.onLongClick(view))
-            assertNotNull(target?.copyCard)
+            assertNotNull(target?.shareCard)
         }
         ui.onNodeWithText("Copy").performClick()
         ui.runOnIdle { assertEquals(text, clipboard.primaryClip!!.getItemAt(0).text) }
         ui.onNodeWithText("Before").performTouchInput { longClick() }
-        ui.runOnIdle { assertNotNull(target?.copyCard) }
+        ui.runOnIdle { assertNotNull(target?.shareCard) }
+        ui.onNodeWithText("Copy as image").assertDoesNotExist()
+        ui.onNodeWithText("Share").assertDoesNotExist()
         ui.onNodeWithText("Copy for WhatsApp").performClick()
+        ui.runOnIdle { assertEquals("Estimate ₹2800", clipboard.primaryClip!!.getItemAt(0).text) }
+        ui.onNodeWithText("Before").performTouchInput { longClick() }
+        ui.onNodeWithText("Share as image").performClick()
         ui.runOnIdle {
-            assertEquals(root.context.getString(R.string.html_copy_failed), ShadowToast.getTextOfLatestToast())
-            assertEquals(text, clipboard.primaryClip!!.getItemAt(0).text)
+            assertEquals(root.context.getString(R.string.html_share_failed), ShadowToast.getTextOfLatestToast())
+            assertEquals("Estimate ₹2800", clipboard.primaryClip!!.getItemAt(0).text)
         }
     }
 
@@ -143,7 +148,7 @@ class HtmlPreviewTest {
         ui.runOnIdle {
             assertTrue((view.parent as View).height in 276..500)
             assertTrue(shadowOf(view).onLongClickListener.onLongClick(view))
-            assertNotNull(target?.copyCard)
+            assertNotNull(target?.shareCard)
         }
         ui.onNodeWithText("Open full screen").performClick()
         ui.onNodeWithContentDescription("Zoom in").performClick()
@@ -223,7 +228,7 @@ class HtmlPreviewTest {
         assertTrue(top() > beforeTop)
         assertNull(target)
         card.performTouchInput { longClick() }
-        ui.runOnIdle { assertNotNull(target?.copyCard) }
+        ui.runOnIdle { assertNotNull(target?.shareCard) }
     }
 
     @Test fun noMarkupWhileStreamingOrIfTheRendererTimesOut() {

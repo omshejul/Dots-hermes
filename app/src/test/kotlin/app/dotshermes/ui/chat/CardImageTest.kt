@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -31,7 +33,7 @@ class CardImageTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val clipboard get() = app.getSystemService(ClipboardManager::class.java)
 
-    @Test fun fullCardSurvivesTheViewportAndPastesAsOneReadablePng() {
+    @Test fun fullCardSurvivesTheViewportAndSharesAsOneReadablePng() {
         // Robolectric has no Chromium. Stand in for its layout callbacks and paint
         // distinct marks at both ends of a card much taller than the chat viewport.
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
@@ -66,16 +68,23 @@ class CardImageTest {
         val other = File(app.cacheDir, "other.png").apply { writeText("other") }
         val stale = File(dir, "stale.png").apply { writeText("old"); setLastModified(1_000) }
         repeat(4) { File(dir, "$it.png").writeText("recent") }
-        runBlocking { view.copyCardImage(12_000, Color.WHITE) }
+        clipboard.setPrimaryClip(ClipData.newPlainText("last", "previous"))
+        val uri = runBlocking { view.captureCardImage(12_000, Color.WHITE) }
         assertTrue(other.exists())
         assertFalse(stale.exists())
         assertEquals(3, dir.listFiles()!!.size)
         assertEquals(400, view.height)
-        val clip = checkNotNull(clipboard.primaryClip)
-        assertEquals(1, clip.itemCount)
-        assertTrue(clip.description.hasMimeType("image/png"))
-        assertNull(clip.getItemAt(0).text)
-        val uri = clip.getItemAt(0).uri
+        assertEquals("previous", clipboard.primaryClip!!.getItemAt(0).text)
+        val chooser = shareFileIntent(uri, "image/png", "Menaka.png")
+        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+        val send = requireNotNull(chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
+        assertEquals(Intent.ACTION_SEND, send.action)
+        assertEquals("image/png", send.type)
+        assertEquals(uri, send.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+        assertFalse(send.hasExtra(Intent.EXTRA_TEXT))
+        assertEquals(uri, send.clipData!!.getItemAt(0).uri)
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, send.flags and
+            (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
         assertEquals("content", uri.scheme)
         assertEquals("${app.packageName}.files", uri.authority)
         assertEquals("cards", uri.pathSegments.first())
@@ -93,7 +102,7 @@ class CardImageTest {
     @Test fun blankFrameKeepsThePreviousClipboard() {
         clipboard.setPrimaryClip(ClipData.newPlainText("last", "previous"))
         val blank = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
-        assertThrows(IllegalStateException::class.java) { runBlocking { blank.copyCardPng(app) } }
+        assertThrows(IllegalStateException::class.java) { runBlocking { blank.writeCardPng(app) } }
         assertEquals("previous", clipboard.primaryClip!!.getItemAt(0).text)
         blank.recycle()
     }
