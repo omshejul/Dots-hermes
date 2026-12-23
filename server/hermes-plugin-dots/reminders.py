@@ -22,7 +22,7 @@ PACE = 5 * 60
 log = logging.getLogger(__name__)
 SCHEMA = {
     "name": "menaka_tasks",
-    "description": "Track private commitments via track with state and optional mode. Use id to update, title when new, description for context and question for a scheduled check. Keep a timed check for unfinished task reminders using track with mode=time, at and question. Review and none are for background topics. Use add for a requested phone alert in India time and verify the saved or matched item it returns. For a pending private reply, follow_up sets a separate non-ringing check-in. Supply mode and a short status question in title. Use list to find existing tasks, commitments and followups. Use the fu- id to replace or cancel a follow-up without affecting an alarm.",
+    "description": "Track private commitments via track with state and optional mode. Use id to update, title when new, description for context and question for a scheduled check. For a message use mode=time, at and question. For a private review of a dependency use mode=review with a future at. Use none for background topics awaiting news. Use add for a requested phone alert in India time and verify the saved or matched item it returns. For a pending private reply, follow_up sets a separate non-ringing check-in. Supply mode and a short status question in title. Use list to find existing tasks, commitments and followups. Use the fu- id to replace or cancel a follow-up without affecting an alarm.",
     "parameters": {
         "type": "object",
         "required": ["action"],
@@ -35,7 +35,7 @@ SCHEMA = {
             "title": {"type": "string"},
             "at": {"type": "string"},
             "state": {"type": "string", "enum": list(commitments.STATES)},
-            "second": {"type": "string"},
+            "second": {"type": "string", "description": "For track with both, the later check after question."},
             "call_number": {"type": "string", "description": "For follow_up or track on a call, a verified E.164 number to check before asking."},
             "mode": {"type": "string", "enum": ["phone_use","time","both","review","none"],
                      "description": "For track or follow_up. Use at for the timed check, or optional expiry for phone_use. Both allows an earlier phone check at least 15 minutes before at."},
@@ -45,7 +45,7 @@ SCHEMA = {
             "sleep_from": {"type": "string", "description": "Optional explicit bedtime for wake_up, ISO datetime or now, up to 12 hours before the alarm."},
             "repeat": {"type": "string", "enum": ["once", "daily", "weekly"]},
             "description": {"type": "string"},
-            "question": {"type": "string", "description": "Optional with reply options on a reminder. Ask after Stop for an alarm. For both, use this as the second question if the phone check was sent."},
+            "question": {"type": "string", "description": "Optional with reply options on a reminder. Ask after Stop for an alarm. For track, the first question. For follow_up with both, the later check after title."},
             "options": {"type": "array", "items": {"type": "string"}, "description": "2 to 4 short replies in Shruti’s voice."},
             "priority": {"type": "integer"},
             "explicit": {"type": "boolean"},

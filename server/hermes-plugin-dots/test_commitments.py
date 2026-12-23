@@ -344,7 +344,7 @@ class Commitments(IsolatedAsyncioTestCase):
         self.assertFalse(unlock.take(self.db,self.now))
         self.assertTrue(unlock.confirm(self.r,unlock.offer(self.r)))
 
-    async def test_unfinished_reminder_renews_once_and_done_stops_it(self):
+    async def test_one_check_then_wait_for_news_across_restarts_without_losing_done(self):
         sent = await self.r.immediate(dict(title="File the form"))
         batch = self.a._notify.call_args.args[1]
         self.a._notify.reset_mock()
@@ -357,11 +357,146 @@ class Commitments(IsolatedAsyncioTestCase):
         await f.prepare(self.r, False)
         await f.prepare(self.r, False)
         self.a._notify.assert_called_once()
-        renewed, = self.listing()["followups"]
-        self.assertEqual(renewed["at"], f.iso(self.now+f.DAY))
+        self.assertFalse(self.listing()["followups"])
+        for _ in range(3):
+            self.now += f.DAY
+            reminders.init(self.db)
+            f.maintain(self.db, self.now)
+            await f.prepare(self.r, False)
+            self.assertFalse(self.listing()["followups"])
+            item, = self.listing()["commitments"]
+            self.assertEqual((item["state"], item["checks"], item["ready"]), ("pending", 1, False))
+            self.assertFalse(await self.plan([dict(id=sent["id"], mode="now", question="Again?")]))
+        self.a._notify.assert_called_once()
         self.assertTrue(reminders.respond(self.db, batch, "done", self.now))
         f.maintain(self.db, self.now + f.DAY)
         self.assertFalse(self.listing()["followups"])
+
+    async def test_existing_automatic_repeats_retire_but_keep_new_and_agreed_checks(self):
+        for key in ("old", "initial", "agreed"):
+            c.arm(self.db, key, "Pick up " + key, self.now)
+        self.db.execute("UPDATE commitments SET checks=1 WHERE id IN ('old','agreed')")
+        self.now += 10
+        self.reply("Please ask about the last one tomorrow")
+        self.track(id="agreed", mode="time", at=f.iso(self.now+f.DAY), question="Picked up?")
+        for _ in range(2):
+            reminders.init(self.db)
+            f.maintain(self.db, self.now)
+            plans = {p["commitment"]: p["title"] for p in self.listing()["followups"]}
+            self.assertEqual(set(plans), {"initial", "agreed"})
+            self.assertEqual(plans["agreed"], "Picked up?")
+            self.assertFalse(c.snapshot(self.db,self.now)["old"]["ready"])
+
+    async def test_waiting_on_dependency_replaces_only_fallback_with_private_review(self):
+        key = (await self.r.immediate(dict(title="Send proof")))["id"]
+        friday = self.now + 2*f.DAY
+        change = dict(id=key, mode="review", at=f.iso(friday), description="Proof arrives Friday")
+        await self.plan([change])
+        self.assertFalse(self.listing()["followups"])
+        self.assertEqual(c.snapshot(self.db, self.now)[key]["review_at"], f.iso(friday))
+        self.a._notify.reset_mock()
+        self.now += f.DAY
+        reminders.init(self.db)
+        f.maintain(self.db, self.now)
+        self.assertFalse(c.snapshot(self.db, self.now)[key]["ready"])
+        self.assertFalse(self.listing()["followups"])
+        self.now = friday
+        f.maintain(self.db, self.now)
+        self.assertTrue(c.snapshot(self.db, self.now)[key]["ready"])
+        self.assertFalse(self.listing()["followups"])
+        self.a._notify.assert_not_called()
+        self.reply("I have the proof. Check with me in an hour.")
+        at = f.iso(self.now+3600)
+        self.track(id=key, mode="time", at=at, question="Proof sent?")
+        self.now += 300
+        source = self.reply("Still waiting for another document. Keep the check we agreed.")
+        await self.plan([{**change, "source":source, "at":f.iso(self.now+f.DAY)}])
+        check, = self.listing()["followups"]
+        self.assertEqual(check["at"], at)
+
+    async def test_unlock_only_never_creates_a_timer_even_when_temporarily_blocked(self):
+        key = (await self.r.immediate(dict(title="Submit entry")))["id"]
+        self.now += 60
+        self.reply("Just ask when I use my phone next")
+        self.track(id=key, mode="phone_use", question="Ready to submit?")
+        self.now += 1000
+        self.model.return_value = "LATER"
+        self.assertFalse(await f.prepare(self.r, True))
+        self.assertIsNone(self.listing()["followups"][0]["at"])
+        self.model.return_value = "KEEP"
+        self.assertTrue(await f.confirm(self.r, await f.prepare(self.r, True)))
+        reminders.init(self.db)
+        f.maintain(self.db, self.now + f.DAY)
+        self.assertFalse(self.listing()["followups"])
+        self.assertFalse(c.snapshot(self.db, self.now + f.DAY)[key]["ready"])
+
+    async def test_explicit_pair_keeps_missed_second_question_after_restart(self):
+        key = (await self.r.immediate(dict(title="Submit entry")))["id"]
+        self.now += 60
+        self.reply("Ask about the photo when I unlock, and the entry in an hour")
+        self.track(id=key, mode="both", at=f.iso(self.now+3600),
+                   question="Found the photo?", second="Entry sent?")
+        self.now += 1000
+        self.model.return_value = "KEEP"
+        self.assertTrue(await f.confirm(self.r, await f.prepare(self.r, True)))
+        self.now += 5000
+        reminders.init(self.db)
+        f.maintain(self.db, self.now)
+        check, = self.listing()["followups"]
+        self.assertEqual(check["title"], "Entry sent?")
+        self.now = reminders.stamp(check["at"])
+        await f.prepare(self.r, False)
+        f.maintain(self.db, self.now+f.DAY)
+        self.assertFalse(self.listing()["followups"])
+        self.assertEqual(c.snapshot(self.db, self.now)[key]["checks"], 2)
+
+    async def test_end_private_review_without_closing_or_rearming_the_task(self):
+        c.arm(self.db, "ticket", "Confirm booking", self.now, expires=self.now+2*f.DAY)
+        self.track(id="ticket", mode="review", at=f.iso(self.now+3600))
+        self.now += 120
+        self.reply("I'll let you know. Stop checking for now.")
+        self.track(id="ticket", mode="none", state="waiting")
+        self.now += f.DAY
+        reminders.init(self.db)
+        f.maintain(self.db, self.now)
+        self.assertFalse(c.snapshot(self.db, self.now)["ticket"]["ready"])
+        self.assertFalse(self.listing()["followups"])
+        self.assertTrue(c.overlaps_next(self.db, "ticket", self.now+f.DAY))
+
+    async def test_review_cannot_overrun_a_series_or_replace_a_neutral_check(self):
+        for key, single in (("ticket", False), ("private", True)):
+            c.arm(self.db, key, key, self.now, expires=self.now+f.DAY, one_off=single)
+        before = self.listing()["followups"]
+        with self.assertRaisesRegex(ValueError, "before the next reminder"):
+            self.track(id="ticket", mode="review", at=f.iso(self.now+f.DAY))
+        with self.assertRaises(ValueError):
+            self.track(id="private", mode="review", at=f.iso(self.now+7200))
+        self.assertEqual(self.listing()["followups"], before)
+
+    async def test_new_owner_evidence_after_check_reopens_only_that_topic(self):
+        for key in ("receipt", "return"):
+            c.arm(self.db, key, "Find " + key, self.now)
+        self.model.return_value = "KEEP"
+        self.now += 7200
+        for _ in range(2):
+            await f.prepare(self.r, False)
+            self.now += 300
+        self.assertFalse(self.listing()["followups"])
+        self.now += 7400
+        source = self.reply("I still want to return it. Please ask after work.")
+        self.now += 400
+        change = dict(id="return", state="in_progress", source=source, mode="time",
+                      at=f.iso(self.now+3600), question="Did the return go through?")
+        self.assertTrue(await self.plan([change]))
+        check, = self.listing()["followups"]
+        self.assertEqual(check["commitment"], "return")
+        self.assertFalse(await self.plan([change]))
+        self.now += 3600
+        self.model.return_value = "KEEP"
+        await f.prepare(self.r, False)
+        f.maintain(self.db, self.now+f.DAY)
+        self.assertFalse(self.listing()["followups"])
+        self.assertEqual(self.a._notify.call_count, 3)
 
     async def test_not_yet_never_leaves_an_undated_check(self):
         key = (await self.r.immediate(dict(title="File the form")))["id"]
@@ -377,6 +512,7 @@ class Commitments(IsolatedAsyncioTestCase):
         self.now += 3600
         self.model.return_value = "LATER"
         await f.prepare(self.r, False)
+        self.assertEqual(json.loads(self.model.call_args.args[1])["check_in"], "Form sent?")
         check, = self.listing()["followups"]
         self.assertGreater(reminders.stamp(check["at"]), self.now)
         self.assertEqual(self.a._notify.call_count, 1)

@@ -32,10 +32,14 @@ def init(db):
         WHERE urgent=0 AND explicit=0 AND batch IS NOT NULL""")
     db.execute("UPDATE tasks SET next=NULL WHERE urgent=0 AND explicit=0 AND batch IS NOT NULL AND next IS NOT NULL")
 
+    # Older versions queued another automatic question after every delivery.
+    # Leave the first check, user-set times and deliberately planned pairs intact.
+    db.execute("""DELETE FROM followups WHERE id='fu-auto-' || commitment
+        AND commitment IN (SELECT id FROM commitments WHERE checks>0 AND review_at IS NULL)""")
 
-def next_slot(now, checks=0):
-    # A dated fallback also covers a silent dismissal or a missed heartbeat.
-    due = ((now + (followups.DAY if checks else 7200) + 299) // 300) * 300
+
+def next_slot(now):
+    due = ((now + 7200 + 299) // 300) * 300
     return daytime(due)
 
 
@@ -47,7 +51,7 @@ def daytime(due):
     return morning + (followups.DAY if local.hour >= 22 else 0)
 
 
-def _next(db, key, now, *, question="", since=None):
+def _next(db, key, now, *, question=""):
     row = db.execute("""SELECT title,checks,retry_until,one_off FROM commitments
         WHERE id=? AND retry_until IS NOT NULL AND state NOT IN ('completed','no_longer_relevant')
         AND NOT EXISTS(SELECT 1 FROM tasks WHERE id=? AND next IS NOT NULL)
@@ -55,7 +59,7 @@ def _next(db, key, now, *, question="", since=None):
     if not row:
         return
     title, checks, expires, once = row
-    due = next_slot(now, checks)
+    due = next_slot(now)
     if now < expires <= due and not checks and db.execute(
             "SELECT 1 FROM tasks WHERE id=? AND batch IS NOT NULL", (key,)).fetchone():
         # No room for a follow-up before the next slot. Keep this notification's
@@ -71,10 +75,7 @@ def _next(db, key, now, *, question="", since=None):
         question = ("Did you get to this? " + clean) if clean.isprintable() and "://" not in clean else NEUTRAL_CHECK
     cursor = 0
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
-        # After a restart, keep replies that arrived since the original alert in scope.
-        cursor = db.execute("""SELECT coalesce(max(seq),0) FROM events WHERE chat='owner'
-                              AND (? IS NULL OR json_extract(data,'$.ts') < ?)""",
-                            (since, (since or 0)*1000)).fetchone()[0]
+        cursor = db.execute("SELECT coalesce(max(seq),0) FROM events WHERE chat='owner'").fetchone()[0]
     return followups.save(db, dict(mode="time",at=followups.iso(due),title=question),
                           now, commitment=key, cursor=cursor, automatic=True)
 
@@ -90,16 +91,6 @@ def arm(db, key, title, now, *, question="", expires=0, one_off=False):
         (key,title[:120],now,now,uuid.uuid4().hex,expires,int(once)))
     if created.rowcount:
         return _next(db, key, now, question=question)
-
-
-def recover(db, now):
-    """Recover missing or expired checks without replaying alarms after downtime."""
-    for key, since in db.execute("""SELECT id,max(changed,last_sent) FROM commitments
-            WHERE retry_until IS NOT NULL
-            AND state NOT IN ('completed','no_longer_relevant') AND
-            NOT EXISTS(SELECT 1 FROM followups WHERE commitment=commitments.id)
-            AND NOT EXISTS(SELECT 1 FROM tasks WHERE tasks.id=commitments.id AND next IS NOT NULL)""").fetchall():
-        _next(db,key,now,since=since)
 
 
 def snapshot(db, now, *, closed=False):
@@ -165,16 +156,15 @@ def handed_off(db, key, title, now, sent, *, expires=0):
 
 
 def contacted(db, key, now, *, sent=True):
-    # A planned pair keeps its timed check. Only an unfinished reminder renews.
-    # On SKIP keep the last change time, so the reply that stopped delivery
-    # can still close the topic at the next heartbeat.
+    # Wait for news after delivery. A planned pair keeps its other check.
+    # Preserve changed so a late reply can still close the topic at the heartbeat.
     db.execute("""UPDATE commitments SET review_at=NULL,version=?,checks=checks+?,
         last_sent=CASE WHEN ? THEN ? ELSE last_sent END WHERE id=?""",
                (uuid.uuid4().hex, int(sent), sent, now, key))
-    if sent:
-        _next(db, key, now)
-    else:
+    if not sent:
         db.execute("UPDATE commitments SET retry_until=NULL WHERE id=?", (key,))
+    elif db.execute("SELECT 1 FROM commitments WHERE id=? AND one_off=1", (key,)).fetchone():
+        finish(db, key, "no_longer_relevant", now)
 
 
 def apply(db, args, now, *, evidence=None, prior=None, cursor=None):
@@ -197,7 +187,7 @@ def apply(db, args, now, *, evidence=None, prior=None, cursor=None):
     state = args.get("state") or (prior["state"] if prior else "pending")
     if state not in STATES or (state in CLOSED and not prior):
         raise ValueError("Choose a valid state for this commitment")
-    refine = bool(prior and prior["fallback"] and args.get("mode") == "time")
+    refine = bool(prior and prior["fallback"] and args.get("mode") in ("time", "review"))
     if not evidence and (state != prior["state"] or not (prior["ready"] or refine)):
         raise ValueError("Status changes and early reviews require new evidence")
     title = prior["title"] if prior else args.get("title","").strip()
@@ -209,14 +199,17 @@ def apply(db, args, now, *, evidence=None, prior=None, cursor=None):
     mode = args.get("mode") or "review"
     at = args.get("at") or ""
     if prior and prior["repeating"] and state not in CLOSED:
-        if mode == "phone_use":
-            mode = "both"
-            at = at or followups.iso(next_slot(now))
-        if mode not in ("time", "both"):
-            raise ValueError("Keep a dated task check. Use mode=time with at and question, or close the task.")
         if prior["single_check"]:
+            if mode == "phone_use":
+                at = at or followups.iso(next_slot(now))
+            if mode not in ("time", "both", "phone_use"):
+                raise ValueError("Keep one neutral reminder check")
             mode = "time"
             args = dict(args, question=NEUTRAL_CHECK)
+        elif mode == "none" and (not evidence or prior["planned"]):
+            raise ValueError("Cancel the planned follow-up by id or keep a dated check")
+        elif mode == "review" and not at:
+            raise ValueError("Use a dated private review")
     # While a plan exists, snapshot suppresses review. If the phone stays locked
     # until it expires, the next heartbeat can reconsider the still-open topic.
     review = 0 if mode in ("phone_use","time","both") else None
@@ -226,6 +219,8 @@ def apply(db, args, now, *, evidence=None, prior=None, cursor=None):
             review = int((dt if dt.tzinfo else dt.replace(tzinfo=followups.IST)).timestamp())
             if review <= now:
                 raise ValueError("Review time must be in the future")
+            if prior and overlaps_next(db, key, review):
+                raise ValueError("Review before the next reminder")
         elif state not in ("waiting","postponed"):
             review = 0
     db.execute("SAVEPOINT change_commitment")
@@ -285,6 +280,8 @@ def review(db, updates, topics, replies, now, cursor, can_nudge, candidates, eli
             prior = topics[key] if key else None
             if prior and (key in claimed or prior["scheduled"] or prior["state"] in CLOSED):
                 continue
+            if prior and prior["planned"] and not prior["fallback"] and change.get("state") not in CLOSED:
+                continue  # A background review cannot replace an agreed plan.
             seq = None
             if source:
                 seq, timestamp = replies[source]
