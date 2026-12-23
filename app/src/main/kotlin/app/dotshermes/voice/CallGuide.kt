@@ -1,0 +1,129 @@
+package app.dotshermes.voice
+
+import android.graphics.RectF
+import android.util.Base64
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class CallLine(val mine: Boolean, val text: String, val instruction: Boolean = false)
+internal data class GuideHint(val title: String, val detail: String, val target: RectF?)
+
+// All state belongs to a single call. Frame data goes straight to the authenticated
+// voice socket, never into Compose, the chat database, or an offline queue.
+internal class CallGuide {
+    var available by mutableStateOf(false)
+    var sharing by mutableStateOf(false)
+    var captions by mutableStateOf(true)
+    var messages by mutableStateOf(emptyList<CallLine>())
+    var hint by mutableStateOf<GuideHint?>(null)
+    var error by mutableStateOf<String?>(null)
+    var showChat by mutableStateOf(false)
+    var draft by mutableStateOf("")
+    var send: (String) -> Boolean = { false }
+    var redraw: () -> Unit = {}
+    var mapTarget: (RectF) -> RectF? = { null }
+    private var sequence = 0L
+    private var current = 0L
+    private var speaker: String? = null
+    private var lastStep = ""
+
+    fun toggleCaptions() {
+        captions = !captions
+        redraw()
+    }
+
+    fun sendText(text: String): Boolean {
+        val value = text.trim()
+        if (!available || value.length !in 1..1200) return false
+        if (!send(JSONObject().put("type", "say").put("text", value).toString())) {
+            error = "Couldn’t send. Try again."
+            return false
+        }
+        error = null
+        line(true, value)
+        return true
+    }
+
+    fun frame(bytes: ByteArray) {
+        if (!sharing || !available || bytes.isEmpty() || bytes.size > 180 * 1024) return
+        val next = ++sequence
+        if (send(JSONObject().put("type", "screen").put("id", next)
+                .put("jpeg", Base64.encodeToString(bytes, Base64.NO_WRAP)).toString())) current = next
+        else error = "Screen sharing is waiting for a better connection."
+    }
+
+    fun clearFrame() {
+        if (current != 0L) {
+            current = 0L
+            send("""{"type":"screen_stop"}""")
+        }
+        if (hint != null) {
+            hint = null
+            redraw()
+        }
+    }
+
+    fun receive(event: JSONObject) {
+        if (!available) return
+        when (event.optString("type")) {
+            "transcript" -> {
+                val who = event.opt("speaker") as? String ?: return
+                if (who != "caller" && who != "Menaka") return
+                val delta = event.opt("delta") as? String ?: return
+                if (delta.isNotEmpty()) line(who == "caller", delta, who)
+            }
+            "guide", "guide_error" -> {
+                if (!sharing || current == 0L || event.optLong("id", -1L) != current) return
+                if (event.optString("type") == "guide_error") {
+                    error = "I couldn’t read this screen."
+                    hint = null
+                } else {
+                    val title = (event.opt("title") as? String)?.trim()?.take(140) ?: return
+                    val detail = (event.opt("detail") as? String).orEmpty().trim().take(800)
+                    error = null
+                    hint = if (title.isBlank()) null else GuideHint(title, detail,
+                        event.optJSONArray("target")?.let(::safeTarget)?.let(mapTarget))
+                    val step = listOf(title, detail).filter { it.isNotEmpty() }.joinToString("\n")
+                    if (title.isNotBlank() && lastStep != step) line(false, step, instruction = true)
+                    lastStep = step
+                }
+                redraw()
+            }
+        }
+    }
+
+    private fun line(mine: Boolean, text: String, stream: String? = null, instruction: Boolean = false) {
+        val append = stream != null && stream == speaker && messages.isNotEmpty()
+        val content = if (append) messages.last().text + text else text
+        val lines = if (append) messages.dropLast(1) else messages
+        messages = lines.takeLast(59) + CallLine(mine, content.takeLast(2400), instruction)
+        speaker = stream
+    }
+
+    fun close() {
+        available = false
+        sharing = false
+        current = 0L
+        hint = null
+        draft = ""
+        messages = emptyList()
+        lastStep = ""
+        speaker = null
+        send = { false }
+        redraw = {}
+        mapTarget = { null }
+    }
+}
+
+private fun safeTarget(coords: JSONArray): RectF? {
+    if (coords.length() != 4) return null
+    val values = (0..3).map {
+        val n = (coords.opt(it) as? Number)?.toFloat() ?: return null
+        if (n !in 0f..1f) return null
+        n
+    }
+    return RectF(values[0], values[1], values[2], values[3]).takeUnless { it.isEmpty }
+}

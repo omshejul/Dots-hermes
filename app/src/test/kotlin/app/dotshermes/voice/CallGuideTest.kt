@@ -1,0 +1,95 @@
+package app.dotshermes.voice
+
+import android.app.Application
+import android.graphics.Rect
+import android.graphics.RectF
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class CallGuideTest {
+    private val sent = mutableListOf<JSONObject>()
+    private val guide = CallGuide().apply {
+        send = { sent.add(JSONObject(it)) }
+        mapTarget = { displayTarget(it, Rect(0, 100, 1000, 900), Rect(0, 0, 1000, 1000)) }
+    }
+
+    private fun hint(id: Int, target: String = "[0.25,0.0,0.75,0.5]") = JSONObject(
+        """{"type":"guide","id":$id,"title":"Tap Display","detail":"Below Notifications","target":$target}""")
+
+    @Test fun onlyNegotiatedAndActivelySharedFramesLeaveThePhone() {
+        assertFalse(JSONObject(callStart(null)).has("guide"))
+        assertTrue(JSONObject(callStart(null, guide = true)).getBoolean("guide"))
+        val jpeg = ByteArray(110)
+        guide.frame(jpeg)
+        assertFalse(guide.sendText("Can you see it?"))
+        guide.available = true
+        guide.frame(jpeg)
+        guide.sharing = true
+        guide.frame(ByteArray(180 * 1024 + 1))
+        guide.frame(jpeg)
+        assertEquals("screen", sent.single().getString("type"))
+        guide.receive(hint(1))
+        assertEquals(RectF(.25f, .1f, .75f, .5f), guide.hint!!.target)
+        guide.toggleCaptions()
+        assertFalse(guide.captions)
+        assertNotNull(guide.hint!!.target)
+        guide.clearFrame()
+        guide.clearFrame()
+        assertEquals("screen_stop", sent[1].getString("type"))
+        assertEquals(2, sent.size)
+        assertNull(guide.hint)
+        assertTrue(guide.messages.single().instruction)
+        guide.frame(jpeg)
+        guide.receive(hint(1))
+        assertNull(guide.hint)
+        guide.receive(hint(2))
+        assertNotNull(guide.hint)
+        assertEquals(1, guide.messages.size)
+        guide.close()
+        guide.receive(hint(2))
+        assertNull(guide.hint)
+        assertTrue(guide.messages.isEmpty())
+    }
+
+    @Test fun badCoordinatesNeverDrawAndFailureDoesNotEndChat() {
+        guide.available = true
+        guide.sharing = true
+        guide.frame(byteArrayOf(1))
+        for (target in listOf("[0,0,2,1]", "[0.3,0,0.1,0.9]", "[null,0,1,1]", "[0,0,1]", "null")) {
+            guide.receive(hint(1, target))
+            assertNull(guide.hint!!.target)
+        }
+        guide.receive(JSONObject("""{"type":"guide_error","id":1}"""))
+        assertNull(guide.hint)
+        assertNotNull(guide.error)
+        assertTrue(guide.sendText("Where is it?"))
+        assertEquals("say", sent.last().getString("type"))
+        assertEquals("Where is it?", sent.last().getString("text"))
+        assertFalse(guide.sendText(" ".repeat(10)))
+        assertFalse(guide.sendText("a".repeat(1201)))
+        assertNull(displayTarget(RectF(0f,0f,1f,1f), Rect(-10,0,10,100), Rect(0,0,10,100)))
+    }
+
+    @Test fun transcriptsJoinInOrderAndStayBounded() {
+        guide.available = true
+        fun word(who:String, delta:String) = guide.receive(JSONObject().put("type","transcript")
+            .put("speaker",who).put("delta",delta))
+        word("caller","Dark")
+        word("caller"," mode")
+        word("Menaka","Sure")
+        word("Menaka","!")
+        word("system","ignored")
+        assertEquals(listOf(CallLine(true,"Dark mode"),CallLine(false,"Sure!")), guide.messages)
+        repeat(130) { word(if (it % 2 == 0) "caller" else "Menaka","a") }
+        assertEquals(60,guide.messages.size)
+        guide.close()
+        word("Menaka","late")
+        assertTrue(guide.messages.isEmpty())
+    }
+}

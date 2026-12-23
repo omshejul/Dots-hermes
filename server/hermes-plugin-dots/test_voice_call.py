@@ -321,3 +321,153 @@ class LiveVoice(IsolatedAsyncioTestCase):
         self.assertEqual(await a._voice_request("Question", ""), "Private answer")
         digest, = a._history.since(0)[0]
         self.assertEqual((digest["text"], digest["turn"]), ("Daily digest", None))
+
+
+class CallScreenGuide(IsolatedAsyncioTestCase):
+    jpeg = "/9j/YWJj/9k="  # JPEG envelope with synthetic test bytes.
+
+    async def asyncSetUp(self):
+        self.phone, self.api = AsyncMock(), AsyncMock()
+        self.api.closed = False
+        self.request = AsyncMock()
+        self.client = Mock()
+        self.call = Call()
+        self.events, self.frames = asyncio.Queue(), asyncio.Queue()
+        self.api.receive_json.side_effect = self.read
+        self.phone.receive.side_effect = self.record
+        self.events.put_nowait({"type": "session.started"})
+
+    async def read(self, **kw):
+        return await self.events.get()
+
+    async def record(self, **kw):
+        return await self.frames.get()
+
+    def control(self, kind, **values):
+        self.frames.put_nowait(SimpleNamespace(type=WSMsgType.TEXT, data=json.dumps(dict(type=kind, **values))))
+
+    def close(self):
+        self.frames.put_nowait(SimpleNamespace(type=WSMsgType.CLOSE))
+
+    async def stream(self):
+        await asyncio.wait_for(_stream(self.phone, self.api, self.request, "", call=self.call,
+                                       guide_client=self.client), 4)
+
+    async def test_typed_text_and_both_transcripts_keep_pcm_and_no_echo(self):
+        self.control("say", text="How can I change the theme?")
+        self.control("say", text="a" * 1201)
+        self.frames.put_nowait(SimpleNamespace(type=WSMsgType.BINARY, data=b"AB"))
+        self.events.put_nowait(dict(type="session.input_transcript.delta", delta=" And where?"))
+        self.events.put_nowait(dict(type="session.output_transcript.delta", delta="In Settings."))
+
+        async def recv(data):
+            if data.get("speaker") == "Menaka":
+                self.close()
+
+        self.phone.send_json.side_effect = recv
+        await self.stream()
+        self.assertEqual([c.args[0] for c in self.phone.send_json.await_args_list], [
+            dict(type="ready", guide=True),
+            dict(type="transcript", speaker="caller", delta=" And where?"),
+            dict(type="transcript", speaker="Menaka", delta="In Settings.")])
+        sent = [c.args[0] for c in self.api.send_json.await_args_list]
+        self.assertEqual(sent[1]["type"], "session.thinking.append")
+        self.assertIn("How can I change the theme?", sent[1]["content"])
+        self.assertEqual(sent[2]["type"], "session.input_audio.append")
+        self.request.assert_not_called()
+
+    async def test_only_caller_goal_and_latest_frame_drive_tool_free_guidance(self):
+        self.control("screen", id=1, jpeg=self.jpeg)
+        self.control("screen", id=2, jpeg=self.jpeg)
+        self.control("screen", id=1, jpeg="bad")
+        self.events.put_nowait(dict(type="session.output_transcript.delta", delta="private reply"))
+        self.events.put_nowait(dict(type="session.input_transcript.delta", delta="Find display"))
+        self.events.put_nowait(dict(type="session.delegation.created", delegation={"id": "not-an-action"}))
+
+        async def recv(data):
+            if data["type"] == "session.commentary.append":
+                self.close()
+
+        self.api.send_json.side_effect = recv
+        step = dict(title="Tap Display", detail="Look for the sun", target=[.1, .3, .8, .4])
+        with patch.object(voice_call, "_screen_hint", return_value=dict(mode="step", **step)) as lookup:
+            await self.stream()
+        lookup.assert_awaited_once_with(self.client, self.jpeg, "Find display")
+        self.phone.send_json.assert_any_await(dict(type="guide", id=2, **step))
+        self.assertNotIn(self.jpeg, str(self.api.send_json.await_args_list) + str(self.call.notes))
+        self.assertNotIn("Look for the sun", str(self.call.notes))
+        self.request.assert_not_called()
+
+    async def test_no_goal_asks_once_without_uploading_image(self):
+        self.control("screen", id=1, jpeg=self.jpeg)
+
+        async def recv(data):
+            if data["type"] == "guide":
+                self.close()
+
+        self.phone.send_json.side_effect = recv
+        await self.stream()
+        self.client.post.assert_not_called()
+        self.assertIsNone(self.phone.send_json.await_args.args[0]["target"])
+
+    async def test_screen_stop_cancels_an_active_lookup_without_late_cues(self):
+        self.control("say", text="Find brightness")
+        self.control("screen", id=1, jpeg=self.jpeg)
+        cancelled = asyncio.Event()
+
+        async def lookup(*args):
+            self.control("screen_stop")
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.set()
+                self.close()
+                return dict(mode="step", title="Late", detail="", target=None)
+
+        with patch.object(voice_call, "_screen_hint", side_effect=lookup):
+            await self.stream()
+        self.assertTrue(cancelled.is_set())
+        self.phone.send_json.assert_awaited_once_with(dict(type="ready", guide=True))
+        self.assertNotIn("Late", str(self.api.send_json.await_args_list))
+
+    async def test_screen_error_is_private_and_does_not_end_audio(self):
+        self.control("say", text="Help")
+        self.control("screen", id=1, jpeg=self.jpeg)
+
+        async def recv(data):
+            if data["type"] == "guide_error":
+                self.frames.put_nowait(SimpleNamespace(type=WSMsgType.BINARY, data=b"AB"))
+                self.close()
+
+        self.phone.send_json.side_effect = recv
+        with patch.object(voice_call, "_screen_hint", side_effect=OSError("sensitive")):
+            await self.stream()
+        self.assertNotIn("sensitive", str(self.phone.send_json.await_args_list))
+        self.assertIn("input_audio.append", str(self.api.send_json.await_args_list))
+
+    async def test_private_images_invalid_regions_and_no_tool_or_storage(self):
+        output = dict(mode="step", title="Choose a theme", detail="Next to the moon", target=[0, .5, 1, .1])
+        response = Mock()
+        self.client.post.return_value = AsyncMock()
+        self.client.post.return_value.__aenter__.return_value = response
+        with patch.object(dictation, "_headers", return_value={}):
+            for mode in ("step", "private"):
+                output["mode"] = mode
+                response.json = AsyncMock(return_value=dict(status="completed", output=[
+                    dict(type="message", content=[dict(type="output_text", text=json.dumps(output))])]))
+                result = await voice_call._screen_hint(self.client, self.jpeg, "Find display")
+                self.assertIsNone(result["target"])
+                if mode == "private":
+                    self.assertNotIn("theme", str(result))
+        payload = self.client.post.call_args.kwargs["json"]
+        self.assertFalse(payload["store"])
+        self.assertNotIn("tools", payload)
+        self.assertNotIn("Find display", payload["instructions"])
+
+    async def test_typed_unicode_is_bounded_and_delivered_in_order(self):
+        send = AsyncMock()
+        await voice_call._typed(send, "🌸" * 1200)
+        contents = [c.kwargs["content"] for c in send.await_args_list]
+        self.assertTrue(all(len(c.encode()) <= 500 for c in contents))
+        self.assertEqual("".join(contents).count("🌸"), 1200)
+        self.assertEqual(sum("Reply aloud" in c for c in contents), 1)

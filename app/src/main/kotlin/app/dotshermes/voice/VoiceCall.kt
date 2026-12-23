@@ -23,14 +23,15 @@ internal fun callRequest(agent: AgentLink): Request = Request.Builder().url(agen
     .header("X-Menaka-Agent", requireNotNull(agent.remoteId))
     .build()
 
-internal fun callStart(reminder: String?, style: String? = null, batch: String? = null) =
-    JSONObject().put("type", "start").put("style", style)
+internal fun callStart(reminder: String?, style: String? = null, batch: String? = null, guide: Boolean = false) =
+    JSONObject().put("type", "start").put("style", style).put("guide", true.takeIf { guide })
     .put("batch", batch?.takeIf { !reminder.isNullOrBlank() && it.isNotBlank() })
     .put("reminder", reminder?.takeIf { it.isNotBlank() }).toString()
 
 @Suppress("DEPRECATION")
 internal class VoiceCall(
-    context: Context, private val reminder: String?, private val batch: String?, val status: (String?) -> Unit,
+    context: Context, private val reminder: String?, private val batch: String?,
+    private val guide: CallGuide = CallGuide(), val status: (String?) -> Unit,
 ) : WebSocketListener() {
     var serverAcknowledgesBatch = false
         private set
@@ -78,7 +79,7 @@ internal class VoiceCall(
     fun selectOutput(id: Int) = audio.selectOutput(id)
 
     override fun onOpen(webSocket: WebSocket, response: Response) {
-        if (!webSocket.send(callStart(reminder, style, batch))) fail()
+        if (!webSocket.send(callStart(reminder, style, batch, guide = true))) fail()
     }
 
     override fun onMessage(webSocket: WebSocket, text: String) {
@@ -87,9 +88,15 @@ internal class VoiceCall(
             "ready" -> main.post {
                 if (!closed && recorder == null) runCatching {
                     serverAcknowledgesBatch = event.opt("acknowledges_batch") == true
+                    guide.available = event.opt("guide") == true
+                    guide.send = { payload ->
+                        // Never let a second frame build up behind a slow upload.
+                        !closed && (payload.length < 8192 || webSocket.queueSize() < 24000) && webSocket.send(payload)
+                    }
                     openAudio(webSocket)
                 }.onFailure { fail() }
             }
+            "transcript", "guide", "guide_error" -> main.post { if (!closed) guide.receive(event) }
             "interrupt" -> synchronized(gate) {
                 epoch++
                 queue.clear()
@@ -149,7 +156,8 @@ internal class VoiceCall(
                 while (!closed) {
                     val startedMuted = muted
                     val n = mic.read(data, 0, data.size)
-                    check(n > 0 && ws.queueSize() < BYTES_PER_SECOND * 2)
+                    // Budget for one bounded base64 screen frame on the same ordered socket.
+                    check(n > 0 && ws.queueSize() < BYTES_PER_SECOND * 2 + 246_000)
                     // A read spanning Unmute may still contain speech from before the tap.
                     if (startedMuted || muted) data.fill(0)
                     if (!closed) check(ws.send(data.toByteString(0, n)))
@@ -173,6 +181,7 @@ internal class VoiceCall(
     fun close() {
         if (closed) return
         closed = true
+        guide.close()
         main.removeCallbacks(timeout)
         socket?.cancel()
         writer?.interrupt()

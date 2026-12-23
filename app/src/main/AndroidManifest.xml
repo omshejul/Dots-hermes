@@ -21,6 +21,7 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- QR scanner and optional camera attachments. Requested only on use. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -70,7 +71,9 @@
         <meta-data android:name="google_analytics_default_allow_ad_personalization_signals" android:value="false" />
         <meta-data android:name="google_analytics_automatic_screen_reporting_enabled" android:value="false" />
 
-        <activity android:name=".voice.VoiceCallActivity" android:exported="false"
+        <service android:name=".voice.ScreenShareService" android:exported="false"
+            android:foregroundServiceType="mediaProjection|microphone" android:stopWithTask="true" />
+        <activity android:name=".voice.VoiceCallActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode|fontScale" />
         <activity android:name=".widget.TaskConfirmationActivity"
             android:theme="@style/Theme.DotsHermes.Widget" android:exported="false"

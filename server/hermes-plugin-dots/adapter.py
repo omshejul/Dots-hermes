@@ -1243,7 +1243,8 @@ class DotsAdapter(BasePlatformAdapter):
             if (web_token is not None or origin is not None or not hasattr(self, "reminders")
                     or request.headers.get("X-Menaka-Agent") != self._agent_id):
                 return web.Response(status=403)
-            ws = web.WebSocketResponse(heartbeat=25, max_msg_size=32768, compress=False)
+            # Voice PCM stays capped at 24 KB. One optional 180 KiB JPEG is base64-framed.
+            ws = web.WebSocketResponse(heartbeat=25, max_msg_size=256 << 10, compress=False)
             await ws.prepare(request)
             await self._voice_call(ws)
             return ws

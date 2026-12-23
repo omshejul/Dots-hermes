@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.window.SecureFlagPolicy
@@ -41,14 +42,19 @@ import androidx.compose.ui.unit.sp
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.chat.rememberChatConfirm
 import app.dotshermes.ui.chat.rememberChatTick
+import app.dotshermes.ui.components.PortraitViewer
 import app.dotshermes.ui.displayName
 import app.dotshermes.ui.dot.ClayDot
 import app.dotshermes.ui.dot.DotMood
+import app.dotshermes.ui.dot.HairStyle
+import app.dotshermes.ui.dot.LocalHairStyle
 
 @Composable
 internal fun ActiveCallScreen(
     look: DotAppearance, state: String?, elapsed: Long, muted: Boolean, routes: CallRoutes,
     onMute: () -> Unit, onEnd: () -> Unit, onSelect: (Int) -> Boolean,
+    guide: CallGuide? = null, onShare: () -> Unit = {}, onStopShare: () -> Unit = {},
+    onBackToScreen: () -> Unit = {},
 ) {
     val connected = state == null
     val controlsEnabled = connected || state == CALL_CONNECTING
@@ -68,8 +74,8 @@ internal fun ActiveCallScreen(
         elapsed > 0 -> "$state  ·  $time"
         else -> state.orEmpty()
     }
-    CallSurface(look, status, connected = connected,
-        outputError = controlsEnabled && !choosing && (routes.failed || rejected)) {
+    val outputError = controlsEnabled && !choosing && (routes.failed || rejected)
+    val controls: @Composable RowScope.() -> Unit = {
         if (hasPicker) {
             val label = when (active?.kind) {
                 OutputKind.Phone -> "Phone"
@@ -97,6 +103,30 @@ internal fun ActiveCallScreen(
         CallControl(if (muted) "Unmute" else "Mute", Icons.Rounded.MicOff,
             active = muted, toggle = true, enabled = controlsEnabled, press = onMute)
     }
+    CompositionLocalProvider(LocalHairStyle provides remember { HairStyle.current() }) {
+        if (connected && guide?.available == true) {
+            GuidedCallSurface(look, status, outputError, guide, onShare, onStopShare, onBackToScreen, controls)
+        } else {
+            CallSurface(look, status, connected = connected, outputError = outputError, controls = controls)
+        }
+    }
+}
+
+@Composable
+internal fun CallPortrait(look: DotAppearance, diameter: Dp, connected: Boolean, interactive: Boolean = true) {
+    var open by remember { mutableStateOf(false) }
+    var visit by remember { mutableIntStateOf(0) }
+    val action = if (interactive) Modifier.clip(CircleShape).clickable(
+        onClickLabel = "View portrait", role = Role.Button
+    ) { open = true }.semantics { contentDescription = "View ${look.displayName} portrait" } else Modifier
+    Box(Modifier.size(diameter).then(action).border(1.dp, Color.White.copy(.09f), CircleShape)
+        .background(Color.White.copy(.035f), CircleShape), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize(.86f).background(Color.White.copy(.07f), CircleShape))
+        ClayDot(look.palette, Modifier.fillMaxSize(.74f),
+            if (connected) DotMood.Listening else DotMood.Idle, look.accessory, species = look.species,
+            animatePortrait = android.animation.ValueAnimator.areAnimatorsEnabled())
+    }
+    if (open) PortraitViewer(look, visit) { open = false; visit++ }
 }
 
 private fun OutputKind?.icon() = when (this) {
@@ -199,14 +229,7 @@ internal fun CallSurface(
                 }
                 Spacer(Modifier.height(if (compact) 6.dp else 20.dp))
                 if (!compact) {
-                    Box(Modifier.size(diameter).border(1.dp, Color.White.copy(.09f), CircleShape)
-                        .background(Color.White.copy(.035f), CircleShape), contentAlignment = Alignment.Center) {
-                        Box(Modifier.fillMaxSize(.86f).background(Color.White.copy(.07f), CircleShape))
-                        ClayDot(look.palette, Modifier.fillMaxSize(.74f),
-                            if (connected) DotMood.Listening else DotMood.Idle, look.accessory,
-                            species = look.species,
-                            animatePortrait = android.animation.ValueAnimator.areAnimatorsEnabled())
-                    }
+                    CallPortrait(look, diameter, connected, interactive = !incoming)
                     Spacer(Modifier.height(18.dp))
                 }
                 Text(look.displayName, color = Color.White, fontWeight = FontWeight.SemiBold,
@@ -225,6 +248,8 @@ internal fun CallSurface(
         }
     }
 }
+
+internal val LocalCallDiameter = staticCompositionLocalOf { 80.dp }
 
 private val rim = Brush.verticalGradient(listOf(
     Color.White.copy(.4f), Color.White.copy(.08f), Color.Black.copy(.12f), Color.White.copy(.35f)
@@ -272,7 +297,7 @@ internal fun RowScope.CallControl(
                 selected = active
             }
         }, horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.widthIn(max = 80.dp).fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
+        Box(Modifier.widthIn(max = LocalCallDiameter.current).fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
             Box(Modifier.fillMaxSize().background(fill, CircleShape).border(1.dp, rim, CircleShape),
                 contentAlignment = Alignment.Center) {
                 Icon(icon, null, Modifier.size(if (danger || answer) 36.dp else 32.dp),
