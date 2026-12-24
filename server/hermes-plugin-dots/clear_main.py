@@ -136,18 +136,17 @@ def exchange(db, roots, joined, returned, ids):
         if event.get("type") != "message":
             continue
         if event.get("role") == "user":
-            if owner[ident] in roots:
+            # Before ``exchange`` was recorded, only Hermes' note of its id shows which turn a follow-up joined.
+            if not known and ident in joined:
+                owner[ident] = owner.get(joined[ident], joined[ident])
+            elif owner[ident] in roots:
                 latest = owner[ident]
                 if stray and not known:
                     unclear.add(ident)  # Perhaps the last photo of an album whose others aren't linked to it.
                 stray = False
             elif not text.startswith("/") and not event.get("control"):
-                # Before ``exchange`` was recorded, only Hermes' note of its id shows which turn a follow-up joined.
-                if ident in joined:
-                    owner[ident] = owner.get(joined[ident], joined[ident])
-                else:
-                    unclear.add(ident)
-                    stray = event.get("kind") == "file" and not known
+                unclear.add(ident)
+                stray = event.get("kind") == "file" and not known
         elif owner[ident] == ident:
             if event.get("audio_call"):
                 unclear.add(ident)
@@ -312,6 +311,18 @@ def _retire(db, requests, replies):
     return shared
 
 
+def _unpin(runner):
+    """Background results reuse the instructions of her last message, which quote Menaka's message before it."""
+    guide = Path(__file__).with_name("ROUTINES.md").read_text(encoding="utf-8")
+    pin = runner.session_store.get_prompt_pin(KEY)
+    if pin and pin["channel_prompt"] != guide:
+        runner.session_store.set_prompt_pin(KEY, {**pin, "channel_prompt": guide})
+    state = runner._peek_session_state(KEY)
+    if state and state.conversation.channel_pin:
+        state.conversation.channel_pin = (guide, state.conversation.channel_pin[1])
+    return guide
+
+
 def _owned_files(home, found):
     """Stored copies of these attachments, and Hermes' working copy of each. None if a folder isn't safe."""
     paths = set()
@@ -355,6 +366,11 @@ def forget(runner, home, history, ids, confirm=None):
     with closing(sqlite3.connect(history.path, timeout=2, isolation_level=None, uri=True)) as db:
         try:
             db.execute("ATTACH DATABASE ? AS agent", ((home / "state.db").as_uri() + "?mode=rw",))
+            if confirm is not None:
+                # Hermes' store needs its own turn, and would wait far longer for a busy database. Harmless if the rest fails.
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("ROLLBACK")
+                guide = _unpin(runner)
             db.execute("BEGIN" if confirm is None else "BEGIN IMMEDIATE")
             roots, joined, returned = _roots(db)
             match = exchange(db, roots, joined, returned, ids)
@@ -373,6 +389,8 @@ def forget(runner, home, history, ids, confirm=None):
             if files is None:
                 return "protected", [], 0, []
             runner._evict_cached_agent(KEY, commit_memory=False)
+            db.execute("""UPDATE agent.gateway_routing SET entry_json=json_set(entry_json,'$.prompt_pin.channel_prompt',?)
+                          WHERE session_key=? AND json_extract(entry_json,'$.prompt_pin') IS NOT NULL""", (guide, KEY))
             changed = _unquote(db, found, owner)
             rows = [(row,) for row in _context_rows(db, roots, wanted, found)]
             gone = [db.execute("SELECT role, content, platform_message_id FROM agent.messages WHERE id=?", row).fetchone() for row in rows]

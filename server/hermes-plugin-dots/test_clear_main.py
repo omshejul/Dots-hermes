@@ -27,7 +27,8 @@ def main():
     db.messages.append(entry.session_id, NewMessage(role="user",content="example"))
     other = store.get_or_create_session(SessionSource(platform=platform, chat_id="another", user_id="owner"))
     runner = NS(_session_db=db, session_store=store, _is_session_running=Mock(return_value=False),
-                _session_key_for_source=store._generate_session_key, _evict_cached_agent=Mock())
+                _session_key_for_source=store._generate_session_key, _evict_cached_agent=Mock(),
+                _peek_session_state=Mock(return_value=None))
     # A guide update changes only the owner model binding, once per revision.
     for sid in (entry.session_id, other.session_id):
         db.sessions.patch_model_config(sid, {"codex_thread_id": "old", "other_setting": "keep"})
@@ -176,7 +177,7 @@ def _forget(home, store, db, runner, src, other):
     hist = _History(path)
     names = "plum late_reply plum_reply followup pear pear_reply fig fig_reply bell room photo1 photo2 photos_reply late quote " \
             "quote_reply call old_ticket release after ticket lost old1 old2 tiny tiny_reply long yes1 yes1_reply yes2 yes2_reply file steer slow_a slow_b slow_c need between card alb " \
-            "alb_reply quoted1 quoted2 only".split()
+            "alb_reply quoted1 quoted2 only back_a back_c".split()
     ids = {name: f"{i:032x}" for i, name in enumerate(names, 1)}
     folder = home / "platforms" / "dots"
     for name in ("voice", "files"):
@@ -294,9 +295,13 @@ def _forget(home, store, db, runner, src, other):
         state(f"INSERT INTO {table}({column},holder,acquired_at,expires_at) VALUES (?,'x',0,?)", sid, time.time() + 60)
         assert send([ids["plum"]], plum)[0] == "busy"
         state(f"DELETE FROM {table}")
+    store.set_prompt_pin(KEY, dict(version=1, context_key="k", context_prompt="c", redact_pii=False,
+                                   channel_prompt="Last: Quince answer", parent_chat_id=None))
     with sqlite3.connect(home / "state.db") as locked:
         locked.execute("BEGIN IMMEDIATE")
+        asked = time.monotonic()
         assert send([ids["plum"]])[0] == "preview" and send([ids["plum"]], plum)[0] == "busy"
+        assert time.monotonic() - asked < 10
         locked.rollback()
     # Hermes' own copies of the request, its result and the delivered reply.
     admit("plum", {"native_text_v1": {"event": {"text": "Quince secret"}}})
@@ -347,6 +352,11 @@ def _forget(home, store, db, runner, src, other):
     assert rows() == before and attached.exists() and team.epoch == 0 and not hist.forgotten()["forgotten"]
     assert db.sessions.get(sid).model_config["codex_thread_id"] == "old"
 
+    # What the last message's instructions quoted is reused for background results, even after a restart.
+    conversation = NS(channel_pin=("Last: Quince answer", None))
+    runner._peek_session_state.return_value = NS(conversation=conversation)
+    store.set_prompt_pin(KEY, dict(version=1, context_key="k", context_prompt="c", redact_pii=False,
+                                   channel_prompt="Last: Quince answer", parent_chat_id=None))
     seq = hist.seq
     # The messages have already gone when this fails, so it still counts and every app still hears of it.
     with patch("pathlib.Path.iterdir", side_effect=PermissionError):
@@ -365,6 +375,8 @@ def _forget(home, store, db, runner, src, other):
     assert hist.unquoted({"reply_to": ids["plum_reply"]}, "> Quince answer\n\nLater") == "Later"
     assert hist.unquoted({"reply_to": ids["pear_reply"]}, "> Pear answer\n\nLater").startswith("> ")
     assert hist.seq == seq + 1  # Reminders and check-ins drop what they read before this.
+    assert "uince" not in repr((conversation.channel_pin, store.get_prompt_pin(KEY)))
+    assert not state("SELECT 1 FROM gateway_routing WHERE entry_json LIKE '%uince%'")
     left = rows()
     # Only its own exchange goes. Nothing remains in the rows, active or not.
     assert not any("uince" in text or "Private lookup" in text for text in left), left
@@ -464,6 +476,14 @@ def _forget(home, store, db, runner, src, other):
     row("user", "Queued", "slow_b")
     row("assistant", "Got it")
     assert send([ids["slow_a"]], [slow[0], slow[2]]) == ("ok", [slow[0], slow[2]], 2)
+    assert rows()[-2:] == ["Queued", "Got it"]
+    # So it does when private work later returned to that follow-up.
+    slow = [event("back_a", "user", "Slower question"), event("back_c", "user", "Hurry more")]
+    row("user", "Slower question", "back_a")
+    row("user", 'Origin {"message_id": "%s"}\n\nHurry more' % ids["back_c"])
+    db.messages.append(sid, NewMessage(role="user", content='Done {"owner_turn": "%s"}' % ids["back_c"], platform_message_id="work-" + "c" * 32))
+    row("assistant", "Slower answer")
+    assert send([ids["back_c"]], slow) == ("ok", slow, 2)
     assert rows()[-2:] == ["Queued", "Got it"]
 
     # An older ticket can arrive well after the request it answers.
