@@ -862,7 +862,7 @@ class ZenRenderTest {
         rule.onNodeWithText("Retry").assertDoesNotExist()
         rule.runOnIdle { state = UpdateState.Failed(release, "Interrupted") }
         val retry = rule.onNodeWithText("Retry").assertIsDisplayed()
-        val name = rule.onNodeWithText(ChatUiState().agentName, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val name = rule.onNodeWithText(ChatUiState().agentName).getUnclippedBoundsInRoot()
         val pill = retry.getUnclippedBoundsInRoot()
         Assert.assertTrue(pill.top >= name.bottom)
         Assert.assertEquals((name.left + name.right).value, (pill.left + pill.right).value, 2f)
