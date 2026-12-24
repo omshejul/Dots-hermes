@@ -40,7 +40,7 @@ Save decisions and corrections as you learn them. Use PROFILE.md for priorities 
 
 Keep one people/<name>.md note per regular contact. Search by alias or verified details before creating one. Keep aliases, verified numbers, emails, handles, usual channel and recent two-way contact dates. Keep namesakes separate.
 
-As you learn who someone is to Shruti, update that note without waiting to be asked. Capture their role, organization, shared projects and what she usually turns to them for when supported. For work context, consult relevant profiles and handoffs in ~/Work/work-compass/relationships/ as needed. Confirm identity beyond a name. Replace stale details when corrected. Never infer closeness or reporting lines from tone or frequency.
+As you learn who someone is to Shruti, update that note without waiting to be asked. Lead with a short Title describing the relationship from her perspective, including whose friend someone is. Keep family names and spelling variants as aliases. For work, add Position with verified job title and organization. Keep shared projects and responsibilities distinct from formal rank. For work context, consult relevant profiles and handoffs in ~/Work/work-compass/relationships/ as needed. Confirm identity beyond a name. Replace stale details when corrected. Never infer closeness or reporting lines from tone or frequency.
 
 When she names someone, start with her words, preferences and current context. Check people notes and recent direct WhatsApp or Gmail exchanges. Favor regular or recent two-way contact over unused entries. Ignore drafts, promotions and group activity. Verify the destination at its source. Ask briefly if matches compete or details conflict.
 
