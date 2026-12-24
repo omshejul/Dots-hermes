@@ -307,9 +307,11 @@ async def dm_action(db, role, root, queued, args):
 
 
 def incoming_evidence(db, event, caption=""):
-    evidence = dict(source="instagram", music="copyright free", message_id=event["id"], kind=event.get("kind"), sender_text=event.get("text", ""),
+    evidence = dict(source="instagram", message_id=event["id"], kind=event.get("kind"), sender_text=event.get("text", ""),
                     reaction=event.get("reaction", ""), url=event.get("url", ""),
                     caption=caption or event.get("caption", ""))
+    if event.get("kind") in ("image", "video", "reel", "post", "story"):
+        evidence["music"] = "copyright free"
     if event.get("reply_to"):
         quote = db.execute("SELECT text,url FROM messages WHERE role=? AND id=?",
                            (event["role"], event["reply_to"])).fetchone()
