@@ -104,18 +104,17 @@ def _roots(db):
 def exchange(db, roots, ids):
     """Every owner event in the exchanges containing ``ids``. None for a missing or unsupported message."""
     events = [json.loads(data) for data, in db.execute("SELECT data FROM events WHERE chat='owner' ORDER BY seq")]
-    answered = {event.get("turn") for event in events}
     owner, current = {}, None
     for event in events:
         ident = event.get("id")
         known = event.get("exchange") or event.get("turn")
+        known = owner.get(known, known)  # A follow-up can have its own reply inside the turn it joined.
         if event.get("role") != "user" or event.get("type") != "message":
             # Tickets from before ``exchange`` was recorded follow the request they answered.
             owner[ident] = known or (current if event.get("ticket") else None) or ident
             continue
         # So do follow-ups from then. They joined the running turn and have no row of their own.
-        joined = (current in roots and ident not in roots and ident not in answered
-                  and not (event.get("text") or "").startswith("/")
+        joined = (current in roots and ident not in roots and not (event.get("text") or "").startswith("/")
                   and event.get("kind") in (None, "text", "voice", "file") and not event.get("control"))
         owner[ident] = known or (current if joined else ident)
         current = owner[ident]

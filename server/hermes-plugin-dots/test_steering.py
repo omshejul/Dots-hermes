@@ -16,6 +16,7 @@ class Steering(IsolatedAsyncioTestCase):
                          _queue_or_replace_pending_event=Mock(),
                          _steer_text_with_origin=lambda text, event: text,
                          _fold_into_running_turn=Mock())
+        self.fold = self.runner._fold_into_running_turn
         install(self.runner)
         self.event = NS(message_type=NS(value='text'), internal=False, get_command=lambda: None, media_urls=[])
         self.source = NS(platform=NS(value='dots'))
@@ -26,15 +27,17 @@ class Steering(IsolatedAsyncioTestCase):
     async def test_text(self):
         self.assertEqual(await self.send(), (True, None))
         self.session.request_steer.assert_called_once_with('Thursday')
-        self.runner._fold_into_running_turn.assert_called_once()
+        self.fold.assert_called_once()
 
     async def test_private_follow_up_records_its_exchange(self):
-        self.source.chat_id = 'owner'
-        self.event.message_id = 'later'
-        self.event.raw_message = {}
-        adapter = NS(_turns={'owner': 'first'}, _history=Mock(), _work_return=None, _call_active=False)
-        self.assertEqual(await self.runner._busy_skill_turn(self.event, self.source, 'key', adapter), (True, None))
-        adapter._history.update.assert_called_once_with('later', exchange='first')
+        target = NS(_history=Mock())
+        self.fold.return_value = NS(running_event=lambda: NS(message_id='first'))
+        self.runner._delivery_adapter_for = Mock(return_value=target)
+        self.runner._fold_into_running_turn(None, 'agent:main:dots:dm:owner', NS(message_id='later', source=None))
+        target._history.update.assert_called_once_with('later', exchange='first')
+        self.runner._fold_into_running_turn(None, 'another', NS(message_id='other', source=None))
+        target._history.update.assert_called_once()
+        self.assertEqual(self.fold.call_count, 2)
 
     async def test_voice(self):
         self.event.message_type.value = 'voice'

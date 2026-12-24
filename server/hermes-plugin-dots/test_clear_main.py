@@ -173,7 +173,7 @@ def _forget(home, store, db, runner, src, other):
     assert sid != older
     path = home / "forget.db"
     hist = _History(path)
-    names = "plum plum_reply followup pear pear_reply fig fig_reply bell room photo1 photo2 photos_reply late quote " \
+    names = "plum late_reply plum_reply followup pear pear_reply fig fig_reply bell room photo1 photo2 photos_reply late quote " \
             "quote_reply call old_ticket release after".split()
     ids = {name: f"{i:032x}" for i, name in enumerate(names, 1)}
     folder = home / "platforms" / "dots"
@@ -196,6 +196,7 @@ def _forget(home, store, db, runner, src, other):
             hist.add(dict(id="tool-1", type="tool", turn=ids["plum"], label="Quince lookup"))["seq"],
             event("plum_reply", "agent", "Quince answer", turn=ids["plum"]),
             event("followup", "user", "And the quince jam?"),
+            event("late_reply", "agent", "Quince jam too", turn=ids["followup"]),
             event("old_ticket", "agent", "Quince ticket", ticket=True, reminder=True)]
     row("user", "Quince secret", "plum")
     row("assistant", "Quince partial")
@@ -259,10 +260,10 @@ def _forget(home, store, db, runner, src, other):
     assert send([ids["plum"]])[0] == "busy"
     adapter._owner_busy.return_value = False
     # Any part of the exchange selects all of it, including the follow-up and ticket.
-    for name in ("plum", "plum_reply", "followup", "old_ticket"):
-        assert send([ids[name]]) == ("preview", plum, 4), send([ids[name]])
+    for name in ("plum", "plum_reply", "followup", "late_reply", "old_ticket"):
+        assert send([ids[name]]) == ("preview", plum, 5), send([ids[name]])
     assert send([ids["bell"]]) == ("preview", [bell], 1)
-    assert send([ids["plum"]], plum[:-1]) == ("changed", plum, 4)
+    assert send([ids["plum"]], plum[:-1]) == ("changed", plum, 5)
     job = "INSERT INTO work_jobs VALUES ('job',?,?,?,?)"
     hist._db.execute(job, ("resume:" + ids["plum"], sid, "pending", time.time()))
     assert send([ids["plum"]], plum)[0] == "busy"
@@ -280,7 +281,7 @@ def _forget(home, store, db, runner, src, other):
     assert db.sessions.get(sid).model_config["codex_thread_id"] == "old"
 
     seq = hist.seq
-    assert send([ids["followup"]], plum) == ("ok", plum, 4)
+    assert send([ids["followup"]], plum) == ("ok", plum, 5)
     assert adapter._push.await_args_list[0].args == ({"type": "forgotten", "seqs": plum, "seq": seq + 1},)
     assert hist.seq == seq + 1  # Reminders and check-ins drop what they read before this.
     left = rows()

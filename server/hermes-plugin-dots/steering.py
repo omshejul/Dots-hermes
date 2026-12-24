@@ -28,6 +28,20 @@ def install(runner):
             return spawn(target, args, name, **kwargs)
         runner._spawn_release_thread = release
 
+    # Every accepted follow-up passes here. Deleting it later needs to know which reply it joined.
+    fold = getattr(runner, "_fold_into_running_turn", None)
+    if fold:
+        def joined(agent, session_key, event):
+            result = fold(agent, session_key, event)
+            try:
+                running = result.running_event() if result else None
+                if session_key == "agent:main:dots:dm:owner" and running:
+                    runner._delivery_adapter_for(event.source)._history.update(event.message_id, exchange=running.message_id)
+            except Exception:
+                log.exception("Follow-up accepted, its exchange was not recorded")
+            return result
+        runner._fold_into_running_turn = joined
+
     original = runner._busy_skill_turn
 
     async def handle(event, source, session_key, adapter=None):
@@ -77,9 +91,6 @@ def install(runner):
                     try:
                         agent._turn_user_intervened = True
                         runner._fold_into_running_turn(agent, session_key, event)
-                        # Deleting it later needs to know which reply it belongs to.
-                        if owner and target._turns.get("owner"):
-                            target._history.update(event.message_id, exchange=target._turns["owner"])
                     except Exception:
                         log.exception("Follow-up accepted, bookkeeping failed")
                     return True, None
