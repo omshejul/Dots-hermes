@@ -64,6 +64,13 @@ class InstagramBridge(IsolatedAsyncioTestCase):
                 bridge.publish_portrait(self.client, bridge.base64.b64encode(bytes(1008)).decode(), style)
             self.client.rupload.assert_called_once()
 
+    def test_music_label_is_only_for_media(self):
+        for kind in ("image", "video", "reel", "post", "story"):
+            evidence = bridge.incoming_evidence(self.channel.db, dict(id="1", kind=kind))
+            self.assertEqual(evidence["music"], "copyright free")
+        for kind in ("text", "reaction", "profile", "link", "share", "other"):
+            self.assertNotIn("music", bridge.incoming_evidence(self.channel.db, dict(id="1", kind=kind)))
+
     def test_only_verified_private_peers(self):
         def identify(sender, peer, pk, group=False):
             self.client.thread_raw.return_value = dict(

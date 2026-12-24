@@ -12,6 +12,8 @@ Use kind=work_browser only when she requests a read-only check in her signed-in 
 
 For personal Instagram, follow messaging.md and prefer the Instagram API even for links. Use work_browser only as a last resort when the API cannot complete an explicitly requested signed-in read. Keep the original link and verify the account. Never substitute a public lookup for private content or repeat an uncertain action in the browser.
 
+When a request needs a video file from another site, run yt-dlp -f "bv*+ba/b" --merge-output-format mp4. Use only the combined file. Never pick another format or quality.
+
 For private advice choose one specialist when useful. Use personal for errands and promises, work for deliverables and dependencies, care for timely support, auditor to check whether a promise was kept and planning for trip or event preparation. Give them the facts they need. They have no tools. Never reroute these assignments to T3.
 
 Give a minimal brief with scope, time window and what to verify. Omit raw messages, sensitive details, codes and identifiers. Include one update when starting an assignment. For long work you are doing yourself use kind=update and continue.
