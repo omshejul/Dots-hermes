@@ -1,7 +1,7 @@
 import tempfile
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -14,7 +14,8 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
             token = "t" * 40
-            async with TestClient(TestServer(bridge.application(home, token))) as client:
+            primary = AsyncMock(return_value={"text": "owner answer"})
+            async with TestClient(TestServer(bridge.application(home, token, primary))) as client:
                 owner = dict(role="owner", id="1", text="private detail")
                 friend = dict(role="friend", id="1", text="test question")
                 self.assertEqual((await client.post("/event", json=owner)).status, 403)
@@ -24,8 +25,7 @@ class InstagramBridge(IsolatedAsyncioTestCase):
                     result = await client.post(path, headers=headers, json=value)
                     return await result.json()
 
-                with patch.object(bridge, "owner_reply", return_value='{"text":"owner answer"}') as primary, \
-                        patch.object(bridge, "isolated_reply", return_value='{"text":"friend answer"}') as guest:
+                with patch.object(bridge, "isolated_reply", return_value='{"text":"friend answer"}') as guest:
                     self.assertEqual((await post(owner))["text"], "owner answer")
                     self.assertEqual((await post(friend))["text"], "friend answer")
                     self.assertEqual(await post(friend), {})
@@ -36,4 +36,5 @@ class InstagramBridge(IsolatedAsyncioTestCase):
                     self.assertTrue(guest.call_args.kwargs["strict"])
                     self.assertEqual(guest.call_count, 2)
                     primary.assert_awaited_once()
+                    self.assertNotIn('"recent"', primary.call_args.args[1])
                     self.assertEqual([m["text"] for m in search(home)["messages"]], ["private detail"])

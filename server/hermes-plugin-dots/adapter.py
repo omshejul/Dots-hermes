@@ -3220,6 +3220,8 @@ def _tasks_tool(args: dict, **_) -> str:
 
 
 def register(ctx) -> None:
+    from . import instagram_bridge
+    instagram_bridge.register(ctx)
     from .reminders import SCHEMA
     ctx.register_tool(name="menaka_tasks", toolset="dots", schema=SCHEMA, handler=_tasks_tool,
                       check_fn=check_requirements, emoji="🔔", description=SCHEMA["description"])
