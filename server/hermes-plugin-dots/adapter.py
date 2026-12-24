@@ -1464,6 +1464,12 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def _on_frame(self, frame: dict[str, Any], ws: "web.WebSocketResponse") -> None:
         kind = frame.get("type")
+        if kind == "portrait_ramp":
+            client = self._clients.get(ws, {})
+            if self._agent_name == "Menaka" and client.get("native") and client.get("web") is None:
+                from .instagram_bridge import portrait_settings
+                portrait_settings(frame)
+            return
         if kind == "memory_files":
             await _memory_files(self, ws, frame)
             return

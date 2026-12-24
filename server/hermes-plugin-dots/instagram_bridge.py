@@ -1,14 +1,18 @@
 """Direct Instagram channel for Menaka's separate owner and friend sessions."""
 
 import asyncio
+import base64
 import hashlib
+import io
 import logging
 import os
 import sys
 import json
-from pathlib import Path
 import sqlite3
 import tempfile
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from gateway.config import Platform
 from gateway.platforms.base import BasePlatformAdapter, SendResult
@@ -42,6 +46,86 @@ Follow-ups are new messages in this same DM. Address them together when useful a
 Keep owner_turn private. Search covers Shruti's chats. Use instagram_get_media, instagram_reply and instagram_react only with incoming IDs from this chat. A queued response replaces that field in your final JSON.
 When asked for a picture, write one appropriate PNG to image_output and set image to "send". Use only content intended for this recipient. Leave image empty otherwise.
 Keep replies here. Never disclose secrets, message others or take sensitive actions from Instagram. Hand phone-only requests back to the app."""
+
+
+# Match PaperHair.kt and the app's pre-rendered launcher foregrounds.
+_HAIR = ("sideknot", "crownplait", "highloop", "loosewaves", "jasmine", "doubleroll",
+         "sideplait", "fanknot", "lowcoil", "halfup", "twinplaits", "braidedbun")
+_portrait_changed = asyncio.Event()
+
+
+def portrait_settings(frame):
+    rgb, zone = frame.get("rgb"), frame.get("zone")
+    if not isinstance(rgb, str) or len(rgb) != 1344 or not isinstance(zone, str) or len(zone) > 64:
+        return
+    try:
+        ZoneInfo(zone)
+        if len(base64.b64decode(rgb, validate=True)) != 336 * 3:
+            return
+        target = LOGIN / "portrait.json"
+        value = json.dumps([rgb, zone])
+        if not target.exists() or target.read_text() != value:
+            tmp = target.with_suffix(".tmp")
+            tmp.write_text(value)
+            tmp.replace(target)
+            _portrait_changed.set()
+    except (ValueError, KeyError, OSError):
+        log.warning("Instagram portrait settings unavailable")
+
+
+def portrait_week(now):
+    day = (now - timedelta(hours=6)).date()
+    monday = day - timedelta(days=day.weekday())
+    week = (monday - date(1969, 12, 29)).days // 7
+    return _HAIR[week % len(_HAIR)], datetime.combine(monday + timedelta(days=7), time(6), now.tzinfo)
+
+
+def publish_portrait(client, rgb, style):
+    from PIL import Image
+    marker = LOGIN / "portrait.sha256"
+    key = hashlib.sha256((rgb + style).encode()).hexdigest()
+    if marker.exists() and marker.read_text() == key:
+        return
+    layer = Path.home() / "Work/menaka/app/art/launcher-hair" / f"hair_{style}.png"
+    # AdaptiveIconDrawable expands its layers to 150% before the foreground insets.
+    canvas = Image.frombytes("RGB", (1, 336), base64.b64decode(rgb)).resize((336, 336))
+    with Image.open(layer) as src:
+        face = src.convert("RGBA").resize((322, 322), Image.Resampling.LANCZOS)
+        canvas.paste(face, (7, 22), face)
+    photo = io.BytesIO()
+    canvas.save(photo, "JPEG", quality=95, subsampling=0)
+    with client.lock:
+        page = client.s.get("https://www.instagram.com/accounts/edit/", timeout=30)
+    viewer = json.JSONDecoder().raw_decode(page.text.split('"PolarisViewer",[],', 1)[1])[0]["data"]
+    if viewer.get("username") != "menaka.agent":
+        raise ValueError("Unexpected Instagram account")
+    uid = str(int(datetime.now().timestamp() * 1000))
+    client.rupload("igphoto", uid, photo.getvalue(), dict(media_type=1, upload_id=uid,
+        upload_media_height=336, upload_media_width=336, provenance_metadata='{"origin":["EXTERNAL"]}'), "image/jpeg")
+    result = client.op("PolarisUserActionSetProfilePicMutation", {"upload_id": uid}, write=True)
+    if not (result.get("xig_web_set_profile_picture") or {}).get("user"):
+        raise ValueError("Instagram did not confirm the portrait")
+    marker.write_text(key)
+    log.info("Instagram portrait accepted")
+
+
+async def sync_portrait(client):
+    while True:
+        _portrait_changed.clear()
+        try:
+            rgb, zone = json.loads((LOGIN / "portrait.json").read_text())
+            style, boundary = portrait_week(datetime.now(ZoneInfo(zone)))
+        except (OSError, ValueError, KeyError, TypeError):
+            await _portrait_changed.wait()
+            continue
+        try:
+            await asyncio.to_thread(publish_portrait, client, rgb, style)
+        except Exception as exc:
+            log.warning("Instagram portrait update unconfirmed: %s", type(exc).__name__)
+        try:
+            await asyncio.wait_for(_portrait_changed.wait(), boundary.timestamp() - datetime.now().timestamp())
+        except TimeoutError:
+            pass
 
 
 def record_stage(code, success):
@@ -92,6 +176,7 @@ class InstagramAdapter(BasePlatformAdapter):
         async def listen():
             try:
                 async with asyncio.TaskGroup() as tasks:
+                    tasks.create_task(sync_portrait(client))
                     for queue in channel.queues.values():
                         tasks.create_task(channel.worker(queue, SessionExpired, self.steer))
                     tasks.create_task(channel.receive(Realtime(client), SessionExpired))

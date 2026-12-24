@@ -35,6 +35,35 @@ class InstagramBridge(IsolatedAsyncioTestCase):
             self.client.send_text.assert_called_once()
             self.assertEqual(bridge.instagram_failures, {"instagram_delivery": 1})
 
+    def test_profile_uses_local_monday_and_skips_unchanged_uploads(self):
+        from PIL import Image
+        from threading import Lock
+        from zoneinfo import ZoneInfo
+        from datetime import datetime, timedelta
+        monday = datetime(2026, 12, 28, 6, tzinfo=ZoneInfo("Asia/Kolkata"))
+        style, boundary = bridge.portrait_week(monday)
+        self.assertEqual(boundary, monday + timedelta(days=7))
+        self.assertEqual(bridge.portrait_week(boundary - timedelta(seconds=1))[0], style)
+        self.assertNotEqual(bridge.portrait_week(boundary)[0], style)
+        self.assertEqual(bridge.portrait_week(monday + timedelta(weeks=12))[0], style)
+        folder = self.home / "Work/menaka/app/art/launcher-hair"
+        folder.mkdir(parents=True)
+        Image.new("RGBA", (336, 336)).save(folder / f"hair_{style}.png")
+        rgb = bridge.base64.b64encode(bytes([180, 12, 70]) * 336).decode()
+        self.client.lock = Lock()
+        self.client.s.get.return_value.text = '"PolarisViewer",[],{"data":{"username":"menaka.agent"}}'
+        self.client.op.return_value = {"xig_web_set_profile_picture": {"user": {"id": "1"}}}
+        with patch.object(bridge, "LOGIN", self.home), patch.object(Path, "home", return_value=self.home):
+            bridge.publish_portrait(self.client, rgb, style)
+            bridge.publish_portrait(self.client, rgb, style)
+            self.client.op.assert_called_once_with("PolarisUserActionSetProfilePicMutation",
+                {"upload_id": self.client.rupload.call_args.args[1]}, write=True)
+            self.client.rupload.assert_called_once()
+            self.client.s.get.return_value.text = '"PolarisViewer",[],{"data":{"username":"other"}}'
+            with self.assertRaises(ValueError):
+                bridge.publish_portrait(self.client, bridge.base64.b64encode(bytes(1008)).decode(), style)
+            self.client.rupload.assert_called_once()
+
     def test_only_verified_private_peers(self):
         def identify(sender, peer, pk, group=False):
             self.client.thread_raw.return_value = dict(

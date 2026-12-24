@@ -38,6 +38,17 @@ internal object LauncherIcon {
         return requireNotNull(context.getDrawable(icon))
     }
 
+    // Send only the visible gradient, never a screenshot or a user-supplied image.
+    fun portraitRamp(context: Context, palette: String): ByteArray {
+        val icon = drawable(context, palette) as AdaptiveIconDrawable
+        icon.setBounds(0, 0, 336, 336)
+        val strip = Bitmap.createBitmap(1, 336, Bitmap.Config.ARGB_8888)
+        icon.background.draw(android.graphics.Canvas(strip).apply { translate(-168f, 0f) })
+        return ByteArray(336 * 3) { i ->
+            (strip.getPixel(0, i / 3) ushr (16 - 8 * (i % 3))).toByte()
+        }
+    }
+
     fun portrait(context: Context, palette: String, size: Int): Bitmap {
         val bitmap = drawable(context, palette).toBitmap(size, size)
         return RoundedBitmapDrawableFactory.create(context.resources, bitmap).apply {

@@ -54,6 +54,21 @@ class CustomPortraitTest {
         assertTrue("Refresh app/art/launcher-hair from build/launcher-hair for $mismatches", mismatches.isEmpty())
     }
 
+    @Test fun instagramRampMatchesThePortraitBackground() {
+        for (id in listOf("bubblegum", "grape", "#0cbdab")) {
+            val ramp = LauncherIcon.portraitRamp(app, id)
+            assertEquals(336 * 3, ramp.size)
+            val face = requireNotNull(PaperFace.create(app, id, 336, HairStyle.SideKnot))
+            val bitmap = Bitmap.createBitmap(336, 336, Bitmap.Config.ARGB_8888)
+            face.draw(Canvas(bitmap), PaperPose.Rest)
+            val pixel = bitmap.getPixel(168, 12)
+            assertEquals(Color.red(pixel), ramp[36].toInt() and 255)
+            assertEquals(Color.green(pixel), ramp[37].toInt() and 255)
+            assertEquals(Color.blue(pixel), ramp[38].toInt() and 255)
+            assertNotEquals(Color.BLACK, pixel)
+        }
+    }
+
     private fun gradient(id: String) =
         (LauncherIcon.drawable(app, id) as AdaptiveIconDrawable).background as GradientDrawable
 

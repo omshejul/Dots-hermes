@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -119,6 +121,18 @@ class AgentRegistry(
         if (id != UNPAIRED) {
             // Le gateway donne son identifiant (routage des push) et le nom de son profil (nom par défaut).
             watchers[id] = scope.launch {
+                launch {
+                    combine(repo.connection, appearance(id).state) { connection, look ->
+                        val live = connection as? ConnectionState.Connected
+                        if (live?.online == true && !live.demo && live.gatewayUrl == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL)
+                            look.palette.id else null
+                    }.distinctUntilChanged().collectLatest { palette ->
+                        if (palette != null) {
+                            kotlinx.coroutines.delay(3000)
+                            repo.syncPortrait(palette)
+                        }
+                    }
+                }
                 repo.serverAgent.collect { agent ->
                     if (agent == null) return@collect
                     if (store.get(id) != null) store.setRemoteId(id, agent.id)

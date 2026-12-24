@@ -852,6 +852,14 @@ class GatewayChatRepository(
         socket?.send(GatewayProtocol.clarify(target.remoteId ?: messageId, response))
     }
 
+    internal fun syncPortrait(palette: String) {
+        if (config?.url != app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) return
+        val ramp = app.dotshermes.LauncherIcon.portraitRamp(context, palette)
+        socket?.send(JSONObject().put("type", "portrait_ramp")
+            .put("rgb", Base64.getEncoder().encodeToString(ramp))
+            .put("zone", java.time.ZoneId.systemDefault().id).toString())
+    }
+
     override fun setForeground(foreground: Boolean) {
         if (!foreground) {
             browser.stop()
