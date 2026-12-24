@@ -75,7 +75,8 @@ function Conversation({ client, snapshot, look, looks }: {
   const selected = useMemo(() => new Set(snapshot.messages.flatMap((m) => m.id && requested.has(m.id) ? [m.id] : [])),
     [requested, snapshot.messages]);
   const [target, setTarget] = useState<string | null>(null);
-  const [reply, setReply] = useState(() => client.getDraft().reply);
+  const [chosen, setReply] = useState(() => client.getDraft().reply);
+  const reply = client.current(chosen);
   function changeReply(next?: Reply) {
     client.setDraft({ ...client.getDraft(), reply: next });
     setReply(next);

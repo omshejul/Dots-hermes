@@ -164,6 +164,7 @@ def _forget(home, store, db, runner, src, other):
     import time
     from persistence.conversation.messages import NewMessage
     from .adapter import DotsAdapter, _History, ticket_context
+    from gateway.delivery_ledger import compute_obligation_id
     from .clear_main import KEY
     from .heartbeat import key
     older = store.peek_session_id(KEY)
@@ -174,7 +175,7 @@ def _forget(home, store, db, runner, src, other):
     path = home / "forget.db"
     hist = _History(path)
     names = "plum late_reply plum_reply followup pear pear_reply fig fig_reply bell room photo1 photo2 photos_reply late quote " \
-            "quote_reply call old_ticket release after ticket lost".split()
+            "quote_reply call old_ticket release after ticket lost old1 old2 tiny tiny_reply long long_reply ask review_ask".split()
     ids = {name: f"{i:032x}" for i, name in enumerate(names, 1)}
     folder = home / "platforms" / "dots"
     for name in ("voice", "files"):
@@ -198,16 +199,16 @@ def _forget(home, store, db, runner, src, other):
             event("followup", "user", "And the quince jam?"),
             event("late_reply", "agent", "Quince jam too", turn=ids["followup"]),
             event("ticket", "agent", "Quince ticket", ticket=True, reminder=True, exchange=ids["plum"])]
-    # These came before their exchange was recorded, so there is nothing to prove what they belong to.
-    unknown = [event("old_ticket", "agent", "Old ticket", ticket=True, reminder=True), event("lost", "user", "Lost message")]
     row("user", "Quince secret", "plum")
     row("assistant", "Quince partial")
     row("tool", "Quince tool output", tool_call_id="call-1")
-    row("user", "Origin note\nAnd the quince jam?")
+    row("user", 'Origin {"message_id": "%s"}\n\nAnd the quince jam?' % ids["followup"])
     row("assistant", "Quince answer")
     bell = event("bell", "agent", "Bell notice", reminder=True)
     row("assistant", "Bell notice", "bell")
     fig = [event("fig", "user", "Fig question"), event("fig_reply", "agent", "Fig answer", turn=ids["fig"])]
+    # These came before their exchange was recorded, so there is nothing to prove what they belong to.
+    unknown = [event("old_ticket", "agent", "", kind="file", ticket=True, reminder=True), event("lost", "user", "jam")]
     # Someone else's text that only looks like a reference to the exchange.
     row("user", 'Fig question {"owner_turn": "%s"}' % ids["plum"], "fig")
     row("assistant", "Fig answer")
@@ -266,7 +267,7 @@ def _forget(home, store, db, runner, src, other):
     # Any part of the exchange selects all of it, including the follow-up and ticket.
     for name in ("plum", "plum_reply", "followup", "late_reply", "ticket"):
         assert send([ids[name]]) == ("preview", plum, 5), send([ids[name]])
-    for name in ("old_ticket", "lost"):
+    for name in ("old_ticket", "lost", "fig"):
         assert send([ids[name]])[0] == "unsupported"
     assert send([ids["bell"]]) == ("preview", [bell], 1)
     assert send([ids["plum"]], plum[:-1]) == ("changed", plum, 5)
@@ -303,7 +304,10 @@ def _forget(home, store, db, runner, src, other):
     state("""CREATE TABLE IF NOT EXISTS delivery_obligations(obligation_id TEXT, session_key TEXT, platform TEXT, chat_id TEXT,
              content TEXT, state TEXT, created_at REAL, updated_at REAL)""")
     state("""INSERT INTO delivery_obligations(obligation_id,session_key,platform,chat_id,content,state,created_at,updated_at)
-             VALUES ('o',?,'dots','owner','Quince answer','delivered',0,0)""", KEY)
+             VALUES (?,?,'dots','owner','Quince answer','delivered',0,0)""", compute_obligation_id(KEY, ids["plum"], "Quince answer"), KEY)
+    # The same words, owed for something else.
+    state("""INSERT INTO delivery_obligations(obligation_id,session_key,platform,chat_id,content,state,created_at,updated_at)
+             VALUES ('other',?,'dots','owner','Quince answer','failed',0,0)""", KEY)
     hist._db.execute(job, (ids["plum"], sid, "pending", time.time()))
     # An uncertain launch never returns, so it can't hold this up.
     hist._db.execute("UPDATE work_jobs SET state='unconfirmed'")
@@ -343,7 +347,10 @@ def _forget(home, store, db, runner, src, other):
     assert db.sessions.get(sid).model_config["codex_thread_id"] == "old"
 
     seq = hist.seq
-    assert send([ids["followup"]], plum) == ("ok", plum, 5)
+    # The messages have already gone when this fails, so it still counts and every app still hears of it.
+    with patch("pathlib.Path.iterdir", side_effect=PermissionError):
+        assert send([ids["followup"]], plum) == ("ok", plum, 5)
+    assert len(list((folder / "forgotten").iterdir())) == 1
     pushed = [call.args[0] for call in adapter._push.await_args_list]
     assert pushed[0]["type"] == "forgotten" and pushed[0]["seqs"] == plum and pushed[0]["seq"] == seq + 1
     assert set(pushed[0]["ids"]) == {"tool-1", *(ids[n] for n in ("plum", "plum_reply", "followup", "late_reply", "ticket"))}
@@ -351,7 +358,8 @@ def _forget(home, store, db, runner, src, other):
     # An app that can't remove messages itself reconnects and starts its page again.
     legacy.close.assert_awaited_once()
     for table, column in (("session_admissions", "payload_json"), ("state_meta", "value"), ("delivery_obligations", "content")):
-        assert not state(f"SELECT 1 FROM {table} WHERE {column} LIKE '%uince%'"), table
+        kept = [("Quince answer",)] if table == "delivery_obligations" else []
+        assert state(f"SELECT {column} FROM {table} WHERE {column} LIKE '%uince%'") == kept, table
     assert state("SELECT count(*) FROM session_admissions") == [(2,)]
     assert hist.unquoted({"reply_to": ids["plum_reply"]}, "> Quince answer\n\nLater") == "Later"
     assert hist.unquoted({"reply_to": ids["pear_reply"]}, "> Pear answer\n\nLater").startswith("> ")
@@ -377,7 +385,7 @@ def _forget(home, store, db, runner, src, other):
     assert hist._db.execute("SELECT state,return_session FROM work_jobs").fetchall() == [("cancelled", None)]
     assert hist._db.execute("SELECT body FROM decisions").fetchall() == [("Pear",)]
     rest = [json.loads(r[0])["seq"] for r in hist._db.execute("SELECT data FROM events ORDER BY seq")]
-    assert rest == [*pear, *unknown, bell, *fig, *quote]
+    assert rest == [*pear, bell, *fig, *unknown, *quote]
     assert hist.forgotten()["forgotten"] == [*plum, seq + 1] and send([ids["plum"]])[0] == "unsupported"
 
     # Albums are known to Hermes by their last photo. The copies Hermes made for them go too, and only those.
@@ -399,6 +407,36 @@ def _forget(home, store, db, runner, src, other):
     assert "Two photos" not in rows() and "Nice photos" not in rows() and "One photo" in rows()
     assert sorted(p.name for p in cache.iterdir()) == ["after.jpg", "unrelated.jpg"]
     assert sorted(p.name for p in (folder / "files").iterdir()) == [ids["after"] + ".jpg", "original.jpg"]
+
+    assert not list((folder / "forgotten").iterdir())  # Including what was left behind earlier.
+    # An older album isn't linked together, so its last photo can't speak for the rest.
+    event("old1", "user", "Two old photos", kind="file", file=ids["old1"] + ".jpg")
+    event("old2", "user", "", kind="file", file=ids["old2"] + ".jpg")
+    row("user", "Two old photos", "old2")
+    assert send([ids["old1"]])[0] == send([ids["old2"]])[0] == "unsupported"
+
+    # A tiny quote only comes out of the reply that made it. A private return keeps a shortened copy.
+    small = [event("tiny", "user", "Two?"), event("tiny_reply", "agent", "2", turn=ids["tiny"])]
+    row("user", "Two?", "tiny")
+    row("assistant", "2")
+    long = "> 2\n\n" + "Fig \"jam\" é " * 90
+    event("after", "user", "> 2", kind="file", file=ids["after"] + ".jpg", reply_to=ids["tiny_reply"])
+    row("user", "[photo]\n\n> 2", "after")
+    row("assistant", "values > 20 and\nvalues > 2")
+    event("long", "user", long, reply_to=ids["tiny_reply"])
+    row("user", long, "long")
+    row("assistant", "On it")
+    db.messages.append(sid, NewMessage(role="user", content="Evidence " + json.dumps(
+        dict(owner_turn=ids["long"], original_request=long[:800]), ensure_ascii=False), platform_message_id="work-" + "e" * 32))
+    admit("pear", {"native_text_v1": {"event": {"text": "> 2"}}})
+    assert send([ids["tiny"]], small) == ("ok", small, 2)
+    kept = rows()
+    assert "[photo]\n\n" in kept and "values > 20 and\nvalues > 2" in kept and long[5:] in kept
+    assert not any("> 2" in text for text in kept if text.startswith(("Evidence", "Fig", "[photo]")))
+    json.loads(next(text for text in kept if text.startswith("Evidence"))[9:])
+    assert state("SELECT payload_json FROM session_admissions WHERE admission_id='adm-pear'") == [
+        ('{"native_text_v1": {"event": {"text": "> 2"}}}',)]
+    assert hist.unquoted({"reply_to": ids["tiny_reply"]}, "> 2") == ""
 
     # A release announcement is repeated to Menaka for reference with her next requests.
     said = event("release", "agent", "The bell is new")

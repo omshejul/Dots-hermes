@@ -96,6 +96,9 @@ class ChatConfirmation(IsolatedAsyncioTestCase):
         await self.begin()
         await DotsAdapter._on_user_message(self.adapter, dict(self.reply, text="No"), self.phone)
         self.assertFalse(self.adapter._push.await_args.args[0]["yes"])
+        # Forgetting the request takes the question and answer with it.
+        turn, question, answer = self.adapter._history.after("owner", 0, 9)
+        self.assertEqual([turn["id"]] * 2, [question["exchange"], answer["exchange"]])
         self.assertIsNone(self.adapter.places.take_answer(self.phone, self.reply))
         self.assertEqual("cancelled", (await self.finish(error="cancelled"))["reason"])
 

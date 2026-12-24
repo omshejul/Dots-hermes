@@ -112,7 +112,7 @@ def exchange(db, roots, ids):
     a wrong match would delete something else, or leave this behind while saying it's gone.
     """
     events = [json.loads(data) for data, in db.execute("SELECT data FROM events WHERE chat='owner' ORDER BY seq")]
-    owner, unclear, latest, joined = {}, set(), None, []
+    owner, unclear, latest, joined, stray = {}, set(), None, "", False
     for event in events:
         ident, text = event.get("id"), event.get("text") or event.get("transcript") or ""
         known = event.get("exchange") or event.get("turn")
@@ -123,19 +123,26 @@ def exchange(db, roots, ids):
             if owner[ident] in roots:
                 if owner[ident] != latest:
                     latest, joined = owner[ident], None
+                if stray and not known:
+                    unclear.add(ident)  # Perhaps the last photo of an album whose others aren't linked to it.
+                stray = False
             elif not text.startswith("/") and not event.get("control"):
-                # Before ``exchange`` was recorded, only its own row shows which turn a follow-up joined.
+                # Before ``exchange`` was recorded, only Hermes' note of its id shows which turn a follow-up joined.
                 if joined is None:
-                    joined = [content or "" for row in _context_rows(db, roots, {latest}, []) for content, in db.execute(
-                        "SELECT content FROM agent.messages WHERE id=? AND role='user' AND platform_message_id IS NULL", (row,))]
-                if text.strip() and any(text.strip() in content for content in joined or ()):
+                    joined = "".join(content or "" for row in _context_rows(db, roots, {latest}, []) for content, in db.execute(
+                        "SELECT content FROM agent.messages WHERE id=? AND role='user' AND platform_message_id IS NULL", (row,)))
+                if f'"message_id": "{ident}"' in joined:
                     owner[ident] = latest
                 else:
                     unclear.add(ident)
-        elif text and owner[ident] == ident and (event.get("ticket") or event.get("audio_call") or db.execute(
-                f"SELECT 1 {_OWNER_ROWS} AND m.role='assistant' AND m.platform_message_id IS NULL AND m.content=?",
-                (KEY, text)).fetchone()):
-            unclear.add(ident)
+                    stray = event.get("kind") == "file"
+        elif owner[ident] == ident:
+            if event.get("audio_call"):
+                unclear.add(ident)
+            elif event.get("ticket") or str(ident).startswith("review-") or text and db.execute(
+                    f"SELECT 1 {_OWNER_ROWS} AND m.role='assistant' AND m.platform_message_id IS NULL AND m.content=?",
+                    (KEY, text)).fetchone():
+                unclear.update((ident, latest))  # Part of some request, most likely the one before it.
     if any(ident not in owner for ident in ids):
         return None
     wanted = {owner[ident] for ident in ids}
@@ -179,14 +186,25 @@ def _unquote(db, roots, found, owner):
         event["text"] = unquoted(text)
         db.execute("UPDATE events SET data=? WHERE seq=?", (json.dumps(event, ensure_ascii=False), event["seq"]))
         changed.append(event)
-        rows = _context_rows(db, roots, {owner[event["id"]]}, [])
-        # Rows holding attachments store their text as JSON.
-        for a, b in {(text, event["text"]), *((json.dumps(text, ensure_ascii=x)[1:-1], json.dumps(event["text"], ensure_ascii=x)[1:-1])
-                                              for x in (True, False))}:
-            if a != b:
-                db.executemany("UPDATE agent.messages SET content=replace(content,?,?), api_content=replace(api_content,?,?) "
-                               "WHERE id=?", [(a, b, a, b, row) for row in rows])
-        _rewrite_requests(db, text, lambda value: value.replace(text, event["text"]))
+        # Only this reply's own rows and request, and only where its whole text stands alone. Private returns keep
+        # the first 800 characters, and rows holding attachments store their text as JSON.
+        swaps = {}
+        for a, b in ((text, event["text"]), (text[:800], event["text"][:800])):
+            swaps.update({a: b, **{json.dumps(a, ensure_ascii=x)[1:-1]: json.dumps(b, ensure_ascii=x)[1:-1] for x in (True, False)}})
+        whole = re.compile(r'(?:(?<![^\n"])|(?<=\\n))(?:' + "|".join(map(re.escape, sorted(swaps, key=len, reverse=True)))
+                           + r')(?=["\n]|\\n|$)')
+
+        def change(value):
+            return value and whole.sub(lambda match: swaps[match[0]], value)
+
+        requests = {event["id"], owner[event["id"]]}
+        for row in _context_rows(db, roots, {owner[event["id"]]}, []):
+            role, mid, *old = db.execute("SELECT role, platform_message_id, content, api_content FROM agent.messages WHERE id=?",
+                                         (row,)).fetchone()
+            if role == "user":
+                requests.add(mid)
+                db.execute("UPDATE agent.messages SET content=?, api_content=? WHERE id=?", (*map(change, old), row))
+        _rewrite_requests(db, change, requests)
     for event in found:
         # Her next few requests carried a release announcement for reference, perhaps with earlier wording.
         row = db.execute("SELECT facts FROM release_receipts WHERE id=?", (event.get("id"),)).fetchone()
@@ -197,7 +215,7 @@ def _unquote(db, roots, found, owner):
                 new = [value and copy.sub("", value) for value in (content, api)]
                 if new != [content, api]:
                     db.execute("UPDATE agent.messages SET content=?, api_content=? WHERE id=?", (*new, mid))
-            _rewrite_requests(db, "already_announced_for_reference_only", lambda value: copy.sub("", value))
+            _rewrite_requests(db, lambda value: copy.sub("", value))
     return changed
 
 
@@ -236,12 +254,14 @@ def _map(value, change):
     return change(value) if isinstance(value, str) else value
 
 
-def _rewrite_requests(db, text, change):
+def _rewrite_requests(db, change, only=None):
     """Hermes also keeps each finished request as it was sent."""
-    for admission, payload in db.execute(f"SELECT admission_id, payload_json {_ADMITTED} AND status='terminal'", (KEY,)).fetchall():
-        if text in payload or json.dumps(text, ensure_ascii=False)[1:-1] in payload:
+    for admission, request, payload in db.execute(
+            f"SELECT admission_id, request_id, payload_json {_ADMITTED} AND status='terminal'", (KEY,)).fetchall():
+        old = json.loads(payload)
+        if (only is None or request in only) and (new := _map(old, change)) != old:
             db.execute("UPDATE agent.session_admissions SET payload_json=? WHERE admission_id=?",
-                       (json.dumps(_map(json.loads(payload), change), ensure_ascii=False), admission))
+                       (json.dumps(new, ensure_ascii=False), admission))
 
 
 def _retire(db, requests, replies):
@@ -258,8 +278,9 @@ def _retire(db, requests, replies):
             db.execute("UPDATE agent.session_admissions SET payload_json='{}' WHERE admission_id=?", (admission,))
             db.execute("DELETE FROM agent.state_meta WHERE key=?", ("gateway.admission.result.v1." + admission,))
     if _has(db, "delivery_obligations", "agent"):
-        db.executemany("UPDATE agent.delivery_obligations SET content='' WHERE session_key=? AND content=?",
-                       [(KEY, text) for text in replies])
+        from gateway.delivery_ledger import compute_obligation_id
+        db.executemany("UPDATE agent.delivery_obligations SET content='' WHERE obligation_id=?",
+                       [(compute_obligation_id(KEY, request, text),) for request in requests for text in replies])
     return shared
 
 
@@ -357,12 +378,16 @@ def forget(runner, home, history, ids, confirm=None):
             if db.in_transaction:
                 db.execute("ROLLBACK")
     history.seq = boundary
-    for path in trash.iterdir():
-        path.unlink(missing_ok=True)
+    # The messages have gone, so nothing below may report otherwise. The next one empties what's left here.
+    try:
+        for path in trash.iterdir():
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("Could not empty the forgotten folder (%s)", type(exc).__name__)
     if shared:
         from gateway.session_ingress_media import release_unheld_media
         try:
             release_unheld_media(store, shared)
-        except Exception as exc:  # The messages have gone. Hermes' own cleanup can still collect this.
+        except Exception as exc:  # Hermes' own cleanup can still collect this.
             log.warning("Could not release a cached attachment (%s)", type(exc).__name__)
     return "ok", seqs, count, changed

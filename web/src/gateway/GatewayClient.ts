@@ -18,7 +18,7 @@ import {
   type ToolCall,
 } from "./model";
 import { LinkPreviews, previewsEnabled } from "./LinkPreviews";
-import { canFollowUp, captionFits, followUpText, outgoingText, validFile, type Draft } from "./composition";
+import { canFollowUp, captionFits, followUpText, outgoingText, validFile, type Draft, type Reply } from "./composition";
 import { PendingReactions } from "./reactions";
 import { SavedMessages, type Mark } from "./saved";
 import { Uploads } from "./uploads";
@@ -88,6 +88,7 @@ export class GatewayClient {
   private reactions = new PendingReactions();
   private saved: SavedMessages;
   private drafts = new Map<string, Draft>();
+  private forgotten = new Set<string>();
   private answers = new Map<string, string>();
   private uploads = new Uploads((key) => this.updateMessages(
     (m) => m.key === key && !m.id,
@@ -503,12 +504,17 @@ export class GatewayClient {
     if (!Array.isArray(seqs) || !Array.isArray(names) || !seqs.length) return;
     const gone = new Set(seqs);
     const ids = new Set<string>(names);
-    for (const id of ids) this.answers.delete(id);
+    for (const id of ids) {
+      this.answers.delete(id);
+      this.forgotten.add(id);
+    }
     this.saved.drop(MAIN_CHAT, ids);
     const c = this.chats.get(MAIN_CHAT);
     if (!c) return;
     this.patchChat(MAIN_CHAT, {
-      messages: c.messages.filter((m) => !m.id || !ids.has(m.id)),
+      messages: c.messages.filter((m) => !m.id || !ids.has(m.id)).map((m) =>
+        // Something still waiting to be sent mustn't bring the quote back.
+        !m.id && m.replyTo && ids.has(m.replyTo) ? { ...m, replyTo: undefined, text: m.text.replace(/^> [^\n]+(?:\n\n|$)/, "") } : m),
       tools: c.tools.filter((tool) => !gone.has(tool.seq)),
     });
   }
@@ -757,6 +763,11 @@ export class GatewayClient {
     if (!this.disposed) this.drafts.set(this.activeChat, draft);
   }
 
+  /** A reply being written loses its quote once Menaka has forgotten that message. */
+  current(reply?: Reply): Reply | undefined {
+    return reply && !this.forgotten.has(reply.id) ? reply : undefined;
+  }
+
   toggleMark(mark: Mark, ids: string[]) {
     const targets = new Set(ids);
     const valid = this.snapshot.messages.flatMap((m) => m.id && targets.has(m.id) ? [m.id] : []);
@@ -766,7 +777,7 @@ export class GatewayClient {
   }
 
   send(input: string | Draft): boolean {
-    const draft = typeof input === "string" ? { text: input } : input;
+    const draft: Draft = typeof input === "string" ? { text: input } : { ...input, reply: this.current(input.reply) };
     if (this.disposed || (!draft.file && !draft.text.trim())) return false;
     if (draft.file && (!validFile(draft.file) || !captionFits(draft))) return false;
     return this.enqueue(outgoingText(draft), draft.reply?.id, draft.file);

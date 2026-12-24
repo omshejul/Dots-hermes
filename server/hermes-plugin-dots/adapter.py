@@ -718,7 +718,7 @@ class _History:
         """A phone or browser may still quote a message that has since been forgotten."""
         from .clear_main import unquoted
         gone = self._db.execute("SELECT 1 FROM forgotten WHERE id=?", (str(frame.get("reply_to") or ""),)).fetchone()
-        return unquoted(text) or text if gone else text
+        return unquoted(text) if gone else text
 
     def forget(self, db, events) -> int:
         """Delete these events, with any private work made from their text, in ``db``'s transaction."""
@@ -2049,7 +2049,7 @@ class DotsAdapter(BasePlatformAdapter):
         if not text or chat != (frame.get("chat") or OWNER):
             await self._push(dict(type="error", code="bad_message", client_id=client_id), ws)
             return
-        text = self._history.unquoted(frame, text)
+        text = self._history.unquoted(frame, text) or text
         speakers = self._room_speakers(chat, frame.get("room"))
         if chat == OWNER and speakers and self._call_active:
             await self._push(dict(type="error", code="busy", client_id=client_id), ws)
@@ -2064,6 +2064,7 @@ class DotsAdapter(BasePlatformAdapter):
             "type": "message", "id": uuid.uuid4().hex, "role": "user", "text": text, "ts": _now_ms(), "final": True, "chat": chat,
             **self._history.reply_link(frame, chat),
             **({"room": [d["id"] for d in speakers]} if speakers else {}),
+            **({"exchange": self.places.review["turn"]} if decision else {}),
         })
         response = None
         if (chat == OWNER and (frame.get("chat") or OWNER) == OWNER and not frame.get("room")

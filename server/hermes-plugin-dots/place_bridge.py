@@ -294,7 +294,7 @@ class PlaceBridge:
         question = "review-" + review["ref"]
         review.update(question=question, text=text, until=time.monotonic() + 70)
         event = self.adapter._history.add(dict(type="message", role="agent", id=question,
-            chat="owner", final=True, control=True, reminder=True, text=text, ts=int(time.time()*1000)))
+            chat="owner", final=True, control=True, reminder=True, exchange=review["turn"], text=text, ts=int(time.time()*1000)))
         await self.adapter._push(event)
 
     def take_answer(self, ws, frame):

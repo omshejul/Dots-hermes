@@ -117,6 +117,21 @@ test("forgotten messages leave an open browser live and after a reconnect", asyn
   assert.equal(await page.getByText("Fig", { exact: true }).count(), 1);
 });
 
+test("a reply being written loses its quote when that message is forgotten", async t => {
+  const { page, emit } = await openChat(t, [message(1, "Plum answer"), message(2, "Pear")]);
+  await page.locator(".message-options").first().click({ force: true });
+  await page.locator(".menu-item").first().click();
+  await page.locator(".compose-extra").getByText("Plum answer").waitFor();
+  await page.locator("textarea").fill("Thanks");
+  await emit({ type: "forgotten", seqs: [1], ids: ["1"], seq: 3 });
+  await page.locator(".compose-extra").waitFor({ state: "detached" });
+  await page.locator("textarea").press("Enter");
+  const sent = await page.waitForFunction(() => window.requests.find(f => f.type === "message"));
+  const frame = await sent.jsonValue();
+  assert.equal(frame.text, "Thanks");
+  assert.equal(frame.reply_to, undefined);
+});
+
 test("GFM on both sides and captions, safe links, original copy, local tasks, opt-in image", async t => {
   const source = [
     "# Review", "", "~~draft~~ **Hello** &amp; $a^2+b^2$", "", "- [x] Read", "- [ ] Reply", "",
