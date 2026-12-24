@@ -1,10 +1,11 @@
 import base64
 import io
+import sqlite3
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from .album import album
 
@@ -64,6 +65,25 @@ class Albums(IsolatedAsyncioTestCase):
             self.assertEqual(adapter._history.seq, 2)
             self.assertTrue(adapter._clients[ws]["foreground"])
             adapter.handle_message.assert_awaited_once()
+
+            # What an upload quotes may be forgotten while its files are being saved.
+            adapter._chat_of = lambda frame: "owner"
+            quoted = "a" * 32
+            write = Path.write_bytes
+
+            def forget(path, data):
+                with sqlite3.connect(adapter._history.path) as other:  # Files are written on another thread.
+                    other.execute("INSERT OR IGNORE INTO forgotten VALUES (99,?)", (quoted,))
+                return write(path, data)
+
+            for kind, extra in (("album", {"photos": files}), ("file", {"data": files[0], "name": "a.jpg", "mime": "image/jpeg"})):
+                adapter._history._db.execute("DELETE FROM forgotten")
+                adapter.handle_message.reset_mock()
+                frame = dict(type=kind, chat="owner", client_id="late-" + kind, caption="> Secret\n\n", reply_to=quoted, **extra)
+                with patch.object(Path, "write_bytes", forget):
+                    await (album(adapter, frame, ws) if kind == "album" else DotsAdapter._on_user_file(adapter, frame, ws))
+                self.assertEqual(adapter.handle_message.await_args.args[0].text, "")
+            self.assertFalse(adapter._history._db.execute("SELECT 1 FROM events WHERE data LIKE '%Secret%'").fetchall())
 
     async def test_parts(self):
         from .adapter import DotsAdapter

@@ -89,30 +89,46 @@ def _clear_owner(runner, home, history, mode, files):
 # -- Forget selected exchanges ----------------------------------------------------------------------
 
 _ROOT = re.compile(r'"owner_turn": "([0-9a-f]{32})"')
+_ORIGIN = re.compile(r'"message_id": "([0-9a-f]{32})"')
 _OWNER_ROWS = """FROM agent.messages m JOIN agent.sessions s ON s.id=m.session_id
                  WHERE s.source='dots' AND s.session_key=? AND s.chat_id='owner'"""
 
 
+def _sources(mid, content):
+    """The messages a user row in Hermes' transcript came from. Never judged by their words."""
+    if mid is None:  # Hermes notes the id of each follow-up it adds to a running turn.
+        return _ORIGIN.findall(content or "")
+    # Only a private return may name its original request. Anything else could be quoting that text.
+    linked = _ROOT.search(content or "") if mid.startswith("work-") else None
+    return [linked[1] if linked else mid]
+
+
 def _roots(db):
-    """Turns in Hermes' transcript: request id -> the user rows opening it, including private work returns."""
-    roots = {}
-    for row, sid, mid, content in db.execute(
-            f"SELECT m.id, m.session_id, m.platform_message_id, m.content {_OWNER_ROWS} "
-            "AND m.role='user' AND m.platform_message_id IS NOT NULL", (KEY,)):
-        # Only a return may name its original request. Anything else could be quoting that text.
-        linked = _ROOT.search(content or "") if mid.startswith("work-") else None
-        roots.setdefault(linked[1] if linked else mid, []).append((sid, row))
-    return roots
+    """Which turns each message opened, which turn each follow-up joined, and which had private work return."""
+    roots, joined, returned, turn = {}, {}, set(), (None, None)
+    for row, sid, mid, content, kind in db.execute(
+            f"SELECT m.id, m.session_id, m.platform_message_id, m.content, m.display_kind {_OWNER_ROWS} "
+            "AND m.role='user' ORDER BY m.session_id, m.id", (KEY,)):
+        sources = _sources(mid, content)
+        if mid is not None:
+            roots.setdefault(sources[0], []).append((sid, row))
+            if mid.startswith("work-"):
+                returned.add(sources[0])
+        if mid is not None or kind is not None or turn[0] != sid:
+            turn = sid, sources[0] if mid is not None else None
+        elif turn[1]:
+            joined.update(dict.fromkeys(sources, turn[1]))
+    return roots, joined, returned
 
 
-def exchange(db, roots, ids):
+def exchange(db, roots, joined, returned, ids):
     """The exchanges containing ``ids``: their requests, every event in them, and each event's request.
 
     None when a message is missing, shared, or can't be matched to what Hermes stored. Never guess:
     a wrong match would delete something else, or leave this behind while saying it's gone.
     """
     events = [json.loads(data) for data, in db.execute("SELECT data FROM events WHERE chat='owner' ORDER BY seq")]
-    owner, unclear, latest, joined, stray = {}, set(), None, "", False
+    owner, unclear, latest, stray = {}, set(), None, False
     for event in events:
         ident, text = event.get("id"), event.get("text") or event.get("transcript") or ""
         known = event.get("exchange") or event.get("turn")
@@ -121,41 +137,50 @@ def exchange(db, roots, ids):
             continue
         if event.get("role") == "user":
             if owner[ident] in roots:
-                if owner[ident] != latest:
-                    latest, joined = owner[ident], None
+                latest = owner[ident]
                 if stray and not known:
                     unclear.add(ident)  # Perhaps the last photo of an album whose others aren't linked to it.
                 stray = False
             elif not text.startswith("/") and not event.get("control"):
                 # Before ``exchange`` was recorded, only Hermes' note of its id shows which turn a follow-up joined.
-                if joined is None:
-                    joined = "".join(content or "" for row in _context_rows(db, roots, {latest}, []) for content, in db.execute(
-                        "SELECT content FROM agent.messages WHERE id=? AND role='user' AND platform_message_id IS NULL", (row,)))
-                if f'"message_id": "{ident}"' in joined:
-                    owner[ident] = latest
+                if ident in joined:
+                    owner[ident] = owner.get(joined[ident], joined[ident])
                 else:
                     unclear.add(ident)
-                    stray = event.get("kind") == "file"
+                    stray = event.get("kind") == "file" and not known
         elif owner[ident] == ident:
             if event.get("audio_call"):
                 unclear.add(ident)
             elif event.get("ticket") or str(ident).startswith("review-") or text and db.execute(
                     f"SELECT 1 {_OWNER_ROWS} AND m.role='assistant' AND m.platform_message_id IS NULL AND m.content=?",
                     (KEY, text)).fetchone():
-                unclear.update((ident, latest))  # Part of some request, most likely the one before it.
+                # Part of some earlier request: the one before it, or one that was waiting for private work.
+                unclear.update((ident, latest), (owner[turn] for turn in returned if turn in owner))
     if any(ident not in owner for ident in ids):
         return None
     wanted = {owner[ident] for ident in ids}
     found = [event for event in events if owner[event.get("id")] in wanted]
     if any(event.get("room") or event.get("speaker") or event.get("id") in unclear for event in found) or wanted & unclear:
         return None
+    gone = {event.get("id") for event in found}
+    for event in events:
+        # A later reply that quotes this has to be found in Hermes, or the quote would stay there.
+        if (event.get("id") not in gone and event.get("reply_to") in gone and event.get("role") == "user"
+                and unquoted(event.get("text") or "") != (event.get("text") or "")
+                and not _own(event, owner) & (roots.keys() | joined.keys())):
+            return None
     return wanted, found, owner
+
+
+def _own(event, owner):
+    """The ids Hermes may know this message by. It knows an album, never steered into a turn, by its last photo."""
+    return {event["id"], owner[event["id"]]} if event.get("kind") == "file" else {event["id"]}
 
 
 def _context_rows(db, roots, wanted, found):
     """Rows from each request up to the next turn, plus every compaction copy of them."""
     rows = set()
-    for sid, first in (row for ident in wanted for row in roots.get(ident, ())):
+    for sid, first in (row for ident in wanted | {event.get("id") for event in found} for row in roots.get(ident, ())):
         # A follow-up that joined the turn has its own user row, but no message id.
         end = db.execute("""SELECT min(id) FROM agent.messages WHERE session_id=? AND role='user' AND id>?
                             AND (platform_message_id IS NOT NULL OR display_kind IS NOT NULL)""",
@@ -174,7 +199,7 @@ def _context_rows(db, roots, wanted, found):
     return rows
 
 
-def _unquote(db, roots, found, owner):
+def _unquote(db, found, owner):
     """Take copies of the forgotten messages out of later ones, keeping her own words. Returns the changed events."""
     ids, changed = {event.get("id") for event in found}, []
     for data, in db.execute("SELECT data FROM events WHERE chat='owner'").fetchall():
@@ -189,7 +214,7 @@ def _unquote(db, roots, found, owner):
         # Only this reply's own rows and request, and only where its whole text stands alone. Private returns keep
         # the first 800 characters, and rows holding attachments store their text as JSON.
         swaps = {}
-        for a, b in ((text, event["text"]), (text[:800], event["text"][:800])):
+        for a, b in ((text, event["text"]), (text.strip(), event["text"].strip()), (text[:800], event["text"][:800])):
             swaps.update({a: b, **{json.dumps(a, ensure_ascii=x)[1:-1]: json.dumps(b, ensure_ascii=x)[1:-1] for x in (True, False)}})
         whole = re.compile(r'(?:(?<![^\n"])|(?<=\\n))(?:' + "|".join(map(re.escape, sorted(swaps, key=len, reverse=True)))
                            + r')(?=["\n]|\\n|$)')
@@ -197,11 +222,11 @@ def _unquote(db, roots, found, owner):
         def change(value):
             return value and whole.sub(lambda match: swaps[match[0]], value)
 
-        requests = {event["id"], owner[event["id"]]}
-        for row in _context_rows(db, roots, {owner[event["id"]]}, []):
-            role, mid, *old = db.execute("SELECT role, platform_message_id, content, api_content FROM agent.messages WHERE id=?",
-                                         (row,)).fetchone()
-            if role == "user":
+        own = _own(event, owner)
+        requests = set(own)
+        for row, mid, *old in db.execute(f"SELECT m.id, m.platform_message_id, m.content, m.api_content {_OWNER_ROWS} "
+                                         "AND m.role='user'", (KEY,)).fetchall():
+            if own.intersection(_sources(mid, old[0])):
                 requests.add(mid)
                 db.execute("UPDATE agent.messages SET content=?, api_content=? WHERE id=?", (*map(change, old), row))
         _rewrite_requests(db, change, requests)
@@ -328,8 +353,8 @@ def forget(runner, home, history, ids, confirm=None):
         try:
             db.execute("ATTACH DATABASE ? AS agent", ((home / "state.db").as_uri() + "?mode=rw",))
             db.execute("BEGIN" if confirm is None else "BEGIN IMMEDIATE")
-            roots = _roots(db)
-            match = exchange(db, roots, ids)
+            roots, joined, returned = _roots(db)
+            match = exchange(db, roots, joined, returned, ids)
             if match is None:
                 return "unsupported", [], 0, []
             wanted, found, owner = match
@@ -345,7 +370,7 @@ def forget(runner, home, history, ids, confirm=None):
             if files is None:
                 return "protected", [], 0, []
             runner._evict_cached_agent(KEY, commit_memory=False)
-            changed = _unquote(db, roots, found, owner)
+            changed = _unquote(db, found, owner)
             rows = [(row,) for row in _context_rows(db, roots, wanted, found)]
             gone = [db.execute("SELECT role, content, platform_message_id FROM agent.messages WHERE id=?", row).fetchone() for row in rows]
             shared = _retire(db, {event["id"] for event in found} | {mid for _, _, mid in gone if mid},

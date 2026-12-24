@@ -2328,7 +2328,6 @@ class DotsAdapter(BasePlatformAdapter):
         if cached is None:  # an image Hermes refuses (corrupt / unsupported)
             await self._push({"type": "error", "code": "bad_file", "client_id": client_id}, ws)
             return
-        caption = self._history.unquoted(frame, str(frame.get("caption") or "").strip())
         event_id = uuid.uuid4().hex
         stored = self._files_dir / f"{event_id}{Path(name).suffix[:10]}"
         try:
@@ -2345,6 +2344,8 @@ class DotsAdapter(BasePlatformAdapter):
             stored.unlink(missing_ok=True)
             await self._push(dict(type="error", code="bad_file", client_id=client_id), ws)
             return
+        # Checked last. What it quotes may be forgotten during the upload.
+        caption = self._history.unquoted(frame, str(frame.get("caption") or "").strip())
         event = self._history.add({
             "client_id": client_id,
             "type": "message", "id": event_id, "role": "user", "kind": "file", "text": caption, "ts": _now_ms(), "chat": chat,

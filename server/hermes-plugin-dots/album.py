@@ -16,7 +16,6 @@ async def album(adapter, frame, origin=None):
     parts = frame["photos"]
     if not 2 <= len(parts) <= 10:
         raise ValueError("Invalid album size")
-    caption = adapter._history.unquoted(frame, str(frame.get("caption", ""))[:16000])
     prepared = []
     for i, part in enumerate(parts):
         data = base64.b64decode(part, validate=True)
@@ -39,7 +38,7 @@ async def album(adapter, frame, origin=None):
                     "kind": "file",
                     "chat": "owner",
                     "final": True,
-                    "text": caption if not i else "",
+                    "text": "",
                     "ts": int(time.time() * 1000),
                     "file": stored.name,
                     "name": name,
@@ -53,7 +52,14 @@ async def album(adapter, frame, origin=None):
     for _, event in prepared:
         event["exchange"] = mid  # Hermes knows the album by its last photo.
     history = adapter._history
+
+    def words():
+        # Checked last. What it quotes may be forgotten while the photos are prepared.
+        prepared[0][1]["text"] = history.unquoted(frame, str(frame.get("caption", ""))[:16000].strip())
+        return prepared[0][1]["text"]
+
     if origin is None:
+        caption = words()
         events = [history.add(event) for _, event in prepared]
     else:
         # Another connection may have won while we were preparing the files.
@@ -62,6 +68,7 @@ async def album(adapter, frame, origin=None):
             for _, event in prepared:
                 (adapter._files_dir / event["file"]).unlink(missing_ok=True)
             return
+        caption = words()
         prepared[0][1]["client_id"] = client
         prepared[0][1].update(history.reply_link(frame, "owner"))
         previous = history.seq

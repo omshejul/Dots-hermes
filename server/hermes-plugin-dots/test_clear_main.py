@@ -175,7 +175,8 @@ def _forget(home, store, db, runner, src, other):
     path = home / "forget.db"
     hist = _History(path)
     names = "plum late_reply plum_reply followup pear pear_reply fig fig_reply bell room photo1 photo2 photos_reply late quote " \
-            "quote_reply call old_ticket release after ticket lost old1 old2 tiny tiny_reply long long_reply ask review_ask".split()
+            "quote_reply call old_ticket release after ticket lost old1 old2 tiny tiny_reply long yes1 yes1_reply yes2 yes2_reply file steer slow_a slow_b slow_c need between card alb " \
+            "alb_reply quoted1 quoted2 only".split()
     ids = {name: f"{i:032x}" for i, name in enumerate(names, 1)}
     folder = home / "platforms" / "dots"
     for name in ("voice", "files"):
@@ -189,6 +190,9 @@ def _forget(home, store, db, runner, src, other):
     def row(role, text, name=None, session=sid, **extra):
         return db.messages.append(session, NewMessage(role=role, content=text, platform_message_id=ids.get(name), **extra))
 
+    fig = [event("fig", "user", "Fig question"), event("fig_reply", "agent", "Fig answer", turn=ids["fig"])]
+    # These came before their exchange was recorded, so there is nothing to prove what they belong to.
+    unknown = [event("old_ticket", "agent", "", kind="file", ticket=True, reminder=True), event("lost", "user", "jam")]
     pear = [event("pear", "user", "Pear question"), event("pear_reply", "agent", "Pear answer", turn=ids["pear"])]
     row("user", "Pear question", "pear")
     row("assistant", "Pear answer")
@@ -206,9 +210,6 @@ def _forget(home, store, db, runner, src, other):
     row("assistant", "Quince answer")
     bell = event("bell", "agent", "Bell notice", reminder=True)
     row("assistant", "Bell notice", "bell")
-    fig = [event("fig", "user", "Fig question"), event("fig_reply", "agent", "Fig answer", turn=ids["fig"])]
-    # These came before their exchange was recorded, so there is nothing to prove what they belong to.
-    unknown = [event("old_ticket", "agent", "", kind="file", ticket=True, reminder=True), event("lost", "user", "jam")]
     # Someone else's text that only looks like a reference to the exchange.
     row("user", 'Fig question {"owner_turn": "%s"}' % ids["plum"], "fig")
     row("assistant", "Fig answer")
@@ -385,7 +386,7 @@ def _forget(home, store, db, runner, src, other):
     assert hist._db.execute("SELECT state,return_session FROM work_jobs").fetchall() == [("cancelled", None)]
     assert hist._db.execute("SELECT body FROM decisions").fetchall() == [("Pear",)]
     rest = [json.loads(r[0])["seq"] for r in hist._db.execute("SELECT data FROM events ORDER BY seq")]
-    assert rest == [*pear, bell, *fig, *unknown, *quote]
+    assert rest == [*fig, *unknown, *pear, bell, *quote]
     assert hist.forgotten()["forgotten"] == [*plum, seq + 1] and send([ids["plum"]])[0] == "unsupported"
 
     # Albums are known to Hermes by their last photo. The copies Hermes made for them go too, and only those.
@@ -437,6 +438,53 @@ def _forget(home, store, db, runner, src, other):
     assert state("SELECT payload_json FROM session_admissions WHERE admission_id='adm-pear'") == [
         ('{"native_text_v1": {"event": {"text": "> 2"}}}',)]
     assert hist.unquoted({"reply_to": ids["tiny_reply"]}, "> 2") == ""
+
+    # The same words quoted from two places, by an upload and by a follow-up to it. Only one quote goes.
+    first = [event("yes1", "user", "Ready?"), event("yes1_reply", "agent", "Yes", turn=ids["yes1"])]
+    row("user", "Ready?", "yes1")
+    row("assistant", "Yes")
+    event("yes2", "user", "Sure?")
+    event("yes2_reply", "agent", "Yes", turn=ids["yes2"])
+    row("user", "Sure?", "yes2")
+    row("assistant", "Yes")
+    # An album that is only a quote. Hermes trims it before adding its note.
+    event("file", "user", "> Yes\n\n", kind="file", exchange=ids["only"], reply_to=ids["yes1_reply"])
+    event("only", "user", "", kind="file", exchange=ids["only"])
+    row("user", "> Yes\n\n[2 photos]", "only")
+    event("steer", "user", "> Yes\n\nOf it", exchange=ids["only"], reply_to=ids["yes2_reply"])
+    row("user", 'Origin {"message_id": "%s"}\n\n> Yes\n\nOf it' % ids["steer"])
+    row("assistant", "Noted")
+    assert send([ids["yes1"]], first) == ("ok", first, 2)
+    assert rows()[-3] == "\n\n[2 photos]" and rows()[-2].endswith("\n\n> Yes\n\nOf it")
+
+    # An older follow-up joined the running turn after an upload had queued. The upload stays.
+    slow = [event("slow_a", "user", "Slow question"), event("slow_b", "user", "Queued", kind="file"), event("slow_c", "user", "Hurry")]
+    row("user", "Slow question", "slow_a")
+    row("user", 'Origin {"message_id": "%s"}\n\nHurry' % ids["slow_c"])
+    row("assistant", "Slow answer")
+    row("user", "Queued", "slow_b")
+    row("assistant", "Got it")
+    assert send([ids["slow_a"]], [slow[0], slow[2]]) == ("ok", [slow[0], slow[2]], 2)
+    assert rows()[-2:] == ["Queued", "Got it"]
+
+    # An older ticket can arrive well after the request it answers.
+    event("need", "user", "Find the ticket")
+    row("user", "Find the ticket", "need")
+    event("between", "user", "What time is it?")
+    row("user", "What time is it?", "between")
+    db.messages.append(sid, NewMessage(role="user", content='Done {"owner_turn": "%s"}' % ids["need"], platform_message_id="work-" + "d" * 32))
+    event("card", "agent", "", kind="file", ticket=True, reminder=True)
+    assert send([ids["need"]])[0] == send([ids["between"]])[0] == "unsupported"
+
+    # Nor can an older album's quote be traced, so what it quotes can't be promised gone.
+    event("alb", "user", "Album question")
+    event("alb_reply", "agent", "Album answer", turn=ids["alb"])
+    row("user", "Album question", "alb")
+    row("assistant", "Album answer")
+    event("quoted1", "user", "> Album answer\n\nThese", kind="file", reply_to=ids["alb_reply"])
+    event("quoted2", "user", "", kind="file")
+    row("user", "> Album answer\n\nThese", "quoted2")
+    assert send([ids["alb"]])[0] == "unsupported"
 
     # A release announcement is repeated to Menaka for reference with her next requests.
     said = event("release", "agent", "The bell is new")
