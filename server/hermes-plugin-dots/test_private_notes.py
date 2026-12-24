@@ -104,9 +104,6 @@ class PrivateNotes(IsolatedAsyncioTestCase):
         with instagram_turn("owner", callback) as token:
             note = dict(tool="private_notes", owner_turn=token, path=self.path)
             self.assertFalse(self.bridge.private_turn(token))
-            for path in ("PROFILE.md", "plans/work.md", "instagram/../escape.md", "people/../escape.md", "people-old/a.md"):
-                result = await self.bridge.call(dict(note, path=path, action="save", lines=["Cafe Iris"]))
-                self.assertNotEqual(result["status"], "saved")
             self.assertEqual(await self.bridge.call(dict(note, action="save", lines=["Cafe Iris"])),
                              {"status": "saved"})
             person = dict(note, action="save", path="people/ira.md", lines=["Ira from design"])

@@ -379,7 +379,7 @@ def instagram_reply(owner_turn: str, message_id: str, text: str) -> dict:
 
 @app.tool()
 def instagram_react(owner_turn: str, message_id: str, emoji: str) -> dict:
-    """Queue one ❤️ 😂 😮 😢 🔥 👍 or 🙌 on the current sender's DM. Leave final reaction empty if queued."""
+    """Queue one emoji reaction on the current sender's DM. Leave final reaction empty if queued."""
     return _request(dict(tool="instagram_react", owner_turn=owner_turn, message_id=message_id, emoji=emoji))
 
 

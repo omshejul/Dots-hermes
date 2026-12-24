@@ -114,7 +114,7 @@ class InstagramBridge(IsolatedAsyncioTestCase):
             for tool, target in (("instagram_reply", "other"), ("instagram_reply", "old"),
                                  ("instagram_react", "old"), ("instagram_get_media", "old")):
                 results.append(await tools.call(dict(tool=tool, owner_turn=token, message_id=target,
-                                                     text="Cafe", emoji="🔥")))
+                                                     text="Cafe", emoji="✨")))
             return {"text": "duplicate", "reaction": "👍"}
 
         self.owner.side_effect = turn
@@ -123,6 +123,6 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.assertEqual([r["status"] for r in results], ["unavailable", "queued", "queued", "ready"])
         self.assertFalse(Path(results[-1]["local_reel"]).exists())
         self.client.send_text.assert_called_once_with("a", "Cafe", "old")
-        self.client.react.assert_called_once_with("a", "old", "🔥")
+        self.client.react.assert_called_once_with("a", "old", "✨")
         stale = await tools.call(dict(tool="instagram_reply", owner_turn=token, message_id="old", text="late"))
         self.assertEqual(stale["status"], "stale")

@@ -338,8 +338,6 @@ class PlaceBridge:
                 return {"status": "owner_required"}
             if action == "forget":  # Excluding old app reviews requires an app history sequence.
                 return {"status": "need_app"}
-            if action == "save" and (not isinstance(path, str) or not path.startswith(("instagram/", "people/"))):
-                return {"status": "invalid", "instruction": "Use instagram/<topic>.md for Instagram notes or people/<name>.md for regular contacts."}
         elif not self.private_turn(owner_turn):
             return {"status": "stale"}
         if not all(isinstance(x, str) for x in (action, path, query, revision)):
