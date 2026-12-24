@@ -258,8 +258,11 @@ fun ChatScreen(
     fun clearReply() { replyId = null; reminderQuote = null }
     // Never convert a reply into a direct answer when history is cleared or still loading.
     fun missingSource(): Boolean {
-        if (replyId == null || source != null) return false
-        Toast.makeText(context, "Original message unavailable. Cancel the reply to send separately.", Toast.LENGTH_SHORT).show()
+        // An unsent message has no id yet. Quoting it without one would outlive forgetting it.
+        val unsent = source?.sender == Sender.User && replyTo == null
+        if (replyId == null || (source != null && !unsent)) return false
+        Toast.makeText(context, if (unsent) "That message hasn’t sent yet. Cancel the reply to send separately."
+            else "Original message unavailable. Cancel the reply to send separately.", Toast.LENGTH_SHORT).show()
         return true
     }
     fun withReply(body: String) = reply?.let { it.prependIndent("> ") + "\n\n" + body } ?: body

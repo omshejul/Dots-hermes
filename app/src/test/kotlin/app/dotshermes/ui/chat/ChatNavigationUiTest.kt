@@ -278,6 +278,23 @@ class ChatNavigationUiTest {
         ui.runOnIdle { assertEquals(Triple("> budget.pdf · April report\n\nYes", null, "remote-1"), sent) }
     }
 
+    @Test fun replyWaitsUntilTheMessageItQuotesHasBeenSent() {
+        val mine = note(1, "Plum", Sender.User)
+        messages = listOf(mine.copy(remoteId = null))
+        open()
+        ui.onNodeWithText("Plum").performTouchInput { longClick() }
+        ui.onNodeWithText("Reply").performClick()
+        ui.onNode(hasSetTextAction()).performTextInput("Yes")
+        click("Send")
+        ui.runOnIdle {
+            assertEquals(null, sent)
+            messages = listOf(mine)
+        }
+        // The draft and quote are still there.
+        click("Send")
+        ui.runOnIdle { assertEquals(Triple("> Plum\n\nYes", null, "remote-1"), sent) }
+    }
+
     @Test fun pinStarAndBulkActionsPersistOnlyForTheCurrentChat() {
         messages = listOf(note(1, "First"), note(2, "Second"))
         open()
