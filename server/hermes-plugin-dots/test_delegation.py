@@ -81,7 +81,7 @@ class Delegation(IsolatedAsyncioTestCase):
         self.r.hist.get.return_value["text"] = f"> {url} check my stories\n\ntry again"
         self.command.return_value = self.receipt
         args = dict(self.args, kind="work_browser", brief=f"Read both stories at {url}")
-        self.assertEqual((await d.work(self.r, args))["status"], "pending")
+        self.assertEqual((await d.work(self.r, args))["status"], "acknowledged")
         self.assertIn(url, self.command.call_args.kwargs["body"])
 
     async def test_browser_is_private_and_accepts_only_its_own_worker(self):
