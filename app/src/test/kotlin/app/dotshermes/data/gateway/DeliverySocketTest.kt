@@ -27,6 +27,7 @@ class DeliverySocketTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val server = MockWebServer()
     private val incoming = LinkedBlockingQueue<Pair<WebSocket, JSONObject>>()
+    private val pages = LinkedBlockingQueue<JSONObject>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private lateinit var link: GatewayConfig
     private lateinit var repo: GatewayChatRepository
@@ -67,8 +68,9 @@ class DeliverySocketTest {
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val frame = JSONObject(text)
-                    if (frame.getString("type") in listOf("hello","file","voice","message","reaction","file_get"))
+                    if (frame.getString("type") in listOf("hello","file","voice","message","reaction","file_get","forget"))
                         incoming.add(webSocket to frame)
+                    if (frame.getString("type") == "history_page") pages.add(frame)
                 }
             }))
         }
@@ -91,6 +93,10 @@ class DeliverySocketTest {
             .put(agent().put("id","q").put("role","user").put("seq",2))
             .put(agent().put("id","r").put("turn","q").put("seq",3))))
         eventually { repo.canForget && repo.messages.value.size == 3 }
+        // Already hidden here, with its marks and download still around.
+        repo.receipts.deleteForMe(MAIN_CHAT, 2)
+        repo.receipts.saveMarks(MAIN_CHAT, "pins", setOf("r", "a"))
+        val download = app.cacheDir.resolve("r-photo.jpg").apply { writeText("x") }
         send(JSONObject().put("type","tool").put("id","t").put("turn","q").put("name","terminal")
             .put("state","done").put("seq",4).put("ts",4).put("chat",MAIN_CHAT))
         eventually { repo.tools.value.size == 1 }
@@ -110,18 +116,25 @@ class DeliverySocketTest {
         val delete = scope.async { repo.forget(listOf("r"), shown.seqs) }
         val confirmed = next("forget")
         assertEquals(seqs.toString(), confirmed.getJSONArray("confirm").toString())
-        send(JSONObject().put("type","forgotten").put("seqs",seqs))
+        send(JSONObject().put("type","forgotten").put("seqs",seqs).put("seq",9))
         send(result(confirmed, "ok"))
         assertEquals("ok", runBlocking { delete.await() }.result)
         eventually { repo.messages.value.map { it.remoteId } == listOf("a") && repo.tools.value.isEmpty() }
+        assertEquals(setOf("a"), repo.receipts.marks(MAIN_CHAT, "pins"))
+        eventually { !download.exists() }
 
         repo.disconnect()
         assertEquals("offline", runBlocking { repo.forget(listOf("a")) }.result)
         start()
         eventually { repo.messages.value.map { it.remoteId } == listOf("a") }
+        pages.clear()
         // Another phone forgot this one while we were away.
         send(welcome().put("forgotten",JSONArray(listOf(1))))
-        eventually { repo.messages.value.isEmpty() }
+        // That was the whole saved page, so ask for older messages rather than showing an empty chat.
+        assertEquals(MAIN_CHAT, requireNotNull(pages.poll(5, TimeUnit.SECONDS)).getString("chat"))
+        send(JSONObject().put("type","history_page").put("chat",MAIN_CHAT).put("has_more",false)
+            .put("events",JSONArray().put(agent().put("id","older").put("seq",5))))
+        eventually { repo.messages.value.map { it.remoteId } == listOf("older") }
     }
 
     @Test fun expressionsFollowOnlyNewMainRepliesAndTheirFinalEdits() {

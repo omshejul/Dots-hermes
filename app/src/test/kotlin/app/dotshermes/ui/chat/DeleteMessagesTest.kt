@@ -17,12 +17,12 @@ class DeleteMessagesTest {
     @get:Rule val ui = createComposeRule()
     private val calls = mutableListOf<List<Long>?>()
     private var hidden = 0
-    private var gone: List<Long>? = null
+    private var finished = false
 
     private fun open(vararg replies: ForgetReply) {
         val queue = ArrayDeque(replies.toList())
         ui.setContent {
-            DeleteDialog(1, DeleteChoice({ hidden++ }, { gone = it }) { calls += it; queue.removeFirst() }, {}) { it() }
+            DeleteDialog(1, DeleteChoice({ hidden++ }) { calls += it; queue.removeFirst() }, {}) { it(); finished = true }
         }
     }
     private fun click(text: String) = ui.onNodeWithText(text).performClick()
@@ -40,11 +40,11 @@ class DeleteMessagesTest {
         ui.onNodeWithText("Menaka is still replying. I’ll continue when she’s finished.").assertExists()
         ui.mainClock.advanceTimeBy(5000)
         ui.onNodeWithText("Make Menaka forget 2 messages?").assertExists()
-        ui.runOnIdle { assertNull(gone) }
+        ui.runOnIdle { assertFalse(finished) }
         click("Delete 2 messages")
         ui.runOnIdle {
             assertEquals(listOf(null, null, null, seen.seqs), calls)
-            assertEquals(seen.seqs, gone)
+            assertTrue(finished)
             assertEquals(0, hidden)
         }
     }
@@ -53,9 +53,9 @@ class DeleteMessagesTest {
         open(seen, ForgetReply("changed", listOf(4, 5, 6, 7), 3), ForgetReply("ok", listOf(4, 5, 6, 7), 3))
         click("Delete and make Menaka forget")
         click("Delete 2 messages")
-        ui.runOnIdle { assertNull(gone) }
+        ui.runOnIdle { assertFalse(finished) }
         click("Delete 3 messages")
-        ui.runOnIdle { assertEquals(listOf(4L, 5L, 6L, 7L), gone) }
+        ui.runOnIdle { assertTrue(finished); assertEquals(listOf(4L, 5L, 6L, 7L), calls.last()) }
     }
 
     @Test fun failuresAreHonest() {
@@ -63,7 +63,7 @@ class DeleteMessagesTest {
         click("Delete and make Menaka forget")
         click("Delete 2 messages")
         ui.onNodeWithText("Not confirmed").assertExists()
-        ui.onNodeWithText("Nothing was deleted").assertDoesNotExist()
-        ui.runOnIdle { assertNull(gone) }
+        ui.onNodeWithText("Couldn’t delete").assertDoesNotExist()
+        ui.runOnIdle { assertFalse(finished) }
     }
 }

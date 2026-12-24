@@ -13,7 +13,6 @@ import kotlinx.coroutines.delay
 /** [forget] is null when Menaka can't take part, such as in demos and sub-dot chats. */
 internal class DeleteChoice(
     val hide: () -> Unit,
-    val forgotten: (List<Long>) -> Unit = {},
     val forget: (suspend (List<Long>?) -> ForgetReply)? = null,
 )
 
@@ -42,7 +41,7 @@ internal fun DeleteDialog(count: Int, choice: DeleteChoice, dismiss: () -> Unit,
             }
             DeleteStep.Deleting -> {
                 val reply = forget(preview.seqs)
-                if (reply.result == "ok") done { choice.forgotten(reply.seqs) } else handle(reply)
+                if (reply.result == "ok") done {} else handle(reply)
             }
             else -> Unit
         }
@@ -55,7 +54,7 @@ internal fun DeleteDialog(count: Int, choice: DeleteChoice, dismiss: () -> Unit,
         title = { Text(when (step) {
             DeleteStep.Choose -> if (count == 1) "Delete this message?" else "Delete $count messages?"
             DeleteStep.Confirm, DeleteStep.Deleting -> "Make Menaka forget $messages?"
-            DeleteStep.Failed -> if (preview.result == "unknown") "Not confirmed" else "Nothing was deleted"
+            DeleteStep.Failed -> if (preview.result == "unknown") "Not confirmed" else "Couldn’t delete"
             else -> "One moment"
         }) },
         text = { Text(when (step) {

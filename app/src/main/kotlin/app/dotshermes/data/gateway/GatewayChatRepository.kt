@@ -267,6 +267,7 @@ class GatewayChatRepository(
             if (config !== link) return@launch
             try {
                 val disk = LocalChat.open(context, localAgent, link)
+                disk.downloads = audioCacheDir
                 local = disk
                 expireTickets()
                 val meta = disk.restore()
@@ -436,16 +437,31 @@ class GatewayChatRepository(
     }
 
     private fun forgotten(seqs: List<Long>) {
-        val gone = seqs.filterTo(HashSet()) { "$MAIN_CHAT:$it" !in receipts.hidden.value }
-        if (gone.isEmpty()) return
+        if (seqs.isEmpty()) return
+        val gone = seqs.toHashSet()
         // Keep the number hidden too, in case an older page is already on its way.
-        gone.forEach { receipts.deleteForMe(MAIN_CHAT, it) }
+        gone.forEach { if ("$MAIN_CHAT:$it" !in receipts.hidden.value) receipts.deleteForMe(MAIN_CHAT, it) }
+        val removed = chats.value[MAIN_CHAT]?.messages.orEmpty().filter { it.seq in gone }
+        val ids = removed.mapNotNullTo(HashSet()) { it.remoteId }
+        for (kind in listOf("pins", "stars")) {
+            val marks = receipts.marks(MAIN_CHAT, kind)
+            if (marks.any { it in ids }) receipts.saveMarks(MAIN_CHAT, kind, marks - ids)
+        }
         updateChat(MAIN_CHAT) { chat ->
-            val (removed, kept) = chat.messages.partition { it.seq in gone }
-            val turns = removed.mapNotNullTo(HashSet()) { it.remoteId }
-            chat.copy(messages = kept, tools = chat.tools.filterNot { it.turn in turns })
+            chat.copy(messages = chat.messages.filterNot { it.seq in gone }, tools = chat.tools.filterNot { it.seq in gone })
+        }
+        ticketDir.listFiles().orEmpty().forEach { file ->
+            if (file.name.substringAfter('-').substringBefore('-').toLongOrNull() in gone) file.delete()
         }
         chatSearch.reset()
+    }
+
+    /** Nothing left on this page. Older messages may still be on the server. */
+    private fun refillIfEmpty() {
+        val chat = chats.value[MAIN_CHAT] ?: return
+        if (chat.messages.any { it.seq != null } || chat.tools.isNotEmpty()) return
+        updateChat(MAIN_CHAT) { it.copy(loaded = false, loadingOlder = false, oldestSeq = 0L) }
+        requestFirstPage(MAIN_CHAT)
     }
 
     override fun deleteDot(id: String) {
@@ -1408,7 +1424,11 @@ class GatewayChatRepository(
                 }
                 clearRequests[frame.optString("ref")]?.complete(result)
             }
-            "forgotten" -> forgotten(GatewayProtocol.forgotten(frame, "seqs"))
+            "forgotten" -> {
+                forgotten(GatewayProtocol.forgotten(frame, "seqs"))
+                bumpSeq(frame)
+                refillIfEmpty()
+            }
             "forget_result" -> forgetRequests[frame.optString("ref")]?.complete(ForgetReply(
                 frame.optString("result"), GatewayProtocol.forgotten(frame, "seqs"), frame.optInt("count")))
             "dot_deleted" -> {
@@ -1572,6 +1592,7 @@ class GatewayChatRepository(
         prefetchTickets(chats.value[MAIN_CHAT]?.messages.orEmpty())
         if (watchingScreen) socket?.send(GatewayProtocol.screenWatch(true))
         requestFirstPage(_activeChat.value)
+        refillIfEmpty()
         flush()
     }
 

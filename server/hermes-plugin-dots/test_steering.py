@@ -28,6 +28,14 @@ class Steering(IsolatedAsyncioTestCase):
         self.session.request_steer.assert_called_once_with('Thursday')
         self.runner._fold_into_running_turn.assert_called_once()
 
+    async def test_private_follow_up_records_its_exchange(self):
+        self.source.chat_id = 'owner'
+        self.event.message_id = 'later'
+        self.event.raw_message = {}
+        adapter = NS(_turns={'owner': 'first'}, _history=Mock(), _work_return=None, _call_active=False)
+        self.assertEqual(await self.runner._busy_skill_turn(self.event, self.source, 'key', adapter), (True, None))
+        adapter._history.update.assert_called_once_with('later', exchange='first')
+
     async def test_voice(self):
         self.event.message_type.value = 'voice'
         self.event.media_urls = ['note.ogg']

@@ -161,18 +161,25 @@ def _forget(home, store, db, runner, src, other):
     """Fictional exchanges through Hermes' own storage, its compaction and its search."""
     import json
     import sqlite3
+    import time
     from persistence.conversation.messages import NewMessage
-    from .adapter import DotsAdapter, _History
+    from .adapter import DotsAdapter, _History, ticket_context
     from .clear_main import KEY
     from .heartbeat import key
-    sid = store.get_or_create_session(src).session_id
+    older = store.peek_session_id(KEY)
+    db.messages.append(older, NewMessage(role="user", content="An earlier Quince note"))
+    db.sessions.patch_model_config(older, {"codex_thread_id": "older"})
+    sid = store.reset_session(KEY).session_id
+    assert sid != older
     path = home / "forget.db"
     hist = _History(path)
-    ids = {name: f"{i:032x}" for i, name in enumerate(
-        ("plum", "plum_reply", "followup", "pear", "pear_reply", "fig", "fig_reply", "bell", "room"), 1)}
-    voice = home / "platforms" / "dots" / "voice"
-    voice.mkdir(parents=True, exist_ok=True)
-    attached = voice / (ids["plum"] + ".m4a")
+    names = "plum plum_reply followup pear pear_reply fig fig_reply bell room photo1 photo2 photos_reply late quote " \
+            "quote_reply call old_ticket release after".split()
+    ids = {name: f"{i:032x}" for i, name in enumerate(names, 1)}
+    folder = home / "platforms" / "dots"
+    for name in ("voice", "files"):
+        (folder / name).mkdir(parents=True, exist_ok=True)
+    attached = folder / "voice" / (ids["plum"] + ".m4a")
     attached.write_bytes(b"mock")
 
     def event(name, role, text, **extra):
@@ -184,44 +191,48 @@ def _forget(home, store, db, runner, src, other):
     pear = [event("pear", "user", "Pear question"), event("pear_reply", "agent", "Pear answer", turn=ids["pear"])]
     row("user", "Pear question", "pear")
     row("assistant", "Pear answer")
+    # The follow-up arrives after its reply started, so only the transcript shows that they belong together.
     plum = [event("plum", "user", "Quince secret", audio=attached.name),
             hist.add(dict(id="tool-1", type="tool", turn=ids["plum"], label="Quince lookup"))["seq"],
+            event("plum_reply", "agent", "Quince answer", turn=ids["plum"]),
             event("followup", "user", "And the quince jam?"),
-            event("plum_reply", "agent", "Quince answer", turn=ids["plum"])]
+            event("old_ticket", "agent", "Quince ticket", ticket=True, reminder=True)]
     row("user", "Quince secret", "plum")
     row("assistant", "Quince partial")
     row("tool", "Quince tool output", tool_call_id="call-1")
+    row("user", "Origin note\nAnd the quince jam?")
     row("assistant", "Quince answer")
     bell = event("bell", "agent", "Bell notice", reminder=True)
     row("assistant", "Bell notice", "bell")
     fig = [event("fig", "user", "Fig question"), event("fig_reply", "agent", "Fig answer", turn=ids["fig"])]
-    row("user", "Fig question", "fig")
+    # Someone else's text that only looks like a reference to the exchange.
+    row("user", 'Fig question {"owner_turn": "%s"}' % ids["plum"], "fig")
     row("assistant", "Fig answer")
+    quote = [event("quote", "user", "> Quince answer\n\nThanks, noted", reply_to=ids["plum_reply"]),
+             event("quote_reply", "agent", "Welcome", turn=ids["quote"])]
+    row("user", "Private references. {}\n\n> Quince answer\n\nThanks, noted", "quote")
+    row("assistant", "Welcome")
+
     # Hermes copies carried rows when it compacts. Both copies count.
     with sqlite3.connect(home / "state.db") as state:
-        uids = [r[0] for r in state.execute(
-            "SELECT message_uid FROM messages WHERE session_id=? AND active=1 ORDER BY id", (sid,))]
-    texts = [("user", "Pear question", "pear"), ("assistant", "Pear answer", None), ("user", "Quince secret", "plum"),
-             ("assistant", "Quince partial", None), ("tool", "Quince tool output", None),
-             ("assistant", "Quince answer", None), ("assistant", "Bell notice", "bell"),
-             ("user", "Fig question", "fig"), ("assistant", "Fig answer", None)]
+        carried = state.execute("SELECT role,content,platform_message_id,message_uid,tool_call_id FROM messages "
+                                "WHERE session_id=? AND active=1 ORDER BY id", (sid,)).fetchall()
     db.messages.compact(sid, [NewMessage(role="user", content="Earlier summary", compressed_summary=True)] + [
-        NewMessage(role=role, content=text, platform_message_id=ids.get(name), message_uid=uid,
-                   tool_call_id="call-1" if role == "tool" else None)
-        for (role, text, name), uid in zip(texts, uids, strict=True)])
-    row("user", "Work returned" + json.dumps({"owner_turn": ids["plum"]}))
+        NewMessage(role=r, content=c, platform_message_id=p, message_uid=u, tool_call_id=t) for r, c, p, u, t in carried])
+    returned = ticket_context(NS(_history=hist, reminders=None, _rooms={}), hist.get(ids["plum"]))
+    db.messages.append(sid, NewMessage(role="user", content=returned + "\nPrivate lookup complete", display_kind="internal_notification",
+                                       platform_message_id="work-" + "f" * 32))
     row("assistant", "Quince afterthought")
     row("user", "Quince elsewhere", session=other)
     db.sessions.patch_model_config(sid, {"codex_thread_id": "old", "other_setting": "keep"})
     hist._db.executescript("""CREATE TABLE decisions (source TEXT, body TEXT);
-        CREATE TABLE IF NOT EXISTS work_jobs (turn TEXT, return_session TEXT, state TEXT, created REAL);""")
+        CREATE TABLE work_jobs (id TEXT, turn TEXT, return_session TEXT, state TEXT, created REAL);""")
     hist._db.executemany("INSERT INTO decisions VALUES (?,?)",
                          [("chat:" + key(ids["plum"]), "Quince"), ("chat:" + key(ids["pear"]), "Pear")])
 
-    def active():
+    def rows(session=sid):
         with sqlite3.connect(home / "state.db") as state:
-            return [r[0] for r in state.execute(
-                "SELECT content FROM messages WHERE session_id=? AND (active=1 OR compacted=1) ORDER BY id", (sid,))]
+            return [r[0] for r in state.execute("SELECT content FROM messages WHERE session_id=? ORDER BY id", (session,))]
 
     ws, web = object(), object()
     team = NS(epoch=0)
@@ -239,8 +250,7 @@ def _forget(home, store, db, runner, src, other):
         assert reply["type"] == "forget_result" and reply["ref"] == "example"
         return reply["result"], reply["seqs"], reply["count"]
 
-    before = active()
-    assert sum("Quince" in text for text in before) >= 9
+    before = rows()
     assert send([ids["plum"]], client=web) is None
     for bad in (None, [], "x", [1], [""], ["x"] * 51):
         assert send(bad)[0] == "invalid"
@@ -248,44 +258,98 @@ def _forget(home, store, db, runner, src, other):
     adapter._owner_busy.return_value = True
     assert send([ids["plum"]])[0] == "busy"
     adapter._owner_busy.return_value = False
-    # Any part of the exchange selects all of it, including the follow-up that joined it.
-    for name in ("plum", "plum_reply", "followup"):
-        assert send([ids[name]]) == ("preview", plum, 3)
+    # Any part of the exchange selects all of it, including the follow-up and ticket.
+    for name in ("plum", "plum_reply", "followup", "old_ticket"):
+        assert send([ids[name]]) == ("preview", plum, 4), send([ids[name]])
     assert send([ids["bell"]]) == ("preview", [bell], 1)
-    assert send([ids["plum"]], plum[:-1]) == ("changed", plum, 3)
-    import time
-    hist._db.execute("INSERT INTO work_jobs VALUES (?,?,?,?)", ("resume:" + ids["plum"], sid, "pending", time.time()))
+    assert send([ids["plum"]], plum[:-1]) == ("changed", plum, 4)
+    job = "INSERT INTO work_jobs VALUES ('job',?,?,?,?)"
+    hist._db.execute(job, ("resume:" + ids["plum"], sid, "pending", time.time()))
     assert send([ids["plum"]], plum)[0] == "busy"
-    hist._db.execute("UPDATE work_jobs SET state='done'")
-    hist._db.commit()
-    assert active() == before and attached.exists() and team.epoch == 0 and not hist.forgotten()
+    # An uncertain launch never returns, so it can't hold this up.
+    hist._db.execute("UPDATE work_jobs SET state='unconfirmed'")
+    # A failure part way through leaves everything in place.
+    with patch.object(type(hist), "forget", side_effect=OSError):
+        assert send([ids["plum"]], plum)[0] == "failed"
+    (folder / "voice").rename(folder / "elsewhere")
+    (folder / "voice").symlink_to(folder / "elsewhere")
+    assert send([ids["plum"]], plum)[0] == "protected"
+    (folder / "voice").unlink()
+    (folder / "elsewhere").rename(folder / "voice")
+    assert rows() == before and attached.exists() and team.epoch == 0 and not hist.forgotten()
+    assert db.sessions.get(sid).model_config["codex_thread_id"] == "old"
 
-    assert send([ids["followup"]], plum) == ("ok", plum, 3)
-    assert adapter._push.await_args_list[0].args == ({"type": "forgotten", "seqs": plum},)
-    left = active()
-    assert not any("Quince" in text or "Work returned" in text for text in left)
-    assert left == [t for t in before if "Quince" not in t and "Work returned" not in t]
+    seq = hist.seq
+    assert send([ids["followup"]], plum) == ("ok", plum, 4)
+    assert adapter._push.await_args_list[0].args == ({"type": "forgotten", "seqs": plum, "seq": seq + 1},)
+    assert hist.seq == seq + 1  # Reminders and check-ins drop what they read before this.
+    left = rows()
+    # Only its own exchange goes. Nothing remains in the rows, active or not.
+    assert not any("uince" in text or "Private lookup" in text for text in left), left
+    assert len(left) == len(before) - 2 * 5 - 2
     loaded = [m["content"] for m in store.load_transcript(sid)]
-    assert loaded == ["Earlier summary", "Pear question", "Pear answer\nBell notice", "Fig question", "Fig answer"]
+    assert loaded[:3] == ["Earlier summary", "Pear question", "Pear answer\nBell notice"] and loaded[4:] == [
+        "Fig answer", "Private references. {}\n\nThanks, noted", "Welcome"], loaded
+    assert db.sessions.get(sid).message_count == 8
+    assert hist.get(ids["quote"])["text"] == "Thanks, noted" and "reply_to" not in hist.get(ids["quote"])
     hits = db.search.search_messages("Quince")
-    assert {hit.session_id for hit in hits} == {other}
+    assert {hit.session_id for hit in hits} == {older, other}
+    # Nor beside a neighbour that still matches.
+    assert db.search.search_messages("Pear") and "uince" not in repr(db.search.search_messages("Pear"))
+    # Every owner session starts a new model thread, including one reopened later.
     config = db.sessions.get(sid).model_config
     assert "codex_thread_id" not in config and config["other_setting"] == "keep"
+    assert "codex_thread_id" not in db.sessions.get(older).model_config
     assert not attached.exists() and team.epoch == 1
+    assert hist._db.execute("SELECT state,return_session FROM work_jobs").fetchall() == [("cancelled", None)]
     assert hist._db.execute("SELECT body FROM decisions").fetchall() == [("Pear",)]
     rest = [json.loads(r[0])["seq"] for r in hist._db.execute("SELECT data FROM events ORDER BY seq")]
-    assert rest == [*pear, bell, *fig]
-    assert sorted(hist.forgotten()) == plum and send([ids["plum"]])[0] == "unsupported"
-    # A shared-room message belongs to other people too.
-    shared = event("room", "user", "Hello all", room=["guest"])
-    assert send([ids["room"]])[0] == "unsupported"
-    # The newest number is never handed out again, even after a restart.
-    assert send([ids["fig"]], fig)[0] == "ok"
-    hist._db.execute("DELETE FROM events WHERE seq=?", (shared,))
+    assert rest == [*pear, bell, *fig, *quote]
+    assert hist.forgotten() == [*plum, seq + 1] and send([ids["plum"]])[0] == "unsupported"
+
+    # Albums are known to Hermes by their last photo. Its cached copies go too, unless another message has the same one.
+    cache = home / "cache" / "images"
+    cache.mkdir(parents=True, exist_ok=True)
+    (folder / "files" / "original.jpg").write_bytes(b"not ours")
+    for name, data in (("photo1", b"one"), ("photo2", b"two"), ("after", b"two")):
+        (folder / "files" / (ids[name] + ".jpg")).write_bytes(data)
+        (cache / (name + ".jpg")).write_bytes(data)
+    (cache / "unrelated.jpg").write_bytes(b"six")
+    album = [event(name, "user", "", kind="file", file=ids[name] + ".jpg", exchange=ids["photo2"]) for name in ("photo1", "photo2")]
+    row("user", "Two photos", "photo2")
+    album.append(event("photos_reply", "agent", "Nice photos", turn=ids["photo2"]))
+    row("assistant", "Nice photos")
+    event("after", "user", "", kind="file", file=ids["after"] + ".jpg")
+    row("user", "One photo", "after")
+    assert send([ids["photo1"]], album) == ("ok", album, 3)
+    assert "Two photos" not in rows() and "Nice photos" not in rows() and "One photo" in rows()
+    assert sorted(p.name for p in cache.iterdir()) == ["after.jpg", "photo2.jpg", "unrelated.jpg"]
+    assert sorted(p.name for p in (folder / "files").iterdir()) == [ids["after"] + ".jpg", "original.jpg"]
+
+    # A release announcement is repeated to Menaka for reference with her next requests.
+    said = event("release", "agent", "The bell is new")
+    hist._db.execute("INSERT INTO release_receipts VALUES ('r','d',?,'Bell facts')", (ids["release"],))
+    row("assistant", "The bell is new", "release")
+    late = hist.add(dict(id=ids["late"], type="message", role="user", text="Which bell?", chat="owner", ts=1))
+    context = ticket_context(NS(_history=hist, reminders=None, _rooms={}), late)
+    assert "Bell facts" in context
+    row("user", context + "\n\nWhich bell?", "late")
+    assert send([ids["release"]], [said]) == ("ok", [said], 1)
+    assert "Which bell?" in rows()[-1] and "Bell facts" not in repr(rows()) and "bell is new" not in repr(rows())
+    json.loads(rows()[-1].partition("display these references. ")[2].partition("\n\n")[0])
+
+    # Shared rooms belong to other people too. Calls keep their transcript elsewhere.
+    event("room", "user", "Hello all", room=["guest"])
+    event("call", "agent", "Audio call", audio_call={"duration_s": 5})
+    assert send([ids["room"]])[0] == send([ids["call"]])[0] == "unsupported"
+    # Numbers are never handed out again, even after a restart, and a long-offline phone gets all of them.
+    hist._db.executemany("INSERT INTO forgotten VALUES (?)", [(n,) for n in range(1000, 4000)])
+    assert plum[0] in hist.forgotten()
     tail = event("tail", "user", "Last")
+    db.messages.append(sid, NewMessage(role="user", content="Last", platform_message_id="tail"))
     assert send(["tail"], [tail]) == ("ok", [tail], 1)
     hist._db.close()
-    assert _History(path).add(dict(id="next"))["seq"] == tail + 1
+    assert _History(path).seq == 3999
 
 
 if __name__ == "__main__":

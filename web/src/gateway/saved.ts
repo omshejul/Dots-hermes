@@ -35,6 +35,16 @@ export class SavedMessages {
     this.save();
   }
 
+  drop(chat: string, ids: ReadonlySet<string>) {
+    const { pin, star } = this.get(chat);
+    if (![...pin, ...star].some((id) => ids.has(id))) return;
+    this.chats.set(chat, {
+      pin: new Set([...pin].filter((id) => !ids.has(id))),
+      star: new Set([...star].filter((id) => !ids.has(id))),
+    });
+    this.save();
+  }
+
   retain(keep: (chat: string) => boolean) {
     const before = this.chats.size;
     for (const chat of this.chats.keys()) if (!keep(chat)) this.chats.delete(chat);

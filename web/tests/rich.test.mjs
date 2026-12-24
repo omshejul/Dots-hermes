@@ -101,6 +101,19 @@ test("Edited appears only on finalized agent edits, including reconnect patches"
   assert.equal(await page.locator(".bubble-agent").count(), 3);
 });
 
+test("forgotten messages leave an open browser live and after a reconnect", async t => {
+  const { page, emit } = await openChat(t, [
+    message(1, "Plum question", { role: "user" }), message(2, "Plum answer"), message(3, "Pear"), message(4, "Fig"),
+  ]);
+  await page.getByText("Plum answer", { exact: true }).waitFor();
+  await emit({ type: "forgotten", seqs: [1, 2], seq: 5 });
+  await page.getByText("Plum answer", { exact: true }).waitFor({ state: "detached" });
+  assert.equal(await page.getByText("Plum question", { exact: true }).count(), 0);
+  await emit({ type: "welcome", reset: false, history: [], forgotten: [1, 2, 3, 5] });
+  await page.getByText("Pear", { exact: true }).waitFor({ state: "detached" });
+  assert.equal(await page.getByText("Fig", { exact: true }).count(), 1);
+});
+
 test("GFM on both sides and captions, safe links, original copy, local tasks, opt-in image", async t => {
   const source = [
     "# Review", "", "~~draft~~ **Hello** &amp; $a^2+b^2$", "", "- [x] Read", "- [ ] Reply", "",

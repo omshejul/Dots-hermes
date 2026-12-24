@@ -40,6 +40,8 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
     private val key = "$agent:" + android.util.Base64.encodeToString(MessageDigest.getInstance("SHA-256")
         .digest((config.url + "\u0000" + config.token).toByteArray()), android.util.Base64.NO_WRAP)
     private val dao = db.messages()
+    /** Where attachments fetched from the server are kept. */
+    var downloads: File? = null
     private fun meta() = dao.get(key, "")?.let { JSONObject(it.json) } ?: JSONObject()
     private fun storeMeta(value: JSONObject) = dao.put(Event(key, "", 0, "", value.toString()))
 
@@ -123,7 +125,10 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
 
     private fun forget(frame: JSONObject) {
         GatewayProtocol.forgotten(frame, "forgotten").ifEmpty { GatewayProtocol.forgotten(frame, "seqs") }.forEach { seq ->
+            // Our own import of what she sent, then anything downloaded under the message's id.
+            dao.mediaPath(key, seq)?.let { File(it).delete() }
             val row = dao.at(key, seq) ?: return@forEach
+            downloads?.listFiles { file -> file.isFile && file.name.startsWith(row.eventId) }?.forEach { it.delete() }
             dao.forgetReaction(key, row.eventId)
             dao.forgetMedia(key, seq)
             dao.forget(key, seq)

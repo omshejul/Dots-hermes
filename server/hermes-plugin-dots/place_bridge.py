@@ -801,7 +801,7 @@ class PlaceBridge:
                 if work and not work.finish(a.reminders):
                     raise ValueError
                 common = dict(type="message", role="agent", chat="owner", ts=int(time.time()*1000),
-                              reminder=True, final=True, ticket=True, ticket_until=until)
+                              reminder=True, final=True, ticket=True, ticket_until=until, exchange=turn)
                 summary = hist.add(dict(common, id=uuid.uuid4().hex, text=card))
                 file = hist.add(dict(common, id=ident, kind="file", text="", file=stored.name,
                                      name="Ticket."+extension, mime=mime, media=mime.split("/")[0], size=len(data)))

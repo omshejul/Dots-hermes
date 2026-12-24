@@ -125,6 +125,7 @@ data class ToolCall(
     val durationMs: Long? = null,
     /** Nom technique de l'outil côté Hermes (`terminal`, `web_search`…), pour traduire son libellé. */
     val name: String = "",
+    val seq: Long? = null,
 )
 
 sealed interface AgentActivity {

@@ -227,6 +227,7 @@ fun ChatScreen(
     val repo = remember(agent, connection?.demo) { agent?.takeUnless { connection?.demo == true }?.let(AppContainer.agents::repo) }
     val receipts = repo?.receipts
     val nav = remember(repo, activeChat) { ChatNavigation(receipts, activeChat) }
+    LaunchedEffect(nav) { receipts?.hidden?.collect { nav.refresh() } }
     val messages = remember(state.rows) { state.rows.navigableMessages() }
     val byReference = remember(messages) { messages.associateBy { it.reference } }
     fun deleteChoice(chosen: List<ChatMessage>): DeleteChoice? {
@@ -234,7 +235,6 @@ fun ChatScreen(
         val ids = chosen.mapNotNull { it.remoteId }
         val able = repo.canForget && activeChat == MAIN_CHAT && state.room.isEmpty() && ids.size == chosen.size && ids.size in 1..50
         return DeleteChoice(hide = { nav.delete(chosen) },
-            forgotten = { seqs -> nav.delete(messages.filter { it.seq in seqs }) },
             forget = if (able) ({ confirm -> repo.forget(ids, confirm) }) else null)
     }
     val selection = remember(messages, nav.selected) {

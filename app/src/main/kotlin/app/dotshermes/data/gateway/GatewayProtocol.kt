@@ -363,6 +363,7 @@ internal object GatewayProtocol {
             startedAt = Instant.ofEpochMilli(event.optLong("ts", System.currentTimeMillis())),
             durationMs = event.optLong("duration_ms", -1).takeIf { it >= 0 },
             name = name,
+            seq = event.optLong("seq").takeIf { it > 0 },
         )
     }
 

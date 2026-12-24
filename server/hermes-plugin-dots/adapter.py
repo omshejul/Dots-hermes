@@ -710,22 +710,23 @@ class _History:
         self.seq = self.reset_seq = boundary
 
     def forgotten(self) -> list[int]:
-        """Recent forgotten numbers for a phone that was offline."""
-        return [row[0] for row in self._db.execute("SELECT seq FROM forgotten ORDER BY seq DESC LIMIT 2000")]
+        """Every forgotten number since the last full clear, for a phone that was offline."""
+        return [row[0] for row in self._db.execute("SELECT seq FROM forgotten WHERE seq>? ORDER BY seq", (self.reset_seq,))]
 
-    def forget(self, events) -> None:
-        """Delete these events, with any private draft or plan made from their text."""
+    def forget(self, db, events) -> int:
+        """Delete these events, with any private draft or plan made from their text, in ``db``'s transaction."""
         from .heartbeat import key
         sources = [("chat:" + key(event["id"]),) for event in events if event.get("id")]
-        with self._db:
-            self._db.execute("BEGIN IMMEDIATE")
-            for event in events:
-                self._db.execute("INSERT OR IGNORE INTO forgotten VALUES (?)", (event["seq"],))
-                self._db.execute("DELETE FROM events WHERE seq=?", (event["seq"],))
-            for table, change in (("preparations", "UPDATE preparations SET title='',body=''"),
-                                  ("planned", "UPDATE planned SET task=''"), ("decisions", "DELETE FROM decisions")):
-                if self._db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
-                    self._db.executemany(change + " WHERE source=?", sources)
+        db.executemany("INSERT OR IGNORE INTO forgotten VALUES (?)", [(event["seq"],) for event in events])
+        db.executemany("DELETE FROM events WHERE seq=?", [(event["seq"],) for event in events])
+        for table, change in (("preparations", "UPDATE preparations SET title='',body=''"),
+                              ("planned", "UPDATE planned SET task=''"), ("decisions", "DELETE FROM decisions")):
+            if db.execute("SELECT 1 FROM main.sqlite_master WHERE name=?", (table,)).fetchone():
+                db.executemany(change + " WHERE source=?", sources)
+        # Background work drops what it read before the sequence moved.
+        boundary = self.seq + 1
+        db.execute("INSERT INTO forgotten VALUES (?)", (boundary,))
+        return boundary
 
     def delete_chat(self, chat: str) -> None:
         self._db.execute("DELETE FROM events WHERE chat = ?", (chat,))
@@ -1761,7 +1762,7 @@ class DotsAdapter(BasePlatformAdapter):
                 team = getattr(getattr(self, "heartbeat_schedule", None), "team", None)
                 if team:
                     team.epoch += 1
-                await self._push({"type": "forgotten", "seqs": seqs})
+                await self._push({"type": "forgotten", "seqs": seqs, "seq": self._history.seq})
             await self._push({"type": "forget_result", "ref": frame.get("ref"), "result": result,
                               "seqs": seqs, "count": count}, ws)
         elif kind == "dot_delete":

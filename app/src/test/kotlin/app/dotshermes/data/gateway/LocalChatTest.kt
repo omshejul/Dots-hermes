@@ -30,8 +30,13 @@ class LocalChatTest {
     @Test fun forgottenRowsLeaveThePhoneLiveAndAfterAnOfflineSpell() {
         val one = db()
         val disk = LocalChat(one, "main", link)
-        disk.record(replay(4, row(1), row(2), row(3), row(4)))
+        val sent = java.io.File(app.filesDir, "sent.jpg").apply { writeText("x") }
+        disk.enqueue(MAIN_CHAT, message("two", MessageContent.File("a.jpg", "image/jpeg", 1, sent.path, "")), emptyList())
+        disk.record(replay(4, row(1), row(2).put("client_id","two"), row(3), row(4)))
+        assertEquals(sent.path, disk.mediaPath(2))
         disk.record(JSONObject().put("type","forgotten").put("seqs",JSONArray(listOf(2))))
+        assertFalse(sent.exists())
+        assertNull(disk.mediaPath(2))
         assertEquals(listOf(1L, 3L, 4L), disk.page(MAIN_CHAT).rows("events").map { it.getLong("seq") })
         one.close()
         val two = db()

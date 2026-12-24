@@ -397,6 +397,10 @@ export class GatewayClient {
           this.publish();
         }
         return;
+      case "forgotten":
+        this.bumpSeq(frame);
+        this.forgetMessages(frame.seqs);
+        return this.publish();
       case "read":
         return this.updateMessages(
           (m) => m.id === frame.id,
@@ -494,6 +498,20 @@ export class GatewayClient {
     this.saved.retain((id) => id !== chat);
   }
 
+  /** Messages she asked Menaka to forget, live or while this browser was offline. */
+  private forgetMessages(seqs: unknown): void {
+    const c = this.chats.get(MAIN_CHAT);
+    if (!c || !Array.isArray(seqs) || !seqs.length) return;
+    const gone = new Set(seqs);
+    const ids = new Set(c.messages.flatMap((m) => (m.id && gone.has(m.seq) ? [m.id] : [])));
+    for (const id of ids) this.answers.delete(id);
+    this.saved.drop(MAIN_CHAT, ids);
+    this.patchChat(MAIN_CHAT, {
+      messages: c.messages.filter((m) => !m.id || !ids.has(m.id)),
+      tools: c.tools.filter((tool) => !gone.has(tool.seq)),
+    });
+  }
+
   /** Nouvelle liste des sous-dots : on oublie les conversations fermées. */
   private onDots(dots: SubDot[]): void {
     this.dots = dots;
@@ -547,6 +565,7 @@ export class GatewayClient {
         }
       }
     }
+    this.forgetMessages(frame.forgotten);
     for (const [id, c] of this.chats) {
       this.chats.set(id, { ...c, activity: toActivity(activities[id] ?? (id === MAIN_CHAT ? frame.activity : "idle")) });
     }

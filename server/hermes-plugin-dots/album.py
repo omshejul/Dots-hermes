@@ -48,6 +48,8 @@ async def album(adapter, frame, origin=None):
                 },
             )
         )
+    for _, event in prepared:
+        event["exchange"] = mid  # Hermes knows the album by its last photo.
     history = adapter._history
     if origin is None:
         events = [history.add(event) for _, event in prepared]

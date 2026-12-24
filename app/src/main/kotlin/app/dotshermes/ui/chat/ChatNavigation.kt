@@ -72,6 +72,12 @@ internal class ChatNavigation(private val receipts: ChatReceipts?, private val c
         receipts?.saveMarks(chat, if (pin) "pins" else "stars", updated)
     }
 
+    /** Marks can also go when a message is forgotten on another phone. */
+    fun refresh() {
+        pins = receipts?.marks(chat, "pins").orEmpty()
+        stars = receipts?.marks(chat, "stars").orEmpty()
+    }
+
     fun delete(messages: List<ChatMessage>) {
         val ids = messages.map { it.reference }.toSet()
         pins -= ids

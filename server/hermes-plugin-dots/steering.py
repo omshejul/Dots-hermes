@@ -77,6 +77,9 @@ def install(runner):
                     try:
                         agent._turn_user_intervened = True
                         runner._fold_into_running_turn(agent, session_key, event)
+                        # Deleting it later needs to know which reply it belongs to.
+                        if owner and target._turns.get("owner"):
+                            target._history.update(event.message_id, exchange=target._turns["owner"])
                     except Exception:
                         log.exception("Follow-up accepted, bookkeeping failed")
                     return True, None
