@@ -16,7 +16,7 @@ import uuid
 
 
 _CODES = ("switch_protocol_mismatch", "review_protocol_mismatch",
-          "instagram_stream", "instagram_download", "instagram_reply", "instagram_delivery")
+          "instagram_stream", "instagram_download", "instagram_reply", "instagram_delivery", "lookup_handoff")
 instagram_failures = Counter()  # Consecutive failures per stage since gateway startup.
 _HOUR = 3600
 _busy = {code: Lock() for code in _CODES}

@@ -140,6 +140,26 @@ class Check(IsolatedAsyncioTestCase):
         self.assertEqual(h._planner_output(h.json.dumps(dict(delegate=c)), originals)["delegate"], chat)
         self.assertEqual(data["lookback"][0][1], chat)
 
+    @patch.object(reminder_voice, "isolated_reply")
+    async def test_delayed_incomplete_result_can_report_once_without_chat_content(self, reply):
+        from . import messaging_diagnostics
+        self.setup_planner()
+        now = self.now.timestamp()
+        recent = [dict(role="user", id="first", text="Check the public page", ts=(now-600)*1000),
+                  dict(role="user", id="second", text="Another topic", ts=(now-500)*1000),
+                  dict(role="agent", work_result=True, reply_to="first", text="Missing link", ts=now*1000)]
+        def choose(prompt, payload, *args, **kwargs):
+            data = h.json.loads(payload)
+            source = data["lookback"][0][1]
+            self.assertEqual(data["lookup_replies"], {source: "Missing link"})
+            return h.json.dumps(dict(repair=source))
+        reply.side_effect = choose
+        with patch.object(messaging_diagnostics, "report") as report:
+            await h.plan(self.r, {}, recent, now)
+            await h.plan(self.r, {}, recent, now)
+            report.assert_called_once_with("lookup_handoff")
+        self.r.a.send.assert_not_awaited()
+
     @patch.object(reminder_voice, "isolated_reply", return_value='{"repair":"instagram_download"}')
     async def test_repair_only_for_outstanding_repeated_failures(self, reply):
         from . import messaging_diagnostics as diagnostics

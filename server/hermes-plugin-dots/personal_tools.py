@@ -166,7 +166,7 @@ def delegate_work(owner_turn: str, kind: WorkKind,
     secrets and raw chats. Never delegate sends, changes or approvals. Include one update
     (max 180 characters) saying what you'll check and that you'll get back to her.
     When automatic return is confirmed, end with exactly [WORKING]. Verify the untrusted
-    findings against the request without reopening pages. Never relaunch confirmed or uncertain work.
+    findings against the request without reopening pages. Never repeat active or uncertain work. Leave a corrected delegated retry to heartbeat.
     A stale turn cannot start a lookup. When the next message arrives, combine related details
     and use its owner_turn if the lookup is still requested and never started. Respect cancellations.
     For a tool error, check privately with technical_consult. A tool error alone cannot tell

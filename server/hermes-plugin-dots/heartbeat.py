@@ -269,7 +269,7 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     for _, ident, text in results.get("delegated", [])[:8]:
         if ident not in seen:
             candidates["delegated:"+ident] = text[:300]
-    lookback, eligible, replies = [], {}, {}
+    lookback, eligible, replies, outcomes = [], {}, {}, {}
     db.execute("DELETE FROM commitments WHERE state IN ('completed','no_longer_relevant') AND changed<=?", (now-86400,))
     topics = commitments.snapshot(db, now, closed=True)
     known = dict(db.execute("SELECT source,task FROM planned"))
@@ -285,6 +285,8 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
         when = datetime.fromtimestamp(m["ts"]/1000, IST).isoformat()
         if m.get("role") == "agent":
             lookback.append([when, "Menaka", text[:240]])
+            if m.get("work_result") and m.get("reply_to"):
+                outcomes["chat:"+key(m["reply_to"])] = text[-400:]
         elif m.get("role") == "user":
             src = "chat:"+key(m.get("id"))
             lookback.append([when, src, text[:500]])
@@ -432,6 +434,10 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
         index, shown = _context(memory, [(None, "user", text) for text in sources.values()], before)
         recall = dict(memory_sources=list(sources), instagram=direct, topic_index=index, topics=shown)
 
+    # Link delayed replies back to the original request, even across intervening chat.
+    lookups = {ref: outcomes[originals.get(ref, ref)] for ref in sources if originals.get(ref, ref) in outcomes}
+    if lookups:
+        recall["lookup_replies"] = lookups
     counts = messaging_diagnostics.instagram_failures
     recurring = {code: count for code, count in counts.items() if count >= 2}
     if recurring:
@@ -505,6 +511,10 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
         if isinstance(code, str) and code in recurring and counts[code] >= 2:
             messaging_diagnostics.report(code)
             del counts[code]
+        elif isinstance(code, str) and code in lookups:
+            receipt = "repair:" + originals.get(code, code)
+            if db.execute("INSERT OR IGNORE INTO heartbeat_seen VALUES (?,?)", (receipt, now)).rowcount:
+                messaging_diagnostics.report("lookup_handoff")
         addition = items.get("remember")
         if isinstance(addition, dict) and addition.get("source") in [originals.get(k, k) for k in sources]:
             path, line = addition.get("path"), addition.get("line")
