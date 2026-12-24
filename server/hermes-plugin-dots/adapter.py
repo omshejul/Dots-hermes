@@ -626,7 +626,7 @@ class _History:
         if not self._db.execute("SELECT 1 FROM release_receipts WHERE id=?", (mid,)).fetchone():
             self.update(mid, **fields)
             return
-        with closing(sqlite3.connect(self.path, timeout=0.2)) as db, db:
+        with closing(sqlite3.connect(self.path, timeout=0.2, uri=True)) as db, db:
             db.execute("ATTACH DATABASE ? AS agent", ((home / "state.db").as_uri() + "?mode=rw",))
             body = fields["text"]
             if db.execute("UPDATE agent.messages SET content=? WHERE platform_message_id=? "
