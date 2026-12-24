@@ -66,7 +66,7 @@ internal fun PortraitViewer(look: DotAppearance, visit: Int, close: () -> Unit) 
         Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding(), contentAlignment = Alignment.Center) {
             var zoom by remember { mutableFloatStateOf(1f) }
             var offset by remember { mutableStateOf(Offset.Zero) }
-            Box(Modifier.aspectRatio(1f).pointerInput(Unit) {
+            Box(Modifier.padding(24.dp).aspectRatio(1f).pointerInput(Unit) {
                 detectTransformGestures { centroid, pan, factor, _ ->
                     val next = (zoom * factor).coerceIn(1f, 3f)
                     val focus = centroid - Offset(size.width / 2f, size.height / 2f)

@@ -61,17 +61,19 @@ class PaperFaceTest {
         }
     }
 
-    @Test fun changesAtSixLocalWithoutARepeatForTwelveDays() {
-        for (boundary in listOf("2026-01-01T06:00", "2026-03-08T06:00", "2026-11-01T06:00")) {
+    @Test fun changesOnMondayAtSixLocalWithoutARepeatForTwelveWeeks() {
+        for (boundary in listOf("2025-12-29T06:00", "2026-03-09T06:00", "2026-11-02T06:00")) {
             val six = LocalDateTime.parse(boundary)
             val today = six.toLocalDate()
             assertEquals(today.minusDays(1), localDay(six.minusNanos(1), 6))
             assertEquals(today, localDay(six.minusHours(6), 0))
             assertEquals(today, localDay(six, 6))
             assertEquals(today, localDay(six.plusHours(23), 6))
-            val days = (0L..12L).map { HairStyle.on(today.plusDays(it)) }
-            assertEquals(12, days.take(12).distinct().size)
-            assertEquals(days.first(), days.last())
+            val weeks = (0L..12L).map { HairStyle.on(today.plusWeeks(it)) }
+            assertEquals(12, weeks.take(12).distinct().size)
+            assertEquals(weeks.first(), weeks.last())
+            assertEquals(weeks.first(), HairStyle.current(six.plusWeeks(1).minusNanos(1)))
+            assertEquals(weeks[1], HairStyle.current(six.plusWeeks(1)))
         }
     }
 

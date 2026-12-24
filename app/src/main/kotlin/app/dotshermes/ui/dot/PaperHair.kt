@@ -15,7 +15,11 @@ internal enum class HairStyle {
     companion object {
         const val START_HOUR = 6
         fun current(now: LocalDateTime = LocalDateTime.now()) = on(localDay(now, START_HOUR))
-        fun on(day: LocalDate) = entries[Math.floorMod(day.toEpochDay(), entries.size.toLong()).toInt()]
+        fun on(day: LocalDate): HairStyle {
+            // The Monday of the Unix epoch week was three days before January 1.
+            val week = Math.floorDiv(day.toEpochDay() + 3L, 7L)
+            return entries[Math.floorMod(week, entries.size.toLong()).toInt()]
+        }
     }
 }
 

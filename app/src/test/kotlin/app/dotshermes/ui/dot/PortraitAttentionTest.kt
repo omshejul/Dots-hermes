@@ -154,7 +154,7 @@ class PortraitAttentionTest {
         }
     }
 
-    @Test fun liveThemeRollsOverOnTickAndRechecksAfterTravel() {
+    @Test fun liveThemeUsesWeeklyStyleOnTickAndAfterTravel() {
         val previous = TimeZone.getDefault()
         // Choose two offsets an hour apart so the wall clock reads 05:30 and 06:30.
         val utc = LocalTime.now(ZoneOffset.UTC)
@@ -169,7 +169,7 @@ class PortraitAttentionTest {
             setClock(60)
             app.sendBroadcast(Intent(Intent.ACTION_TIME_TICK))
             ui.waitForIdle()
-            assertNotEquals(before, hair)
+            assertEquals(HairStyle.current(), hair)
             setClock(0)
             app.sendBroadcast(Intent(Intent.ACTION_TIMEZONE_CHANGED))
             ui.waitForIdle()

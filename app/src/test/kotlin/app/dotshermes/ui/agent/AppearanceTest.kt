@@ -153,7 +153,7 @@ class AppearanceTest {
         fun face(label: String): Bitmap {
             val window = org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!
             val portrait = snapshot(label, window.decorView)
-            val side = minOf(portrait.width, portrait.height)
+            val side = minOf(portrait.width, portrait.height) - 48 // 24 dp inset on each side at mdpi
             return Bitmap.createBitmap(portrait, portrait.width / 2 - side / 5,
                 portrait.height / 2 + side / 5, side / 5, side / 10)
         }
@@ -212,7 +212,7 @@ class AppearanceTest {
         }
         rule.onNodeWithContentDescription("View portrait").performClick()
         rule.onNodeWithContentDescription("Menaka portrait").assertIsDisplayed()
-            .assertWidthIsAtLeast(320.dp).assertHeightIsAtLeast(320.dp)
+            .assertWidthIsEqualTo(312.dp).assertHeightIsEqualTo(312.dp)
         snapshot("full-portrait", org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView)
         rule.onNodeWithContentDescription("Close").performClick()
         rule.onNodeWithContentDescription("Menaka portrait").assertDoesNotExist()

@@ -73,14 +73,14 @@ class LauncherIconTest {
         }
     }
 
-    @Test fun dailyHairReplacesTheLegacyIconAndKeepsOneLauncher() {
+    @Test fun weeklyHairReplacesTheLegacyIconAndKeepsOneLauncher() {
         val app = RuntimeEnvironment.getApplication()
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
         fun active() = app.packageManager.queryIntentActivities(intent, 0).single().activityInfo
         assertEquals("app.dotshermes.Launcher_sky", active().name)
-        val six = LocalDateTime.parse("2026-03-08T06:00")
+        val six = LocalDateTime.parse("2026-03-09T06:00")
         val icons = HairStyle.entries.indices.map { index ->
-            val start = six.plusDays(index.toLong())
+            val start = six.plusWeeks(index.toLong())
             val style = HairStyle.current(start)
             assertEquals(HairStyle.on(start.toLocalDate().minusDays(1)), HairStyle.current(start.minusNanos(1)))
             LauncherIcon.sync(app, "sky", style)
