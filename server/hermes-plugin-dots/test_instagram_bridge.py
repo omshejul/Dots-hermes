@@ -85,8 +85,8 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.owner.side_effect = picture
         self.client.send_photo.return_value = {"message_id": "9"}
         self.client.mark_seen.side_effect = TimeoutError
-        await self.channel.respond("a", dict(role="owner", kind="reel", id="4", note_id="5"))
-        self.client.mark_seen.assert_called_once_with("a", "5")
+        await self.channel.respond("a", dict(role="owner", kind="reel", id="4"))
+        self.client.mark_seen.assert_called_once_with("a", "4")
         thread, path, target = self.client.send_photo.call_args.args
         self.assertEqual((thread, target), ("a", "4"))
         self.assertFalse(Path(path).exists())
@@ -101,6 +101,43 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         with patch.object(bridge.instagram_media, "download", side_effect=lambda root, url: (root / "reel.mp4").touch()):
             await self.channel.respond("b", dict(role="friend", kind="reel", id="1", url="https://example.invalid"))
         self.client.send_text.assert_called_once_with("b", "reel.mp4", "1")
+
+    async def test_reel_starts_immediately_and_followups_steer_until_turn_closes(self):
+        adapter = object.__new__(bridge.InstagramAdapter)
+        adapter.pending = {}
+        adapter.build_source = lambda **kw: Mock(**kw)
+        adapter.handle_message = AsyncMock()
+        runner = adapter.gateway_runner = Mock(_startup_restore_in_progress=False)
+        runner._steer_text_with_origin.side_effect = lambda text, event: text
+        session = runner._peek_session_state.return_value.turn.agent._codex_session
+        session.request_steer.side_effect = [True, True, False]
+        self.channel.hermes_reply = adapter.hermes_reply
+        queue = self.channel.queues["owner"]
+        self.enterContext(patch.object(bridge, "MessageEvent", side_effect=lambda **kw: Mock(**kw)))
+        self.enterContext(patch.object(bridge.instagram_media, "download", return_value=""))
+        async def until(check):
+            async with asyncio.timeout(2):
+                while not check():
+                    await asyncio.sleep(.01)
+        worker = asyncio.create_task(self.channel.worker(queue, RuntimeError, adapter.steer))
+        try:
+            queue.put_nowait(("a", dict(role="owner", id="1", kind="reel", url="https://example.invalid")))
+            await until(lambda: ("owner", "1") in adapter.pending)
+            for mid in ("2", "3", "4"):
+                queue.put_nowait(("a", dict(role="owner", id=mid, kind="text", text=mid)))
+            await until(lambda: session.request_steer.call_count == 3)
+            self.assertEqual([json.loads(c.args[0])["sender_text"] for c in session.request_steer.call_args_list],
+                             ["2", "3", "4"])
+            await adapter.send("owner", '{"text":"combined"}', "1")
+            await until(lambda: ("owner", "4") in adapter.pending)
+            await adapter.send("owner", '{}', "4")
+            await until(lambda: self.client.mark_seen.call_count == 4)
+            self.assertEqual(adapter.handle_message.await_count, 2)
+            self.client.send_text.assert_called_once_with("a", "combined", "1")
+            self.assertEqual(self.channel.db.execute("SELECT count(*) FROM messages WHERE direction='in'").fetchone()[0], 4)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
 
     async def test_same_message_id_concurrent_chats(self):
         a = object.__new__(bridge.InstagramAdapter)

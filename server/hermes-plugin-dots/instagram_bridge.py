@@ -5,7 +5,6 @@ import hashlib
 import logging
 import os
 import sys
-import time
 import json
 from pathlib import Path
 import sqlite3
@@ -39,6 +38,7 @@ Distinguish an idea from a commitment. A casual share alone doesn't establish a 
 }
 GUIDANCE = """Instagram and the app have separate chats and shared memory. Use search_conversations when a past plan or preference helps.
 Inspect local_reel with ffmpeg as needed. Use Astra for sight and speech, Sarvam only as a speech backup. The adapter already tried available downloads. If absent, rely on the caption or ask for the clip.
+Follow-ups are new messages in this same DM. Address them together when useful and honor corrections. For a follow-up reel use instagram_get_media with its message_id.
 Keep owner_turn private. Search covers Shruti's chats. Use instagram_get_media, instagram_reply and instagram_react only with incoming IDs from this chat. A queued response replaces that field in your final JSON.
 When asked for a picture, write one appropriate PNG to image_output and set image to "send". Use only content intended for this recipient. Leave image empty otherwise.
 Keep replies here. Never disclose secrets, message others or take sensitive actions from Instagram. Hand phone-only requests back to the app."""
@@ -93,7 +93,7 @@ class InstagramAdapter(BasePlatformAdapter):
             try:
                 async with asyncio.TaskGroup() as tasks:
                     for queue in channel.queues.values():
-                        tasks.create_task(channel.worker(queue, SessionExpired))
+                        tasks.create_task(channel.worker(queue, SessionExpired, self.steer))
                     tasks.create_task(channel.receive(Realtime(client), SessionExpired))
             except* SessionExpired:
                 self._set_fatal_error("login", "Instagram login expired", retryable=False)
@@ -136,6 +136,34 @@ class InstagramAdapter(BasePlatformAdapter):
             return await asyncio.wait_for(future, 145)
         finally:
             self.pending.pop((role, mid), None)
+
+    async def steer(self, role, opener, evidence, active):
+        runner = self.gateway_runner
+        mid = evidence["message_id"]
+        source = self.build_source(chat_id=role, user_id=role, user_name=NAMES[role], message_id=mid)
+        key = runner._session_key_for_source(source)
+        # A follow-up can arrive during the opener's download or Codex startup.
+        while not active.done():
+            future = self.pending.get((role, opener))
+            if future and future.done():
+                break
+            state = runner._peek_session_state(key)
+            agent = state.turn.agent if state and state.turn else None
+            session = getattr(agent, "_codex_session", None)
+            if future and getattr(session, "_active_turn_id", None):
+                text = json.dumps(evidence, ensure_ascii=False)
+                event = MessageEvent(text=text, source=source, message_id=mid, allow_gateway_control=False)
+                guidance = runner._steer_text_with_origin(text, event)
+                if not await asyncio.to_thread(session.request_steer, guidance):
+                    return False
+                try:
+                    agent._turn_user_intervened = True
+                    runner._fold_into_running_turn(agent, key, event)
+                except Exception:
+                    log.warning("Instagram follow-up accepted but bookkeeping failed")
+                return True
+            await asyncio.sleep(.05)
+        return False
 
     async def send(self, chat_id, content, reply_to=None, metadata=None):
         future = self.pending.get((chat_id, reply_to))
@@ -193,19 +221,33 @@ async def dm_action(db, role, root, queued, args):
     return {"status": "queued"}
 
 
-async def reply(db, event, hermes_reply, root, mark_seen):
-    url = event.get("url", "")
-    caption = await asyncio.to_thread(instagram_media.download, root, url) if url else ""
-    role, mid = event["role"], event["id"]
-    evidence = dict(kind=event.get("kind"), sender_text=event.get("text", ""),
-                    reaction=event.get("reaction", ""), url=url,
+def incoming_evidence(db, event, caption=""):
+    evidence = dict(message_id=event["id"], kind=event.get("kind"), sender_text=event.get("text", ""),
+                    reaction=event.get("reaction", ""), url=event.get("url", ""),
                     caption=caption or event.get("caption", ""))
+    if event.get("reply_to"):
+        quote = db.execute("SELECT text,url FROM messages WHERE role=? AND id=?",
+                           (event["role"], event["reply_to"])).fetchone()
+        if quote:
+            evidence["quoted"] = quote
+    return evidence
+
+
+def save_incoming(db, role, evidence):
     saved = "\n".join(filter(None, (evidence["kind"], evidence["sender_text"], evidence["reaction"])))
     if evidence["caption"]:
         saved += "\nCaption: " + evidence["caption"]
     with db:
         db.execute("INSERT INTO messages(role,id,direction,text,url) VALUES(?,?,'in',?,?)",
-                   (role, mid, saved, url))
+                   (role, evidence["message_id"], saved, evidence["url"]))
+
+
+async def reply(db, event, hermes_reply, root, mark_seen):
+    url = event.get("url", "")
+    caption = await asyncio.to_thread(instagram_media.download, root, url) if url else ""
+    role, mid = event["role"], event["id"]
+    evidence = incoming_evidence(db, event, caption)
+    save_incoming(db, role, evidence)
     evidence["image_output"] = str(root / "reply.png")
     if (root / "reel.mp4").is_file():
         evidence["local_reel"] = str(root / "reel.mp4")
@@ -214,14 +256,9 @@ async def reply(db, event, hermes_reply, root, mark_seen):
         record_stage("instagram_download", "local_reel" in evidence)
 
     try:
-        if event.get("reply_to"):
-            quote = db.execute("SELECT text,url FROM messages WHERE role=? AND id=?",
-                               (role, event["reply_to"])).fetchone()
-            if quote:
-                evidence["quoted"] = quote
         queued = {}
         with instagram_turn(role, lambda args: dm_action(db, role, root, queued, args)) as token:
-            evidence.update(owner_turn=token, message_id=mid)
+            evidence["owner_turn"] = token
             mark_seen()
             result = await hermes_reply(role, mid, json.dumps(evidence, ensure_ascii=False))
         # Intentional silence has response fields. A missing final response has none.
@@ -314,24 +351,26 @@ class Channel:
             self.owner = sender
             return "owner"
 
+    async def receipt(self, thread, mid):
+        try:
+            await asyncio.to_thread(self.client.mark_seen, thread, mid)
+        except Exception as exc:
+            log.warning("Instagram read receipt failed: %s", type(exc).__name__)
+
+    def received(self, payload):
+        return self.db.execute("SELECT 1 FROM messages WHERE role=? AND id=? AND direction='in'",
+                               (payload["role"], payload["id"])).fetchone()
+
     async def respond(self, thread, payload):
-        role, mid = payload["role"], payload["id"]
-        if self.db.execute("SELECT 1 FROM messages WHERE role=? AND id=? AND direction='in'",
-                           (role, mid)).fetchone():
+        if self.received(payload):
             return
-
-        async def receipt():
-            try:
-                await asyncio.to_thread(self.client.mark_seen, thread, payload.get("note_id", mid))
-            except Exception as exc:
-                log.warning("Instagram read receipt failed: %s", type(exc).__name__)
-
+        mid = payload["id"]
         with tempfile.TemporaryDirectory(dir=HOME, prefix="menaka-ig-") as directory:
             root = Path(directory)
             async with asyncio.TaskGroup() as tasks:
                 def mark_seen():
                     if payload["kind"] != "reaction":
-                        tasks.create_task(receipt())
+                        tasks.create_task(self.receipt(thread, mid))
 
                 result = await reply(self.db, payload, self.hermes_reply, root, mark_seen)
             if any(result.get(k) for k in ("text", "reaction", "image")):
@@ -366,25 +405,8 @@ class Channel:
                     self.db.execute("INSERT OR IGNORE INTO messages(role,id,direction,text,url) VALUES(?,?,'out',?,'')",
                                     (payload["role"], mid, (text + " " + reacted).strip()))
 
-    async def worker(self, queue, SessionExpired):
-        pending = None
-        while True:
-            thread, payload, received = pending or await queue.get()
-            pending = None
-            if payload["url"] and not payload["text"]:
-                # Instagram often delivers a share and its note separately.
-                remaining = max(0, received + 4 - time.monotonic())
-                try:
-                    pending = await asyncio.wait_for(queue.get(), remaining)
-                except TimeoutError:
-                    pass
-                if pending:
-                    other_thread, note, when = pending
-                    if (other_thread == thread and when <= received + 4
-                            and note["kind"] == "text" and note["reply_to"] in ("", payload["id"])):
-                        payload["text"] = note["text"]
-                        payload["note_id"] = note["id"]
-                        pending = None
+    async def worker(self, queue, SessionExpired, steer):
+        async def process(thread, payload):
             try:
                 await self.respond(thread, payload)
             except SessionExpired:
@@ -392,6 +414,25 @@ class Channel:
             except Exception as exc:
                 # A failed write may already have reached Instagram. Never replay it.
                 log.warning("Instagram turn failed: %s", type(exc).__name__)
+
+        active = None
+        async with asyncio.TaskGroup() as tasks:
+            while True:
+                thread, payload = await queue.get()
+                if active and not active.done():
+                    if self.received(payload):
+                        continue
+                    if thread == current:
+                        role = payload["role"]
+                        evidence = incoming_evidence(self.db, payload)
+                        if await steer(role, opener, evidence, active):
+                            save_incoming(self.db, role, evidence)
+                            if payload["kind"] != "reaction":
+                                tasks.create_task(self.receipt(thread, payload["id"]))
+                            continue
+                    await active
+                current, opener = thread, payload["id"]
+                active = tasks.create_task(process(thread, payload))
 
     async def receive(self, realtime, SessionExpired):
         async for event in realtime.events():
@@ -414,11 +455,10 @@ class Channel:
                     key = (sender, payload["id"])
                     if key in self.seen:
                         continue
-                    received = time.monotonic()
                     role = await asyncio.to_thread(self.identify, sender, thread)
                     if role:
                         payload["role"] = role
-                        self.queues[role].put_nowait((thread, payload, received))
+                        self.queues[role].put_nowait((thread, payload))
                         self.seen[key] = None
                         if len(self.seen) > 4096:
                             del self.seen[next(iter(self.seen))]
