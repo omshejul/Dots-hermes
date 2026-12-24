@@ -111,7 +111,7 @@ class DeliverySocketTest {
         send(result(asked, "preview"))
         val shown = runBlocking { preview.await() }
         assertEquals(ForgetReply("preview", listOf(2, 3, 4), 2), shown)
-        assertEquals(3, repo.messages.value.size)
+        assertEquals(listOf("a", "r"), repo.messages.value.map { it.remoteId })
 
         val delete = scope.async { repo.forget(listOf("r"), shown.seqs) }
         val confirmed = next("forget")
