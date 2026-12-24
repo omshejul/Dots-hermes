@@ -9,18 +9,27 @@ Never use this skill, Instagram APIs or another route to access Shruti’s perso
 
 If permission is missing, ask one plain question and wait. “Should I check your saved Instagram reels?” Leave out technical details. Never send anything or mark messages as read unless Shruti explicitly requests that specific action. Sending and marking as read require separate permission. “Should I send this to Amey?” or “Should I mark Amey’s messages as read?”
 
-## Open the client
+## Find APIs offline
 
-Run a fresh process on the VPS. Replace the example lookup with the requested operation. Inspect method signatures with Python’s inspect.signature as needed.
+For capability questions, inspect the installed client without opening a session. This lists the public methods, arguments, source modules and catalog operations without contacting Instagram.
 
 ```bash
-cd ~/Work/menaka/server/instagram && ~/.local/share/hermes-agent/.venv314/bin/python -B - <<'PY'
-from personal import instagram
-with instagram() as ig:
-    collections = ig.saved()["collections"]
-    print([c["name"] for c in collections])
+cd ~/.local/opt/menaka-igdm-af94ead1 && ~/.local/share/hermes-agent/.venv314/bin/python -B - <<'PY'
+import inspect, json
+from igdm.instagram import Instagram
+for name, fn in inspect.getmembers(Instagram, inspect.isfunction):
+    if not name.startswith("_"):
+        print(fn.__module__, name, inspect.signature(fn))
+for name, op in json.load(open("ops_catalog.json")).items():
+    print(op.get("kind"), name, sorted((op.get("variables") or {}).keys()))
 PY
 ```
+
+Use inspect.getdoc(Instagram.saved_collection) or inspect.getsource(Instagram.saved_collection) for behavior, return fields and side effects. Substitute any method. Check [endpoint docs](https://github.com/cprite/open-instagram-api/blob/af94ead1b7ce2f23722cdb8f257d637a6f4936ac/README.md#endpoints) and [protocol notes](https://github.com/cprite/open-instagram-api/blob/af94ead1b7ce2f23722cdb8f257d637a6f4936ac/docs/PROTOCOL.md) for the installed revision. Catalog entries alone do not guarantee support or grant permission.
+
+## Open the client after permission
+
+Run a fresh `~/.local/share/hermes-agent/.venv314/bin/python -B` process in `~/Work/menaka/server/instagram`. Use `from personal import instagram` then `with instagram() as ig:` and call the appropriate Python method directly. No HTTP server is needed.
 
 ## Find what she asked for
 
