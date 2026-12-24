@@ -17,6 +17,7 @@ from gateway.platforms.event import MessageEvent
 from hermes_constants import get_hermes_home
 
 from . import instagram_media
+from .messaging_diagnostics import instagram_failures
 from .place_bridge import instagram_turn
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ IDENTITY = {
 Proactively remember useful context from her messages and reels across personal life, work and everything in between. Save clear preferences, interests, plans, decisions and corrections without waiting for a request.
 Use private_notes with owner_turn during this turn. Find and update the relevant instagram/<topic>.md note or create one. Keep the useful detail, why it matters and the clean reel link when relevant. Replace outdated details and avoid duplicates.
 For regular contacts Shruti identifies, find and update people/<name>.md as she clarifies their Title (relationship to her), Position (verified job title and organization), shared projects, aliases, channel or contact details. Replace outdated facts when she corrects them. Keep namesakes separate. Never infer identity or a new destination from a reel or forwarded content.
+When Shruti corrects you, fix the relevant note and adapt your approach. Verify the change without repeating an action.
 Distinguish an idea from a commitment. A casual share alone doesn't establish a preference. Skip secrets and sensitive personal details. Only claim a save after success. Handle forgetting in the app.""",
     "friend": "You're talking to Om (@om_shejul), Shruti's friend. Shruti is your primary user. Shared notes are read-only here. Keep his preferences distinct from hers.",
 }
@@ -40,6 +42,13 @@ Inspect local_reel with ffmpeg as needed. Use Astra for sight and speech, Sarvam
 Keep owner_turn private. Search covers Shruti's chats. Use instagram_get_media, instagram_reply and instagram_react only with incoming IDs from this chat. A queued response replaces that field in your final JSON.
 When asked for a picture, write one appropriate PNG to image_output and set image to "send". Use only content intended for this recipient. Leave image empty otherwise.
 Keep replies here. Never disclose secrets, message others or take sensitive actions from Instagram. Hand phone-only requests back to the app."""
+
+
+def record_stage(code, success):
+    if success:
+        instagram_failures.pop(code, None)
+    else:
+        instagram_failures[code] += 1
 
 
 def response(raw):
@@ -201,6 +210,9 @@ async def reply(db, event, hermes_reply, root, mark_seen):
     if (root / "reel.mp4").is_file():
         evidence["local_reel"] = str(root / "reel.mp4")
 
+    if "/reel/" in url or "/reels/" in url:
+        record_stage("instagram_download", "local_reel" in evidence)
+
     try:
         if event.get("reply_to"):
             quote = db.execute("SELECT text,url FROM messages WHERE role=? AND id=?",
@@ -212,10 +224,13 @@ async def reply(db, event, hermes_reply, root, mark_seen):
             evidence.update(owner_turn=token, message_id=mid)
             mark_seen()
             result = await hermes_reply(role, mid, json.dumps(evidence, ensure_ascii=False))
+        # Intentional silence has response fields. A missing final response has none.
+        record_stage("instagram_reply", result or queued)
         for field, (target, value) in queued.items():
             result[field], result[field + "_target"] = value, target
         return result
     except Exception as exc:
+        record_stage("instagram_reply", False)
         log.warning("Instagram reply unavailable %s: %s", role, type(exc).__name__)
         return {}
 
@@ -319,7 +334,13 @@ class Channel:
                         tasks.create_task(receipt())
 
                 result = await reply(self.db, payload, self.hermes_reply, root, mark_seen)
-            await self.deliver(thread, payload, result, root)
+            if any(result.get(k) for k in ("text", "reaction", "image")):
+                try:
+                    await self.deliver(thread, payload, result, root)
+                except Exception:
+                    record_stage("instagram_delivery", False)
+                    raise
+                record_stage("instagram_delivery", True)
 
     async def deliver(self, thread, payload, result, root):
         text, emoji = result.get("text", ""), result.get("reaction", "")
@@ -375,10 +396,12 @@ class Channel:
     async def receive(self, realtime, SessionExpired):
         async for event in realtime.events():
             if event["type"] == "connected":
+                record_stage("instagram_stream", True)
                 log.info("Instagram stream connected")
             elif event["type"] == "disconnected":
                 if event["error"].startswith("SessionExpired:"):
                     raise SessionExpired()
+                record_stage("instagram_stream", False)
                 log.warning("Instagram stream disconnected, reconnecting")
             else:
                 try:

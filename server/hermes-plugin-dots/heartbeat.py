@@ -237,7 +237,7 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     from .reminders import checkin, stamp, quiet_since, ready_after, wake_until
     from .specialists import SPECIALISTS, live_sources, low, select, trip_evidence
     from .morning import notes, _context
-    from . import conversation_search, topic_memory
+    from . import conversation_search, messaging_diagnostics, topic_memory
     from . import care, initiative, followups, commitments, delegation
     db = r.db
     candidates = {}
@@ -432,6 +432,11 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
         index, shown = _context(memory, [(None, "user", text) for text in sources.values()], before)
         recall = dict(memory_sources=list(sources), instagram=direct, topic_index=index, topics=shown)
 
+    counts = messaging_diagnostics.instagram_failures
+    recurring = {code: count for code, count in counts.items() if count >= 2}
+    if recurring:
+        recall["recurring_failures"] = recurring
+
     async def decide(**extra):
         if team and (not valid() or not await asyncio.to_thread(allowed) or not valid()):
             raise delegation.UsageSkipped
@@ -496,6 +501,10 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     saved = None
     note = None
     if isinstance(items, dict):
+        code = items.get("repair")
+        if isinstance(code, str) and code in recurring and counts[code] >= 2:
+            messaging_diagnostics.report(code)
+            del counts[code]
         addition = items.get("remember")
         if isinstance(addition, dict) and addition.get("source") in [originals.get(k, k) for k in sources]:
             path, line = addition.get("path"), addition.get("line")

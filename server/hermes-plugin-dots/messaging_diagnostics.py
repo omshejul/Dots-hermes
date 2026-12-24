@@ -1,5 +1,6 @@
 """Private technical requests and best-effort, code-only protocol evidence."""
 import asyncio
+from collections import Counter
 import fcntl
 import hashlib
 import json
@@ -14,7 +15,9 @@ import time
 import uuid
 
 
-_CODES = ("switch_protocol_mismatch", "review_protocol_mismatch")
+_CODES = ("switch_protocol_mismatch", "review_protocol_mismatch",
+          "instagram_stream", "instagram_download", "instagram_reply", "instagram_delivery")
+instagram_failures = Counter()  # Consecutive failures per stage since gateway startup.
 _HOUR = 3600
 _busy = {code: Lock() for code in _CODES}
 _next = {}

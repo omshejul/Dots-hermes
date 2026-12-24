@@ -140,6 +140,20 @@ class Check(IsolatedAsyncioTestCase):
         self.assertEqual(h._planner_output(h.json.dumps(dict(delegate=c)), originals)["delegate"], chat)
         self.assertEqual(data["lookback"][0][1], chat)
 
+    @patch.object(reminder_voice, "isolated_reply", return_value='{"repair":"instagram_download"}')
+    async def test_repair_only_for_outstanding_repeated_failures(self, reply):
+        from . import messaging_diagnostics as diagnostics
+        self.setup_planner()
+        counts = diagnostics.instagram_failures
+        with patch.dict(counts, clear=True), patch.object(diagnostics, "report") as report:
+            for count in (1, 2, 0):
+                counts["instagram_download"] = count
+                await h.plan(self.r, {}, [], self.now.timestamp())
+                payload = h.json.loads(reply.call_args.args[1])
+                self.assertEqual("recurring_failures" in payload, count == 2)
+            report.assert_called_once_with("instagram_download")
+            self.r.a.send.assert_not_awaited()
+
     @patch.object(reminder_voice, "isolated_reply")
     async def test_quiet_memory_review(self, reply):
         from . import topic_memory

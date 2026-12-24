@@ -20,6 +20,21 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.owner = AsyncMock(return_value={"text": "owner answer", "reaction": "😂"})
         self.channel = bridge.Channel(self.client, db, self.owner, "11", "22")
 
+    async def test_recovery_clears_failure_counts_without_replaying_delivery(self):
+        with patch.dict(bridge.instagram_failures, clear=True):
+            msg = dict(role="owner", kind="text", id="1", text="hello")
+            self.owner.side_effect = [{}, bridge.response('{}'), {"text": "Hi"}]
+            await self.channel.respond("a", msg)
+            self.assertEqual(bridge.instagram_failures, {"instagram_reply": 1})
+            await self.channel.respond("a", dict(msg, id="2"))
+            self.assertFalse(bridge.instagram_failures)
+            self.client.send_text.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                await self.channel.respond("a", dict(msg, id="3"))
+            await self.channel.respond("a", dict(msg, id="3"))
+            self.client.send_text.assert_called_once()
+            self.assertEqual(bridge.instagram_failures, {"instagram_delivery": 1})
+
     def test_only_verified_private_peers(self):
         def identify(sender, peer, pk, group=False):
             self.client.thread_raw.return_value = dict(
