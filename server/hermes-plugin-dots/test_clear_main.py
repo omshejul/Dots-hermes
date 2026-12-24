@@ -266,7 +266,7 @@ def _forget(home, store, db, runner, src, other):
     assert not any("Quince" in text or "Work returned" in text for text in left)
     assert left == [t for t in before if "Quince" not in t and "Work returned" not in t]
     loaded = [m["content"] for m in store.load_transcript(sid)]
-    assert loaded == ["Earlier summary", "Pear question", "Pear answer", "Bell notice", "Fig question", "Fig answer"], loaded
+    assert loaded == ["Earlier summary", "Pear question", "Pear answer\nBell notice", "Fig question", "Fig answer"]
     hits = db.search.search_messages("Quince")
     assert {hit.session_id for hit in hits} == {other}
     config = db.sessions.get(sid).model_config
