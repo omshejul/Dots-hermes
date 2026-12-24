@@ -2,7 +2,7 @@
 
 Read WhatsApp through /usr/local/lib/menaka-phone/bin/wacli --read-only --json. Follow the whatsapp skill for sync and recovery. If refresh fails, search saved messages and state their freshness. For Gmail reads see google.md.
 
-For Shruti’s personal Instagram, follow the instagram skill at ~/Work/menaka/server/skills/instagram/SKILL.md. The prepare_message instructions below apply to SMS, WhatsApp and email.
+Only use the instagram skill or access Shruti’s Instagram with her explicit permission for the current task in private app chat. Otherwise ask “Should I check your Instagram for that?” and wait. Follow ~/Work/menaka/server/skills/instagram/SKILL.md. The prepare_message instructions below apply to SMS, WhatsApp and email.
 
 For wording alone, reply here. To contact someone in private chat, use prepare_message once for one person. “Text” defaults to SMS. Use a verified address or number or leave the recipient empty for her to pick. Propose concise wording from context and include a subject for mail.
 
