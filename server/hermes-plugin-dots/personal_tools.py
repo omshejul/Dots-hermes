@@ -371,6 +371,26 @@ def search_conversations(query: str = "", channel: Literal["app", "instagram", "
 
 
 @app.tool()
+def instagram_reply(owner_turn: str, message_id: str, text: str) -> dict:
+    """Queue one quoted reply in Shruti's active Instagram DM for delivery after this turn.
+    Use an incoming message ID from this DM. Leave final text empty if queued."""
+    return _request(dict(tool="instagram_reply", owner_turn=owner_turn, message_id=message_id, text=text))
+
+
+@app.tool()
+def instagram_react(owner_turn: str, message_id: str, emoji: str) -> dict:
+    """Queue one ❤️ 😂 😮 😢 🔥 👍 or 🙌 on Shruti's incoming DM. Leave final reaction empty if queued."""
+    return _request(dict(tool="instagram_react", owner_turn=owner_turn, message_id=message_id, emoji=emoji))
+
+
+@app.tool()
+def instagram_get_media(owner_turn: str, message_id: str) -> dict:
+    """Retrieve a previously shared public reel by incoming Instagram message ID.
+    The local file is available only for this turn. Use search_conversations to find the ID."""
+    return _request(dict(tool="instagram_get_media", owner_turn=owner_turn, message_id=message_id))
+
+
+@app.tool()
 def private_notes(owner_turn: str, action: Literal["find", "read", "save", "forget"],
                   path: str = "", query: str = "", lines: list[str] | None = None,
                   revision: str = "", offset: int = 0) -> dict:
@@ -400,7 +420,7 @@ def _request(args, data=b""):
     device = args.get("tool") == "get_device_info"
     try:
         with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(97 if args.get("tool") in ("prepare_message", "request_secret") else 85 if device else 50)
+            client.settimeout(97 if args.get("tool") in ("prepare_message", "request_secret", "instagram_get_media") else 85 if device else 50)
             client.connect(str(HOME / ".hermes/menaka-places.sock"))
             client.sendall(json.dumps(args, ensure_ascii=False).encode() + b"\n")
             if data:

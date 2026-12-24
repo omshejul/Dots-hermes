@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from . import morning, topic_memory
 from .adapter import _History, DotsAdapter, ticket_context
-from .place_bridge import PlaceBridge
+from .place_bridge import PlaceBridge, instagram_owner_turn
 
 
 class MemoryFiles(IsolatedAsyncioTestCase):
@@ -97,6 +97,25 @@ class PrivateNotes(IsolatedAsyncioTestCase):
 
     async def call(self, action, **kw):
         return await self.bridge.call(dict(tool="private_notes", owner_turn=self.turn, action=action, **kw))
+
+    async def test_instagram_and_app_share_notes_only_during_owner_turn(self):
+        callback = AsyncMock(return_value={"status": "sent"})
+        with instagram_owner_turn(callback) as token:
+            note = dict(tool="private_notes", owner_turn=token, path=self.path)
+            self.assertFalse(self.bridge.private_turn(token))
+            self.assertEqual(await self.bridge.call(dict(note, action="save", lines=["Cafe Iris"])),
+                             {"status": "saved"})
+            read = await self.call("read", path=self.path)
+            self.assertEqual(read["lines"], ["Cafe Iris"])
+            await self.call("save", path=self.path, lines=["Cafe Iris at noon"], revision=read["revision"])
+            self.assertEqual((await self.bridge.call(dict(note, action="read")))["lines"], ["Cafe Iris at noon"])
+            self.assertEqual(await self.bridge.call(dict(note, action="forget")), {"status": "need_app"})
+            reply = dict(tool="instagram_reply", owner_turn=token)
+            self.assertEqual(await self.bridge.call(reply), {"status": "sent"})
+            self.assertEqual(await self.bridge.call(dict(reply, owner_turn=self.turn)), {"status": "stale"})
+        self.assertEqual(await self.bridge.call(reply), {"status": "stale"})
+        self.assertEqual(await self.bridge.call(dict(note, action="read")), {"status": "stale"})
+        callback.assert_awaited_once_with(reply)
 
     async def test_update_and_read_after_restart(self):
         self.assertIn("private_notes", ticket_context(self.a, self.event))

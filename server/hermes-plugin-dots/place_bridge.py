@@ -1,5 +1,6 @@
 """Relay Menaka tool calls to one paired Android client. Never persist locations."""
 import asyncio
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -7,6 +8,20 @@ import re
 from pathlib import Path
 import uuid
 import time
+
+
+_instagram_turns = {}
+
+
+@contextmanager
+def instagram_owner_turn(callback):
+    """Only the verified Instagram owner gets a per-turn capability."""
+    token = "ig-" + uuid.uuid4().hex
+    _instagram_turns[token] = callback
+    try:
+        yield token
+    finally:
+        del _instagram_turns[token]
 
 
 GUIDANCE = {
@@ -318,7 +333,10 @@ class PlaceBridge:
     def private_notes(self, owner_turn, action, path="", query="", lines=None, revision="", offset=0):
         """All memory changes for a live owner turn go through the same lock as morning review."""
         from . import morning, topic_memory
-        if not self.private_turn(owner_turn):
+        if isinstance(owner_turn, str) and owner_turn in _instagram_turns:
+            if action == "forget":  # Excluding old app reviews requires an app history sequence.
+                return {"status": "need_app"}
+        elif not self.private_turn(owner_turn):
             return {"status": "stale"}
         if not all(isinstance(x, str) for x in (action, path, query, revision)):
             return {"status": "invalid"}
@@ -429,6 +447,15 @@ class PlaceBridge:
         await self.adapter._push(dict(type="mobile_result", ref=ref, **result), ws)
 
     async def call(self, args):
+        if args.get("tool") in ("instagram_reply", "instagram_react", "instagram_get_media"):
+            token = args.get("owner_turn")
+            callback = _instagram_turns.get(token) if isinstance(token, str) else None
+            if not callback:
+                return {"status": "stale"}
+            try:
+                return await callback(args)
+            except Exception:
+                return {"status": "unconfirmed"}
         if args.get("tool") == "private_notes":
             try:
                 return self.private_notes(**{k: v for k, v in args.items() if k != "tool"})

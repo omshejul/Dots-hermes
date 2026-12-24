@@ -91,3 +91,30 @@ class InstagramBridge(IsolatedAsyncioTestCase):
             await self.channel.respond("b", dict(msg, id="2"))
             self.client.send_photo.assert_called_once()
             self.assertEqual(Path(self.client.send_photo.call_args.args[1]).name, "frame-01.jpg")
+
+    async def test_owner_tools_target_old_message_once_and_expire(self):
+        from .place_bridge import PlaceBridge
+        tools = object.__new__(PlaceBridge)
+        self.channel.db.execute("INSERT INTO messages(role,id,direction,text,url) VALUES('owner','old','in','reel','https://example.invalid')")
+        self.channel.db.execute("INSERT INTO messages(role,id,direction,text,url) VALUES('friend','other','in','private','')")
+        token = None
+        results = []
+
+        async def turn(mid, payload):
+            nonlocal token
+            token = json.loads(payload)["owner_turn"]
+            for tool, target in (("instagram_reply", "other"), ("instagram_reply", "old"),
+                                 ("instagram_react", "old"), ("instagram_get_media", "old")):
+                results.append(await tools.call(dict(tool=tool, owner_turn=token, message_id=target,
+                                                     text="Cafe", emoji="🔥")))
+            return {"text": "duplicate", "reaction": "👍"}
+
+        self.owner.side_effect = turn
+        with patch.object(bridge.instagram_media, "download", side_effect=lambda root, url: (root / "reel.mp4").touch()):
+            await self.channel.respond("a", dict(role="owner", kind="text", id="now", text="Which cafe?"))
+        self.assertEqual([r["status"] for r in results], ["unavailable", "queued", "queued", "ready"])
+        self.assertFalse(Path(results[-1]["local_reel"]).exists())
+        self.client.send_text.assert_called_once_with("a", "Cafe", "old")
+        self.client.react.assert_called_once_with("a", "old", "🔥")
+        stale = await tools.call(dict(tool="instagram_reply", owner_turn=token, message_id="old", text="late"))
+        self.assertEqual(stale["status"], "stale")

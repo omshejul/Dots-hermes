@@ -1,12 +1,17 @@
 """Read public reel evidence without an Instagram login or conversation history."""
 
 import ipaddress
+import json
 import math
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+from http.client import HTTPException
+from urllib import request
+
+LIMIT = 48 * 1024 * 1024
 
 
 def _network_guard(event, args):
@@ -26,22 +31,58 @@ def _download(url):
     import resource
     from yt_dlp import YoutubeDL
 
-    limit = 48 * 1024 * 1024
-    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, LIMIT))
     sys.addaudithook(_network_guard)
     with YoutubeDL({
         "quiet": True, "noprogress": True, "cachedir": False, "proxy": "",
-        "noplaylist": True, "retries": 0, "socket_timeout": 8, "max_filesize": limit,
+        "noplaylist": True, "retries": 0, "socket_timeout": 8, "max_filesize": LIMIT,
         "outtmpl": "reel.mp4", "format": "best[protocol=https][ext=mp4]",
     }) as client:
         info = client.extract_info(url, ie_key="Instagram")
         print((info.get("description") or "")[:1800])
 
 
-def _run(directory, *command, timeout=10):
+def _opener():
+    class NoRedirect(request.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+
+    return request.build_opener(request.ProxyHandler({}), NoRedirect())
+
+
+def _apify(url, token):
+    # Only submit a canonical public reel URL. Never forward auth on redirects.
+    actor = "https://api.apify.com/v2/acts/apify~instagram-scraper/run-sync-get-dataset-items"
+    body = dict(directUrls=[url], resultsType="reels", resultsLimit=1)
+    req = request.Request(actor + "?timeout=30&limit=1&fields=shortCode,videoUrl,caption",
+                          data=json.dumps(body).encode(), headers={"Authorization": "Bearer " + token,
+                                                                  "Content-Type": "application/json"})
+    with _opener().open(req, timeout=35) as response:
+        rows = json.loads(response.read(65536))
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        return {}
+    row = rows[0]
+    return row if row.get("shortCode") == url.split("/")[-2] else {}
+
+
+def _cdn_download(url):
+    # Run in the same restricted, credential-free subprocess as yt-dlp.
+    sys.addaudithook(_network_guard)
+    with _opener().open(url, timeout=8) as response, open("video.part", "wb") as out:
+        while chunk := response.read(65536):
+            if out.tell() + len(chunk) > LIMIT:
+                raise ValueError("Oversized video")
+            if not out.tell() and chunk[4:8] != b"ftyp":
+                raise ValueError("Invalid video")
+            out.write(chunk)
+        if out.tell():
+            os.replace("video.part", "reel.mp4")
+
+
+def _run(directory, *command, timeout=10, stdin=None):
     env = {"HOME": str(directory), "PATH": os.environ.get("PATH", os.defpath)}
     return subprocess.run(command, cwd=directory, env=env, timeout=timeout, capture_output=True,
-                          check=True, text=True).stdout.strip()
+                          check=True, text=True, input=stdin).stdout.strip()
 
 
 def download(root, url):
@@ -50,11 +91,32 @@ def download(root, url):
     if not match:
         return ""
     python = (Path.home() / ".local/bin/yt-dlp").resolve().with_name("python")
-    canonical = f"https://www.instagram.com/{match[1]}/{match[2]}/"
+    kind = "p" if match[1] == "p" else "reel"
+    canonical = f"https://www.instagram.com/{kind}/{match[2]}/"
+    caption = ""
     try:
         caption = _run(root, python, "-I", "-B", Path(__file__).resolve(), canonical, timeout=20)
     except (OSError, subprocess.SubprocessError):
-        return ""
+        pass
+    video = root / "reel.mp4"
+    if video.is_file() and video.stat().st_size:
+        return caption
+    video.unlink(missing_ok=True)
+    if kind == "reel":
+        token = os.getenv("APIFY_TOKEN")
+        if not token:
+            from dotenv import dotenv_values
+            token = dotenv_values(Path.home() / ".hermes/.env", interpolate=False).get("APIFY_TOKEN")
+        if token:
+            try:
+                item = _apify(canonical, token)
+                if isinstance(item.get("caption"), str):
+                    caption = caption or item["caption"][:1800]
+                cdn = item.get("videoUrl")
+                if isinstance(cdn, str) and cdn.startswith("https://"):
+                    _run(root, sys.executable, "-I", "-B", Path(__file__).resolve(), "--cdn", stdin=cdn, timeout=20)
+            except (OSError, ValueError, HTTPException, subprocess.SubprocessError):
+                pass
     return caption
 
 
@@ -83,4 +145,7 @@ def attachments(root):
 
 
 if __name__ == "__main__":
-    _download(sys.argv[1])
+    if sys.argv[1] == "--cdn":
+        _cdn_download(sys.stdin.read())
+    else:
+        _download(sys.argv[1])

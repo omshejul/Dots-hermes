@@ -71,6 +71,8 @@ echo "$$"
         self.assertEqual(tomllib.loads(repaired)["mcp_servers"]["menaka_personal"]["tools"], {
             "other": {"approval_mode": "prompt"}, "delegate_work": {"approval_mode": "approve"},
             "technical_consult": {"approval_mode": "approve"}, "request_secret": {"approval_mode": "approve"},
+            "instagram_reply": {"approval_mode": "approve"}, "instagram_react": {"approval_mode": "approve"},
+            "instagram_get_media": {"approval_mode": "approve"},
             "private_notes": {"approval_mode": "approve"}, "search_conversations": {"approval_mode": "approve"}})
         self.assertEqual(config.stat().st_mode & 0o777, 0o600)
         self.assertEqual(start(), repaired)
@@ -92,7 +94,7 @@ echo "$$"
         self.assertEqual(tools["technical_consult"]["approval_mode"], "approve")
         for content in (server.replace("personal_tools.py", "other.py"), server + 'enabled = false',
                         server + 'enabled_tools = []', server + 'default_tools_approval_mode = "deny"',
-                        server + 'disabled_tools = ["technical_consult","request_secret","private_notes","search_conversations"]\n' + refusal.replace("deny", "prompt"),
+                        server + 'disabled_tools = ["technical_consult","request_secret","private_notes","search_conversations","instagram_reply","instagram_react","instagram_get_media"]\n' + refusal.replace("deny", "prompt"),
                         server + 'tools = {}', server + 'invalid = "private'):
             with self.subTest(content=content):
                 config.write_text(content)
