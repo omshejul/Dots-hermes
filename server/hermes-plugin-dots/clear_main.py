@@ -244,34 +244,27 @@ def _rewrite_requests(db, text, change):
                        (json.dumps(_map(json.loads(payload), change), ensure_ascii=False), admission))
 
 
-def _retire(db, home, requests, replies):
+def _retire(db, requests, replies):
     """Drop Hermes' own copies of these requests, results and replies, keeping the ids that stop a repeat.
 
-    Returns the attachments they held: paths in its cache, and references to its shared store.
+    Returns references to the attachments they held in its shared store.
     """
-    paths, shared = set(), []
-
-    def note(value):
-        if value.startswith(str(home)) and len(value) < 1000 and Path(value).parent.parent == home / "cache":
-            paths.add(Path(value))
-        return value
-
+    shared = []
     for request in requests:
         for admission, payload in db.execute(f"SELECT admission_id, payload_json {_ADMITTED} AND request_id=? AND status='terminal'",
                                              (KEY, request)).fetchall():
             payload = json.loads(payload)
             shared.extend((payload.get("native_text_v1") or {}).get("media") or [])
-            _map(payload, note)
             db.execute("UPDATE agent.session_admissions SET payload_json='{}' WHERE admission_id=?", (admission,))
             db.execute("DELETE FROM agent.state_meta WHERE key=?", ("gateway.admission.result.v1." + admission,))
     if _has(db, "delivery_obligations", "agent"):
         db.executemany("UPDATE agent.delivery_obligations SET content='' WHERE session_key=? AND content=?",
                        [(KEY, text) for text in replies])
-    return paths, shared
+    return shared
 
 
 def _owned_files(home, found):
-    """The app's stored copies of these attachments. None if a folder isn't safe."""
+    """Stored copies of these attachments, and Hermes' working copy of each. None if a folder isn't safe."""
     paths = set()
     for event in found:
         for field, folder in (("audio", "voice"), ("file", "files")):
@@ -279,6 +272,12 @@ def _owned_files(home, found):
             if not name or not re.fullmatch(r"[0-9a-f]{32}(?:[.][^/]*)?", name) or name[:32] != event.get("id"):
                 continue
             path = home / "platforms" / "dots" / folder / name
+            if path.parent.resolve() != path.parent:
+                return None
+            paths.add(path)
+        cached = Path(str(event.get("cached") or ""))
+        if event.get("role") == "user" and len(cached.parts) == 2 and ".." not in cached.parts:
+            path = home / "cache" / cached
             if path.parent.resolve() != path.parent:
                 return None
             paths.add(path)
@@ -328,7 +327,7 @@ def forget(runner, home, history, ids, confirm=None):
             changed = _unquote(db, roots, found, owner)
             rows = [(row,) for row in _context_rows(db, roots, wanted, found)]
             gone = [db.execute("SELECT role, content, platform_message_id FROM agent.messages WHERE id=?", row).fetchone() for row in rows]
-            cached, shared = _retire(db, home, {event["id"] for event in found} | {mid for _, _, mid in gone if mid},
+            shared = _retire(db, {event["id"] for event in found} | {mid for _, _, mid in gone if mid},
                                      {text for role, text, _ in gone if role == "assistant" and text}
                                      | {event["text"] for event in found if event.get("role") == "agent" and event.get("text")})
             # Hermes shows inactive rows beside a search result, so hiding them isn't enough.
@@ -342,7 +341,7 @@ def forget(runner, home, history, ids, confirm=None):
             boundary = history.forget(db, found)
             # Set the files aside first. They come back if anything fails before the commit.
             trash.mkdir(mode=0o700, exist_ok=True)
-            for path in files | cached:
+            for path in files:
                 if path.is_file() and not path.is_symlink():
                     moved.append((path.rename(trash / uuid.uuid4().hex), path))
             db.execute("COMMIT")

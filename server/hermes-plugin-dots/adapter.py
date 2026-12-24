@@ -2348,7 +2348,7 @@ class DotsAdapter(BasePlatformAdapter):
             "client_id": client_id,
             "type": "message", "id": event_id, "role": "user", "kind": "file", "text": caption, "ts": _now_ms(), "chat": chat,
             "final": True, "file": stored.name, "name": name, "mime": cached.media_type or mime,
-            "media": cached.kind, "size": len(data),
+            "media": cached.kind, "size": len(data), "cached": f"{Path(cached.path).parent.name}/{Path(cached.path).name}",
             **self._history.reply_link(frame, chat),
         })
         await self._ack(self._history.receipt(client_id), ws)

@@ -388,10 +388,9 @@ def _forget(home, store, db, runner, src, other):
         (folder / "files" / (ids[name] + ".jpg")).write_bytes(data)
         (cache / (name + ".jpg")).write_bytes(data)
     (cache / "unrelated.jpg").write_bytes(b"six")
-    album = [event(name, "user", "", kind="file", file=ids[name] + ".jpg", exchange=ids["photo2"]) for name in ("photo1", "photo2")]
+    album = [event(name, "user", "", kind="file", file=ids[name] + ".jpg", exchange=ids["photo2"],
+                   cached=f"images/{name}.jpg") for name in ("photo1", "photo2")]
     row("user", "Two photos", "photo2")
-    admit("photo2", {"native_text_v1": {"event": {"media_urls": [str(cache / "photo1.jpg"), str(cache / "photo2.jpg"),
-                                                                 str(folder / "files" / "original.jpg")]}}})
     album.append(event("photos_reply", "agent", "Nice photos", turn=ids["photo2"]))
     row("assistant", "Nice photos")
     event("after", "user", "", kind="file", file=ids["after"] + ".jpg")

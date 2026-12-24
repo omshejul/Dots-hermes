@@ -5,6 +5,7 @@ import base64
 import time
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 
 
 async def album(adapter, frame, origin=None):
@@ -45,6 +46,7 @@ async def album(adapter, frame, origin=None):
                     "mime": "image/jpeg",
                     "media": "image",
                     "size": len(data),
+                    "cached": f"{Path(cached.path).parent.name}/{Path(cached.path).name}",
                 },
             )
         )

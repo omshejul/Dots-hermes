@@ -27,7 +27,7 @@ class Albums(IsolatedAsyncioTestCase):
                 user_id="owner",
             )
             adapter = NS(
-                _history=NS(add=lambda x: x),
+                _history=NS(add=lambda x: x, unquoted=lambda frame, text: text),
                 _files_dir=Path(root),
                 _source=lambda *a: src,
                 _channel_prompt=lambda _: None,
