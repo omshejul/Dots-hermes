@@ -38,6 +38,8 @@ def instagram():
 
 def resolve_share(ig, link):
     """Resolve a shared Instagram URL without sending the session off-site."""
+    import requests
+
     for _ in range(4):
         url = urlsplit(link)
         if url.scheme != "https" or url.netloc not in ("instagram.com", "www.instagram.com"):
@@ -49,6 +51,9 @@ def resolve_share(ig, link):
                 return "https://www.instagram.com" + url.path
             break
         response = ig.s.get(url.geturl(), allow_redirects=False, timeout=10)
+        # Some signed-in shares return a 200 error page instead of the Story redirect.
+        if response.status_code == 200 and "comet.igweb.PolarisErrorRoute" in response.text:
+            response = requests.get("https://www.instagram.com" + url.path, allow_redirects=False, timeout=10)
         response.raise_for_status()
         target = response.headers.get("Location")
         if not target:
