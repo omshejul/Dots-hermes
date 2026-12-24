@@ -1,0 +1,16 @@
+[Unit]
+Description=Menaka Instagram reel receipts
+
+[Service]
+DynamicUser=yes
+EnvironmentFile=/etc/menaka-instagram.env
+ExecStart=/usr/bin/python3 -I -B /opt/menaka-instagram/receiver.py
+Restart=on-failure
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target
