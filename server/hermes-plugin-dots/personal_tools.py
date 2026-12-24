@@ -159,7 +159,8 @@ def delegate_work(owner_turn: str, kind: WorkKind,
     Delegate every page read, interaction or browser verification here, even for a single page.
     Choose browser for public sites or work_browser only for an explicit request to check
     her signed-in account on the Mac. Keep account queries out of public searches.
-    Give the browser agent the site, question and checks to make without URLs or identifiers.
+    Include the exact relevant HTTPS page link from her request or quoted retry in a browser brief.
+    Omit credentials, sign-in links and private identifiers. A link alone never authorizes account access.
     For other read-only assignments choose inbox, research, review or a private specialist
     (personal, work, care, auditor or planning). Keep the brief within 700 characters, omitting
     secrets and raw chats. Never delegate sends, changes or approvals. Include one update

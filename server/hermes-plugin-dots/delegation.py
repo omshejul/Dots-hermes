@@ -30,7 +30,18 @@ TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:%-]{0,219}")
 PRIVATE = re.compile(r"@|\b(?:password|passcode|otp|pin code|bearer|secret|api[_ -]?key|authorization|"
                      r"verification code|ticket code|booking (?:id|reference))\b|\b\d{6,}\b|"
                      r"(?:\d[ ().+-]*){10}|[A-Za-z0-9_=-]{32,}|\x00|```", re.I)
-LIVE_TAB = """Every open uses --job {job} so the owner can watch in the app. Keep one tab at a time.
+PAGE_LINK = re.compile(r"""https://[^\s<>"'\\]+""")
+
+
+def safe_page(link):
+    # Numeric path segments are common post IDs. Keep private-data checks elsewhere.
+    path, _, query = link.partition("?")
+    return not (PRIVATE.search(re.sub(r"/[0-9]+(?=/|$)", "/id", path)) or PRIVATE.search(query)
+                or re.search(r"(?i)(?:^|&)(?:token|access_token|code|signature|auth|key)=", query))
+
+
+LIVE_TAB = """Open the supplied page directly, quoting the URL as one argument. Keep links out of searches.
+Every open uses --job {job} so the owner can watch in the app. Keep one tab at a time.
 Start mobile. If the page is still loading, wait briefly. If the layout hides controls, use desktop TAB
 (mobile TAB switches back). In either case, take a fresh snapshot and retry the read once.
 Use only that browser CLI and its returned TAB. snapshot TAB lists controls,
@@ -376,7 +387,15 @@ async def dispatch(r, turn, kind, brief, *, sequence=None, update="", continuati
         return {"status": "invalid"}
     if kind not in SCOPE and kind not in SPECIALISTS:
         return {"status": "invalid"}
-    if (not brief.isprintable() or PRIVATE.search(brief) or "://" in brief or
+    prose = brief
+    if kind in BROWSERS and "://" in brief:
+        messages = continuation[1].values() if continuation else [r.hist.get(turn) or {}]
+        supplied = {url for m in messages for url in PAGE_LINK.findall(m.get("text") or "")}
+        for link in PAGE_LINK.findall(brief):
+            if link not in supplied or not safe_page(link):
+                return {"status": "invalid", "instruction": "Use the exact HTTPS page link from her request without credentials."}
+        prose = PAGE_LINK.sub("", brief)
+    if (not brief.isprintable() or PRIVATE.search(prose) or "://" in prose or
             re.search(r"(?:^|\s)(?:~/|/[^ ]+/|sudo\b|curl\b|bash\b)", brief, re.I)):
         return {"status": "invalid", "instruction": "Use a short plain-language brief without private identifiers."}
     if not await asyncio.to_thread(allowed):
@@ -511,7 +530,8 @@ def resumable(r, recent, now):
                 or not re.fullmatch("[a-f0-9]{32}", event.get("id", ""))
                 or event.get("reply_to") or event.get("kind") not in (None, "text", "voice")
                 or not now-RETENTION < event["ts"]/1000 <= now-300 or event["seq"] <= r.hist.reset_seq
-                or not text or text.startswith(("/", ">", "[System")) or PRIVATE.search(text) or "://" in text):
+                or not text or text.startswith(("/", ">", "[System")) or PRIVATE.search(PAGE_LINK.sub("", text))
+                or any(not safe_page(link) for link in PAGE_LINK.findall(text))):
             continue
         source = "chat:" + key(event["id"])
         if source not in blocked:
@@ -534,7 +554,8 @@ work_browser only for an explicitly requested read in a named signed-in service,
 Search private chats only if she specifically asks. inbox only for explicitly named email, WhatsApp, Tasks or
 Calendar sources. browser for a public site. research for public facts. Never move private work to public search.
 Write a self-contained one-line brief up to 450 characters naming the exact source, topic, constraints and
-requested evidence. Omit personal identifiers, links, secrets and unrelated text. If that loses scope return null."""
+requested evidence. For browser checks include the exact non-sensitive HTTPS link from her request when needed.
+Omit unrelated links, personal identifiers and secrets. If that loses scope return null."""
     return json.loads(isolated_reply(prompt, json.dumps(payload, ensure_ascii=False), ASTRA,
         home / "codex/auth.json", max_chars=800, strict=True, effort="low", timeout=25))
 

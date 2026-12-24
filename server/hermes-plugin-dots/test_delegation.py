@@ -76,6 +76,14 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertIn("No external changes, messages, purchases, approvals", prompt)
         self.assertIn("--readonly", prompt)
 
+    async def test_browser_keeps_owner_link_on_quoted_retry(self):
+        url = "https://www.instagram.com/stories/example/123456789/"
+        self.r.hist.get.return_value["text"] = f"> {url} check my stories\n\ntry again"
+        self.command.return_value = self.receipt
+        args = dict(self.args, kind="work_browser", brief=f"Read both stories at {url}")
+        self.assertEqual((await d.work(self.r, args))["status"], "pending")
+        self.assertIn(url, self.command.call_args.kwargs["body"])
+
     async def test_browser_is_private_and_accepts_only_its_own_worker(self):
         args = dict(self.args, kind="browser", brief="Compare public dates on a calendar")
         self.assertEqual(await d.dispatch(self.r, "chat:auto", "browser", args["brief"], sequence=1),
