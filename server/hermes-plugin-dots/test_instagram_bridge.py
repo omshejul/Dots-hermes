@@ -11,6 +11,7 @@ from .conversation_search import search
 class InstagramBridge(IsolatedAsyncioTestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(bridge, "HOME", self.home))
         db = bridge.open_db(self.home)
         self.addCleanup(db.close)
         self.client = Mock()
@@ -34,6 +35,7 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         msg = dict(role="owner", id="1", kind="text", text="private detail")
         await self.channel.respond("a", msg)
         await self.channel.respond("a", msg)
+        self.client.mark_seen.assert_called_once_with("a", "1")
         self.owner.assert_awaited_once()
         self.assertNotIn("recent", json.loads(self.owner.call_args.args[1]))
         self.client.send_text.assert_called_once_with("a", "owner answer", "1")
@@ -55,3 +57,37 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         await self.channel.respond(thread, dict(payload, role="owner"))
         self.client.send_text.assert_called_once_with("123", "owner answer", "456")
         self.client.react.assert_not_called()
+        self.client.mark_seen.assert_not_called()
+
+    async def test_photo_scoped_to_turn_even_if_receipt_fails(self):
+        async def picture(mid, payload):
+            path = Path(json.loads(payload)["image_output"])
+            path.write_bytes(b"fake image")
+            return bridge.response('{"image":"send"}')
+
+        self.owner.side_effect = picture
+        self.client.send_photo.return_value = {"message_id": "9"}
+        self.client.mark_seen.side_effect = TimeoutError
+        await self.channel.respond("a", dict(role="owner", kind="reel", id="4", note_id="5"))
+        self.client.mark_seen.assert_called_once_with("a", "5")
+        thread, path, target = self.client.send_photo.call_args.args
+        self.assertEqual((thread, target), ("a", "4"))
+        self.assertFalse(Path(path).exists())
+        self.assertEqual(search(self.home)["messages"][0]["text"], "[Photo]")
+
+    async def test_friend_can_only_reply_with_a_current_frame(self):
+        def frames(root):
+            frame = root / "frame-01.jpg"
+            frame.touch()
+            return {"images": [frame]}
+
+        with patch.object(bridge.instagram_media, "download", side_effect=lambda root, url: (root / "reel.mp4").touch()), \
+                patch.object(bridge.instagram_media, "attachments", side_effect=frames), \
+                patch.object(bridge, "isolated_reply", side_effect=['{"image":"/etc/passwd"}', '{"image":"1"}']):
+            self.client.send_photo.return_value = {"message_id": "8"}
+            msg = dict(role="friend", kind="reel", id="1", url="https://example.invalid")
+            await self.channel.respond("b", msg)
+            self.client.send_photo.assert_not_called()
+            await self.channel.respond("b", dict(msg, id="2"))
+            self.client.send_photo.assert_called_once()
+            self.assertEqual(Path(self.client.send_photo.call_args.args[1]).name, "frame-01.jpg")
