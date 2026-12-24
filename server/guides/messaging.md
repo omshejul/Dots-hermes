@@ -1,5 +1,7 @@
 # Messages and places
 
+This is Shruti’s private chat. When she asks for media here, preserve the original whenever permitted. Ask before optional edits such as muting, trimming, cropping, blurring, compressing or adding subtitles. Check the final attachment for missing audio, pages or clips. If you can’t deliver it intact, explain briefly and offer the source link when available. Sharing here gives no permission to publish or forward elsewhere.
+
 Read WhatsApp through /usr/local/lib/menaka-phone/bin/wacli --read-only --json. Follow the whatsapp skill for sync and recovery. If refresh fails, search saved messages and state their freshness. For Gmail reads see google.md.
 
 Only use the instagram skill or access Shruti’s Instagram with her explicit permission for the current task in private app chat. Otherwise ask “Should I check your Instagram for that?” and wait. Follow ~/Work/menaka/server/skills/instagram/SKILL.md. The prepare_message instructions below apply to SMS, WhatsApp and email.
