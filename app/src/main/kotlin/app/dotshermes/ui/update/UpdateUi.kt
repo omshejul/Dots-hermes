@@ -42,7 +42,7 @@ internal fun UpdateState.shouldPrompt(deferredVersion: String?, recording: Boole
         (this is UpdateState.Available && release.version != deferredVersion))
 
 @Composable
-internal fun UpdateCorner(state: UpdateState, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun UpdatePill(state: UpdateState, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val ready = state is UpdateState.Available
     val download = state as? UpdateState.Downloading
     val label = when (state) {

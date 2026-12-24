@@ -113,7 +113,7 @@ import androidx.compose.material.icons.rounded.Call
 import app.dotshermes.ui.dot.DotMood
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
-import app.dotshermes.ui.update.UpdateCorner
+import app.dotshermes.ui.update.UpdatePill
 import app.dotshermes.update.UpdateState
 import app.dotshermes.voice.Playback
 import app.dotshermes.data.model.MAIN_CHAT
@@ -907,20 +907,12 @@ private fun ChatHeader(
     val tint = if (Ink.dark) Color(0xC2323237) else Color(0xBDF7F7FA)
     val switchAgent = if (appearance.zenMode) null else onOpenAgents
     val switchLabel = stringResource(R.string.cd_switch_agent)
-    val showCorner = updateState is UpdateState.Downloading || updateState is UpdateState.Available ||
-        (updateState is UpdateState.Failed && updateState.release != null)
     Box(modifier.fillMaxWidth().padding(top = portraitTop, start = 14.dp, end = 14.dp)) {
-        // Keep the activity and profile controls accessible above the pill outside Zen mode.
         if (onCall != null) {
             val offset = if (appearance.zenMode) 7.dp else 52.dp
-            Box(Modifier.align(Alignment.TopEnd).padding(top = offset + if (showCorner) 48.dp else 0.dp)) {
+            Box(Modifier.align(Alignment.TopEnd).padding(top = offset)) {
                 CircleIconButton(Icons.Rounded.Call, "Call Menaka", onCall, Modifier.shadow(2.dp, CircleShape))
             }
-        }
-        if (showCorner) {
-            UpdateCorner(updateState, onUpdate, Modifier.align(Alignment.TopEnd)
-                .padding(top = if (appearance.zenMode) 7.dp else 50.dp)
-                .widthIn(max = if (appearance.zenMode) 108.dp else 88.dp))
         }
         Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             NavigationButtons(nav)
@@ -943,8 +935,7 @@ private fun ChatHeader(
             }
         }
         Column(
-            modifier = Modifier.align(Alignment.TopCenter)
-                .padding(horizontal = if (showCorner && !appearance.zenMode) 92.dp else 0.dp),
+            modifier = Modifier.align(Alignment.TopCenter),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(
@@ -987,6 +978,7 @@ private fun ChatHeader(
                     }
                 }
             }
+            UpdatePill(updateState, onUpdate)
             // Keep space for transient status so the scroll endpoints stay put during typing.
             AnimatedContent(
                 targetState = when {

@@ -844,7 +844,7 @@ class ZenRenderTest {
     }
 
     @Test @Config(qualifiers="w320dp-h640dp-mdpi")
-    fun updateRetryFitsUnderRegularHeaderControls() {
+    fun updateRetryIsCenteredBelowProfileName() {
         AppContainer.init(RuntimeEnvironment.getApplication())
         val release = Release("99.0.1", 5L, "test")
         var state by mutableStateOf<UpdateState>(UpdateState.Failed(null, "Offline"))
@@ -862,8 +862,10 @@ class ZenRenderTest {
         rule.onNodeWithText("Retry").assertDoesNotExist()
         rule.runOnIdle { state = UpdateState.Failed(release, "Interrupted") }
         val retry = rule.onNodeWithText("Retry").assertIsDisplayed()
-        val controls = rule.onNodeWithContentDescription("My dots").assertIsDisplayed()
-        Assert.assertTrue(retry.getUnclippedBoundsInRoot().top >= controls.getUnclippedBoundsInRoot().bottom)
+        val name = rule.onNodeWithText(ChatUiState().agentName, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val pill = retry.getUnclippedBoundsInRoot()
+        Assert.assertTrue(pill.top >= name.bottom)
+        Assert.assertEquals((name.left + name.right).value, (pill.left + pill.right).value, 2f)
         captureView(view, "update-retry")
         retry.performClick()
         rule.runOnIdle { Assert.assertEquals(1, retries) }
