@@ -1,59 +1,34 @@
-"""On-demand personal Instagram reads. Run in a separate interpreter from the DM gateway."""
-import json
+"""Open the personal Instagram client in a standalone Python process."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import sys
 
-STREAM = Path("/opt/menaka-instagram/stream")
-HOME = Path.home() / ".local/share/menaka-instagram-personal"
+LIBRARY = Path.home() / ".local/opt/menaka-igdm-af94ead1"
+PROFILE = Path.home() / ".local/share/menaka-instagram-personal"
 
 
-def thread_id(target):
-    return target.isascii() and target.isdecimal() and len(target) <= 24
-
-
-def read(client, target):
-    if target in ("inbox", "requests"):
-        threads = client.list_threads(target)["threads"]
-        return [{"id": str(t["thread_fbid"]), "title": t["title"],
-                 "participants": [u["username"] for u in t["users"]],
-                 "last_activity_ms": t["last_activity_ms"]} for t in threads]
-    if not thread_id(target):
-        raise ValueError("Expected a numeric thread ID")
-    messages = client.thread(target)["messages"]
-    return [dict(sender=m["sender_username"], from_me=m["is_from_me"], time_ms=m["timestamp_ms"],
-                 kind=m["kind"], text=m["text"], url=(m.get("share") or {}).get("url"))
-            for m in messages[-20:]]
-
-
-def main(target):
-    if target not in ("status", "inbox", "requests") and not thread_id(target):
-        return {"status": "invalid"}
-    session = HOME / "cookies.json"
-    if not session.is_file() or not (HOME / "owner-id").is_file():
-        return {"status": "disconnected"}
-    if target == "status":
-        return {"status": "configured", "verified": False}
+@contextmanager
+def instagram():
+    # igdm binds profile paths at import. Never reuse the gateway's imported client.
+    if "igdm.client" in sys.modules and sys.modules["igdm.client"].HOME != PROFILE:
+        raise RuntimeError("Use a separate interpreter for personal Instagram")
+    session = PROFILE / "cookies.json"
+    owner = PROFILE / "owner-id"
+    if not session.is_file() or not owner.is_file():
+        raise RuntimeError("Personal Instagram is disconnected")
+    expected = owner.read_text().strip()
+    if not expected.isdecimal() or any(p.is_symlink() for p in (PROFILE, session, owner)):
+        raise RuntimeError("Invalid personal profile")
     os.umask(0o077)
-    os.environ["IGDM_HOME"] = str(HOME)
-    sys.path.insert(0, str(STREAM))
-    from igdm.client import IGDirect, SessionExpired
-    expected = (HOME / "owner-id").read_text().strip()
-    if not expected.isdecimal() or HOME.is_symlink() or session.is_symlink():
-        return {"status": "invalid_profile"}
-    client = IGDirect()
+    os.environ["IGDM_HOME"] = str(PROFILE)
+    os.environ["IGDM_CATALOG"] = str(LIBRARY / "ops_catalog.json")
+    sys.path.insert(0, str(LIBRARY))
+    from igdm.instagram import Instagram
+    client = Instagram()
     try:
         if client.s.cookies.get("ds_user_id") != expected:
-            return {"status": "wrong_account"}
-        return {"status": "ok", "items": read(client, target)}
-    except SessionExpired:
-        return {"status": "login_required"}
+            raise RuntimeError("Wrong Instagram account")
+        yield client
     finally:
         client.s.close()
-
-
-if __name__ == "__main__":
-    try:
-        print(json.dumps(main(sys.argv[1] if len(sys.argv) == 2 else "status"), ensure_ascii=False))
-    except Exception:
-        print('{"status":"unavailable"}')
