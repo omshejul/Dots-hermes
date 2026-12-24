@@ -7,16 +7,26 @@ from . import reminder_voice as voice
 
 
 class IsolatedTurns(TestCase):
-    def client(self, *snapshots):
+    def client(self, *snapshots, text="SKIP"):
         client = self.enterContext(patch("agent.transports.codex_app_server.CodexAppServerClient")).return_value
         client.request.return_value = {"thread": {"id": "turn-thread"}}
         client.take_server_request.return_value = None
         client.take_notification.side_effect = [
             *[dict(method="thread/tokenUsage/updated", params=s) for s in snapshots],
-            dict(method="item/completed", params=dict(item=dict(type="agentMessage", text="SKIP"))),
+            dict(method="item/completed", params=dict(item=dict(type="agentMessage", text=text))),
             dict(method="turn/completed", params=dict(turn=dict(status="completed"))),
         ]
         return client
+
+    def test_linked_retry_brief_preserves_url_without_relaxing_other_turns(self):
+        from .delegation import continuation_brief
+        link = "https://example.org/museum"
+        self.client(text=link)
+        with self.assertRaises(RuntimeError):
+            voice.isolated_reply("Review", "input", "test", Path("/missing-auth"))
+        client = self.client(text='{"kind":"browser","brief":"Check https://example.org/museum"}')
+        client.request.return_value = dict(isolatedDynamicTools=True, thread=dict(id="new", ephemeral=True))
+        self.assertIn(link, continuation_brief(Path("/missing"), {})["brief"])
 
     def test_luna_low_and_single_private_usage_record(self):
         totals = dict(inputTokens=100, cachedInputTokens=60, outputTokens=20, reasoningOutputTokens=5)

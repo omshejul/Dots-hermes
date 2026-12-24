@@ -559,7 +559,7 @@ Write a self-contained one-line brief up to 450 characters naming the exact sour
 requested evidence. For browser checks include the exact non-sensitive HTTPS link from her request when needed. Preserve all requested deliverables. Never resume personal Instagram access in the background.
 Omit unrelated links, personal identifiers and secrets. If that loses scope return null."""
     return json.loads(isolated_reply(prompt, json.dumps(payload, ensure_ascii=False), ASTRA,
-        home / "codex/auth.json", max_chars=800, strict=True, effort="low", timeout=25))
+        home / "codex/auth.json", max_chars=800, strict=True, effort="low", timeout=25, allow_links=True))
 
 
 def continuation_needed(home, payload):

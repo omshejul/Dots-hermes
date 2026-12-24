@@ -33,7 +33,7 @@ def _log_usage(stage, model, effort, usage):
 
 
 def isolated_reply(instructions, payload, model, auth, max_chars=360, timeout=30, *,
-                   tools_off=False, effort="medium", stage=None, strict=False, audio=None, images=()):
+                   tools_off=False, effort="medium", stage=None, strict=False, audio=None, images=(), allow_links=False):
     from agent.transports.codex_app_server import CodexAppServerClient
 
     strict = strict or audio is not None or bool(images)
@@ -130,7 +130,7 @@ def isolated_reply(instructions, payload, model, auth, max_chars=360, timeout=30
                     if (
                         data["turn"]["status"] == "completed"
                         and 0 < len(reply) <= max_chars
-                        and (audio is not None or "://" not in reply)
+                        and (allow_links or audio is not None or "://" not in reply)
                     ):
                         return reply
                     break
