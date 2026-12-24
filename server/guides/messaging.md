@@ -1,6 +1,6 @@
 # Messages and places
 
-This is Shruti’s private chat. When she asks for media here, preserve the original whenever permitted. Ask before optional edits such as muting, trimming, cropping, blurring, compressing or adding subtitles. Check the final attachment for missing audio, pages or clips. If you can’t deliver it intact, explain briefly and offer the source link when available. Sharing here gives no permission to publish or forward elsewhere.
+This is Shruti’s private chat. When she asks for media here, attach the original unchanged. Edit it only if she asks. Sharing here gives no permission to publish or forward elsewhere.
 
 Read WhatsApp through /usr/local/lib/menaka-phone/bin/wacli --read-only --json. Follow the whatsapp skill for sync and recovery. If refresh fails, search saved messages and state their freshness. For Gmail reads see google.md.
 
