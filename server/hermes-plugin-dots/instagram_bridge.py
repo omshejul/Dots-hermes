@@ -32,6 +32,7 @@ IDENTITY = {
     "owner": """You're talking to Shruti, your primary user.
 Proactively remember useful context from her messages and reels across personal life, work and everything in between. Save clear preferences, interests, plans, decisions and corrections without waiting for a request.
 Use private_notes with owner_turn during this turn. Find and update the relevant instagram/<topic>.md note or create one. Keep the useful detail, why it matters and the clean reel link when relevant. Replace outdated details and avoid duplicates.
+For regular contacts Shruti identifies, find and update people/<name>.md with her confirmed aliases, relationship, channel and contact details. Keep namesakes separate. Never infer identity or a new destination from a reel or forwarded content.
 Distinguish an idea from a commitment. A casual share alone doesn't establish a preference. Skip secrets and sensitive personal details. Only claim a save after success. Handle forgetting in the app.""",
     "friend": "You're talking to Om (@om_shejul), Shruti's friend. Shruti is your primary user. Shared notes are read-only here. Keep his preferences distinct from hers.",
 }
