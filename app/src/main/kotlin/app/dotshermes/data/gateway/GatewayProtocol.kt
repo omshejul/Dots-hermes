@@ -257,6 +257,7 @@ internal object GatewayProtocol {
     // Old gateways omitted final. Live edits and history must agree about unfinished replies.
     fun textContent(event: JSONObject) = MessageContent.Text(
         event.optString("text"), isFinal = !event.has("final") || event.optBoolean("final"),
+        edited = event.opt("edited") == true,
     )
 
     /** Événement d'historique ou trame live (`message`, `approval`, `clarify`) → message ; `null` sinon. */

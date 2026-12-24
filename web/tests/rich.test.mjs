@@ -83,6 +83,24 @@ async function openChat(t, history = [], disabled = false) {
   return { page, emit, previews, waitFor };
 }
 
+test("Edited appears only on finalized agent edits, including reconnect patches", async t => {
+  const { page, emit } = await openChat(t, [
+    message(1, "Earlier", { edited: true }), message(2, "Question", { role: "user", edited: true }),
+    message(3, "Writing", { final: false, edited: true }), message(4, "Other"),
+  ]);
+  const labels = page.getByText("Edited", { exact: true });
+  await labels.first().waitFor();
+  assert.equal(await labels.count(), 1);
+  await emit({ type: "edit", id: "3", text: "Finished", final: true });
+  await page.getByText("Finished", { exact: true }).waitFor();
+  assert.equal(await labels.count(), 1);
+  await emit({ type: "edit", id: "3", text: "Corrected", final: true, edited: true });
+  await labels.nth(1).waitFor();
+  await emit({ type: "welcome", reset: false, patches: [message(4, "Changed", { edited: true })] });
+  await labels.nth(2).waitFor();
+  assert.equal(await page.locator(".bubble-agent").count(), 3);
+});
+
 test("GFM on both sides and captions, safe links, original copy, local tasks, opt-in image", async t => {
   const source = [
     "# Review", "", "~~draft~~ **Hello** &amp; $a^2+b^2$", "", "- [x] Read", "- [ ] Reply", "",

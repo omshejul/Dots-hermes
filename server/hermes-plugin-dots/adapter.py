@@ -618,6 +618,25 @@ class _History:
         self._db.execute("UPDATE events SET data = ? WHERE seq = ?", (json.dumps(event, ensure_ascii=False), event["seq"]))
         return event
 
+    def correct(self, event, fields, home):
+        """Keep a linked release, its receipt and the phone patch in the same transaction."""
+        import sqlite3
+        from contextlib import closing
+        mid = event["id"]
+        if not self._db.execute("SELECT 1 FROM release_receipts WHERE id=?", (mid,)).fetchone():
+            self.update(mid, **fields)
+            return
+        with closing(sqlite3.connect(self.path, timeout=0.2)) as db, db:
+            db.execute("ATTACH DATABASE ? AS agent", ((home / "state.db").as_uri() + "?mode=rw",))
+            body = fields["text"]
+            if db.execute("UPDATE agent.messages SET content=? WHERE platform_message_id=? "
+                          "AND role='assistant' AND content=?", (body, mid, event["text"])).rowcount != 1:
+                raise ValueError("Unmatched announcement")
+            db.execute("UPDATE release_receipts SET digest=? WHERE id=?", (hashlib.sha256(body.encode()).hexdigest(), mid))
+            if db.execute("UPDATE events SET data=? WHERE seq=? AND id=? AND json_extract(data,'$.text')=?",
+                          (json.dumps({**event, **fields}, ensure_ascii=False), event["seq"], mid, event["text"])).rowcount != 1:
+                raise ValueError("Stale announcement")
+
     def react(self, event, actor: str, emoji: Optional[str], client: Optional[str] = None) -> bool:
         """Persist the desired state and its receipt together, including no-op requests.
 
@@ -1088,7 +1107,7 @@ def ticket_context(adapter, event):
             if row and row[0]:
                 context["already_announced_for_reference_only"] = dict(facts=row[0], sent=item["text"])
                 break
-    return ("Private references. Use owner_turn only with private_notes, present_ticket, request_secret or delegate_work. "
+    return ("Private references. Use owner_turn only with private_notes, edit_my_message, present_ticket, request_secret or delegate_work. "
             "Use chat files only with present_ticket. Never display these references. ") + json.dumps(context)
 
 

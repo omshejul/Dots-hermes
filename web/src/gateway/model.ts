@@ -59,6 +59,7 @@ export interface ChatMessage {
   /** Id du message de l'utilisateur dont ce tour est la réponse. */
   turn: string | null;
   final: boolean;
+  edited?: boolean;
   /** Only set locally on newly sent or live messages, never read from a frame. */
   livePreview?: boolean;
   delivery: Delivery;
@@ -205,6 +206,7 @@ export function toMessage(event: Json): ChatMessage | null {
     seq: num(event.seq),
     turn: str(event.turn) || null,
     final: event.final !== false,
+    edited: event.edited === true,
     delivery: "read" as Delivery,
     reactions: reactionsOf(event.reactions),
     text: str(event.text),

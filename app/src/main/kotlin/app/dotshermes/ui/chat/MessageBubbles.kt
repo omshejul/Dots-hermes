@@ -157,7 +157,8 @@ internal fun MessageRow(
     val receipt = if (row.showReceipt) receiptLabel(message) else null
     val labelStyle = MaterialTheme.typography.labelSmall
     val labelColor = Ink.Primary.copy(alpha = 0.62f)
-    val footer: (@Composable () -> Unit)? = if (!row.showTime && receipt == null && !pinned && !starred) null else {
+    val edited = !fromUser && message.isFinal && (message.content as? MessageContent.Text)?.edited == true
+    val footer: (@Composable () -> Unit)? = if (!row.showTime && receipt == null && !pinned && !starred && !edited) null else {
         @Composable {
             val label = when {
                 receipt == null -> if (row.showTime) time else ""
@@ -169,6 +170,7 @@ internal fun MessageRow(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (pinned) Icon(Icons.Rounded.PushPin, "Pinned", Modifier.size(14.dp), tint = ink)
                 if (starred) Icon(Icons.Rounded.Star, "Starred", Modifier.size(14.dp), tint = ink)
+                if (edited) Text(stringResource(R.string.message_edited), style = labelStyle, color = ink)
                 if (label.isNotEmpty()) Text(label, style = labelStyle, color = ink,
                     modifier = Modifier.graphicsLayer { alpha = (1f - 2f * timeReveal.fraction).coerceAtLeast(0f) }
                         .then(if (showingTimes) Modifier.clearAndSetSemantics {} else Modifier))

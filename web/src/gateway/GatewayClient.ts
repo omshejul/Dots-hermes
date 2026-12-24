@@ -422,7 +422,7 @@ export class GatewayClient {
         // Pas de `chat` sur `edit` : l'id suffit, il n'existe que dans une conversation.
         return this.updateMessages(
           (m) => m.id === frame.id,
-          (m) => ({ ...m, text: String(frame.text ?? ""), final: frame.final !== false }),
+          (m) => ({ ...m, text: String(frame.text ?? ""), final: frame.final !== false, edited: frame.edited === true }),
         );
       case "tool_update":
         return this.updateTools(frame.id, (t) => ({

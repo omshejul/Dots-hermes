@@ -176,6 +176,11 @@ class LocalChatTest {
             assertEquals(MessageContent.Text(source, false), saved())
             chat.record(edit.put("final", true))
             assertEquals(MessageContent.Text(source, true), saved())
+            chat.record(edit.put("text", "Revised").put("edited", true))
+            assertEquals(MessageContent.Text("Revised", edited = true), saved())
+            val patch = original.put("text", "Corrected").put("edited", true)
+            chat.record(replay(1).put("patches", JSONArray().put(patch)))
+            assertEquals(MessageContent.Text("Corrected", edited = true), saved())
         } finally { reopened.close() }
     }
 

@@ -145,6 +145,7 @@
     <string name="day_yesterday">Hier</string>
     <string name="receipt_sending">Envoi…</string>
     <string name="receipt_sent">Envoyé</string>
+    <string name="message_edited">Modifié</string>
     <string name="receipt_read">Lu</string>
     <string name="voice_message">Message vocal</string>
     <string name="voice_transcript">« %1$s »</string>

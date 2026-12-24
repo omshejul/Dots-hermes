@@ -98,6 +98,50 @@ class PrivateNotes(IsolatedAsyncioTestCase):
     async def call(self, action, **kw):
         return await self.bridge.call(dict(tool="private_notes", owner_turn=self.turn, action=action, **kw))
 
+    async def test_edit_only_completed_private_agent_text(self):
+        import sqlite3
+        from contextlib import closing
+        from hashlib import sha256
+        self.a._push = AsyncMock()
+        self.a.MAX_MESSAGE_LENGTH = 16000
+        def add(mid, **kw):
+            self.history.add(dict(dict(type="message", chat="owner", role="agent", final=True,
+                                       id=mid, text="Try here."), **kw))
+        add("ordinary")
+        add("announcement")
+        for mid, fields in (("other", dict(chat="other")), ("room", dict(room=["x"])),
+                            ("stream", dict(final=False)), ("user", dict(role="user")),
+                            ("alert", dict(reminder=True)), ("file", dict(kind="file"))):
+            add(mid, **fields)
+        add("current", role="user")
+        self.a._turns["owner"] = "current"
+        args = dict(tool="edit_my_message", owner_turn="current", message_id="ordinary")
+        self.assertEqual((await self.bridge.call(args))["text"], "Try here.")
+        args.update(original="here", replacement="[here](https://example.org)")
+        for mid in ["other", "room", "stream", "user", "alert", "file", "current"]:
+            self.assertEqual((await self.bridge.call(dict(args, message_id=mid)))["status"], "unavailable")
+        self.assertEqual((await self.bridge.call(dict(args, owner_turn=self.turn)))["status"], "stale")
+        self.a._push.assert_not_awaited()
+        revision = self.history.revision
+        seq = self.history.seq
+        self.assertEqual((await self.bridge.call(args))["status"], "edited")
+        text = "Try [here](https://example.org)."
+        self.a._push.assert_awaited_once_with(dict(type="edit", id="ordinary", edited=True, final=True, text=text))
+        self.assertEqual(self.history.seq, seq)
+        self.assertTrue(self.history.changes(revision, seq)[0]["edited"])
+        self.assertEqual((await self.bridge.call(dict(args, original="gone")))["status"], "conflict")
+        db = self.history._db
+        db.execute("INSERT INTO release_receipts VALUES ('one','old','announcement','facts')")
+        with closing(sqlite3.connect(self.home / "state.db", isolation_level=None)) as state:
+            state.execute("CREATE TABLE messages(role, platform_message_id, content)")
+            args["message_id"] = "announcement"
+            self.assertEqual((await self.bridge.call(args))["status"], "unconfirmed")
+            self.assertEqual(self.history.get("announcement")["text"], "Try here.")
+            state.execute("INSERT INTO messages VALUES ('assistant','announcement','Try here.')")
+            self.assertEqual((await self.bridge.call(args))["status"], "edited")
+            self.assertEqual(state.execute("SELECT content FROM messages").fetchone()[0], text)
+            self.assertEqual(db.execute("SELECT digest FROM release_receipts").fetchone()[0], sha256(text.encode()).hexdigest())
+
     async def test_instagram_and_app_share_notes_only_during_owner_turn(self):
         self.path = "instagram/places.md"
         callback = AsyncMock(return_value={"status": "sent"})

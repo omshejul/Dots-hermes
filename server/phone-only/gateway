@@ -27,7 +27,7 @@ with os.fdopen(fd, "rb") as config:
             or server.keys() - {"command", "args", "env", "startup_timeout_sec", "tool_timeout_sec",
                                 "enabled", "enabled_tools", "disabled_tools", "tools"}):
         sys.exit()
-    trusted = ("delegate_work", "technical_consult", "request_secret", "private_notes", "search_conversations",
+    trusted = ("delegate_work", "technical_consult", "request_secret", "private_notes", "search_conversations", "edit_my_message",
                "instagram_reply", "instagram_react", "instagram_get_media")
     additions = "".join(
         f'\n[mcp_servers.menaka_personal.tools.{name}]\napproval_mode = "approve"\n'

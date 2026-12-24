@@ -391,6 +391,16 @@ def instagram_get_media(owner_turn: str, message_id: str) -> dict:
 
 
 @app.tool()
+def edit_my_message(owner_turn: str, message_id: str, original: str = "", replacement: str = "") -> dict:
+    """Correct your own finished private app reply in place. Find its ID via search_conversations
+    (app, agent). Omit both text fields to read the full Markdown. Supply an exact unique original
+    passage and replacement to edit it. Edited is visible. No new notification or external action.
+    Only status edited confirms a change. Read again on conflict or uncertain delivery."""
+    return _request(dict(tool="edit_my_message", owner_turn=owner_turn, message_id=message_id,
+                         original=original, replacement=replacement))
+
+
+@app.tool()
 def private_notes(owner_turn: str, action: Literal["find", "read", "save", "forget"],
                   path: str = "", query: str = "", lines: list[str] | None = None,
                   revision: str = "", offset: int = 0) -> dict:

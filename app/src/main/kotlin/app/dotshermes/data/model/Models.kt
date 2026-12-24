@@ -26,7 +26,7 @@ sealed interface MessageContent {
         val incoming: Boolean, val seconds: Int, val summary: String, val missed: Boolean = false,
     ) : MessageContent
 
-    data class Text(val text: String, val isFinal: Boolean = true) : MessageContent
+    data class Text(val text: String, val isFinal: Boolean = true, val edited: Boolean = false) : MessageContent
 
     /** Travail de fond de l'agent, affiché comme une carte de progression. */
     data class Task(val title: String, val steps: List<TaskStep>) : MessageContent {

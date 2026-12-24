@@ -40,6 +40,7 @@ export function MessageRow({
   return (
     <div class={`row ${fromUser ? "is-user" : "is-agent"}${tight ? " is-tight" : ""}`}>
       {body}
+      {!fromUser && message.final && message.edited && <div class="receipt">{t.edited}</div>}
       {row.showReceipt && !message.uploadFailed && <div class="receipt">{receiptLabel(message)}</div>}
     </div>
   );

@@ -289,7 +289,7 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
                     "read" -> event.put("read", true)
                     "transcript" -> event.put("transcript", frame.optString("text"))
                     "edit" -> GatewayProtocol.textContent(frame).let {
-                        event.put("text", it.text).put("final", it.isFinal)
+                        event.put("text", it.text).put("final", it.isFinal).put("edited", it.edited)
                     }
                     "approval_resolved" -> event.put("resolved", frame.optString("choice"))
                     "takeover_done" -> event.put("status", "done")

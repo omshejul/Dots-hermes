@@ -148,6 +148,7 @@
     <string name="day_yesterday">Yesterday</string>
     <string name="receipt_sending">Sending…</string>
     <string name="receipt_sent">Sent</string>
+    <string name="message_edited">Edited</string>
     <string name="receipt_read">Read</string>
     <string name="voice_message">Voice message</string>
     <string name="voice_transcript">“%1$s”</string>

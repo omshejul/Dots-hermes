@@ -448,7 +448,40 @@ class PlaceBridge:
             pass  # No frame contents, exceptions or traces in diagnostics.
         await self.adapter._push(dict(type="mobile_result", ref=ref, **result), ws)
 
+    async def edit_my_message(self, args):
+        from .conversation_search import _room_turns
+        a = self.adapter
+        hist = a._history
+        turn, mid = args.get("owner_turn"), args.get("message_id")
+        if not self.private_turn(turn) or not isinstance(mid, str):
+            return {"status": "stale"}
+        event = hist.get(mid)
+        if (not event or event.get("chat") != "owner" or event.get("role") != "agent"
+                or event.get("type") != "message" or event.get("kind") not in (None, "text")
+                or not event.get("final") or event["seq"] >= hist.get(turn)["seq"]
+                or any(event.get(k) for k in ("room", "speaker", "control", "hidden", "deleted", "reminder", "audio_call"))
+                or event.get("turn") in _room_turns(hist._db) or not event.get("text")):
+            return {"status": "unavailable"}
+        text = event["text"]
+        old, new = args.get("original", ""), args.get("replacement", "")
+        if not old and not new:
+            return {"status": "ok", "text": text, "edited": bool(event.get("edited"))}
+        if not isinstance(old, str) or not isinstance(new, str) or not old or text.count(old) != 1:
+            return {"status": "conflict"}
+        updated = text.replace(old, new)
+        if not updated.strip() or len(updated) > a.MAX_MESSAGE_LENGTH or updated == text:
+            return {"status": "invalid"}
+        fields = dict(text=updated, final=True, edited=True)
+        hist.correct(event, fields, a.reminders.home)
+        await a._push(dict(type="edit", id=mid, **fields))
+        return {"status": "edited", "message_id": mid}
+
     async def call(self, args):
+        if args.get("tool") == "edit_my_message":
+            try:
+                return await self.edit_my_message(args)
+            except Exception:
+                return {"status": "unconfirmed"}
         if args.get("tool") in ("instagram_reply", "instagram_react", "instagram_get_media"):
             token = args.get("owner_turn")
             turn = _instagram_turns.get(token) if isinstance(token, str) else None
