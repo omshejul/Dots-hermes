@@ -32,7 +32,7 @@ HOME = Path("/home/shruti-codex")
 PLUGIN = HOME / ".hermes/plugins/dots"
 PLUGIN_FILES = """
     plugin.yaml __init__.py adapter.py album.py care.py clear_main.py commitments.py delegation.py dictation.py voice_call.py followups.py
-    heartbeat.py initiative.py map_links.py messaging_diagnostics.py morning.py personal_tools.py place_bridge.py topic_memory.py
+    conversation_search.py heartbeat.py initiative.py instagram_bridge.py instagram_media.py map_links.py messaging_diagnostics.py morning.py personal_tools.py place_bridge.py topic_memory.py
     reminder_voice.py reminders.py steering.py unlock.py voice_notes.py widget_tasks.py specialists.py TEAM.md PERSONAL.md WORK.md WELLBEING.md AUDITOR.md PLANNING.md CARE.md HEARTBEAT.md REFLECT.md ROUTINES.md
 """.split()
 BROKER = {f"server/phone-only/{name}": (PHONE / name, 0o755)

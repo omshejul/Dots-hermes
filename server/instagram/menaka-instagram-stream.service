@@ -1,5 +1,5 @@
 [Unit]
-Description=Menaka Instagram realtime reel receipts
+Description=Menaka Instagram direct messages
 After=network-online.target
 
 [Service]
@@ -9,6 +9,7 @@ StateDirectory=menaka-instagram-stream
 StateDirectoryMode=0700
 UMask=0077
 Environment=IGDM_HOME=/var/lib/menaka-instagram-stream
+EnvironmentFile=/etc/menaka-instagram/bridge.env
 LoadCredential=cookies.json:/etc/menaka-instagram/cookies.json
 ExecStart=/opt/menaka-instagram/stream/.venv/bin/python -u -B listener.py
 Restart=on-failure

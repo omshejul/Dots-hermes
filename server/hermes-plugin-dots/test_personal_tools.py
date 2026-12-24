@@ -49,12 +49,38 @@ class PersonalToolsTest(unittest.TestCase):
     def test_only_runtime_tools(self):
         import asyncio
         registered = {t.name: t for t in asyncio.run(tools.app.list_tools())}
-        self.assertEqual(set(registered), {"phone_reminder", "location_reminder", "assess_urgency", "get_device_info", "read_maps_link", "prepare_message", "request_secret", "technical_consult", "present_ticket", "delegate_work", "private_notes"})
+        self.assertEqual(set(registered), {"phone_reminder", "location_reminder", "assess_urgency", "get_device_info", "read_maps_link", "prepare_message", "request_secret", "technical_consult", "present_ticket", "delegate_work", "private_notes", "search_conversations"})
         self.assertIn("owner_turn", registered["private_notes"].inputSchema["required"])
         self.assertTrue(registered["read_maps_link"].annotations.readOnlyHint)
         self.assertEqual(set(registered["delegate_work"].inputSchema["properties"]),
                          {"owner_turn", "kind", "brief", "job", "update"})
         self.assertIn("work_browser", registered["delegate_work"].inputSchema["properties"]["kind"]["enum"])
+
+    def test_private_cross_channel_search_excludes_other_people_and_rooms(self):
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tools, "HOME", Path(tmp)):
+            home = Path(tmp) / ".hermes"
+            folder = home / "platforms/dots"
+            folder.mkdir(parents=True)
+            with closing(sqlite3.connect(folder / "history.db")) as db:
+                db.execute("CREATE TABLE events(seq INTEGER PRIMARY KEY, id TEXT, chat TEXT, data TEXT)")
+                events = [dict(text="Cafe"), dict(room=["helper"]), dict(turn="1"), dict(internal=True)]
+                for i, fields in enumerate(events):
+                    m = dict(type="message", role="agent", id=str(i), ts=3000, **fields)
+                    m.setdefault("text", "private")
+                    db.execute("INSERT INTO events(id,chat,data) VALUES(?,'owner',?)", (str(i), json.dumps(m)))
+                db.commit()
+            self.assertEqual(len(tools.search_conversations()["messages"]), 1)
+            with closing(sqlite3.connect(home / "instagram.db")) as db:
+                db.execute("CREATE TABLE messages(role TEXT,id TEXT,direction TEXT,text TEXT,url TEXT,ts INTEGER)")
+                db.executemany("INSERT INTO messages VALUES(?,?,?,?,?,?)", [
+                    ("owner", "A", "in", "Cafe", "url", 1), ("owner", "B", "out", "Yes", "", 4),
+                    ("friend", "C", "in", "private", "", 5), ("friend", "D", "out", "private", "", 6)])
+                db.commit()
+            result = tools.search_conversations()["messages"]
+            self.assertEqual([row["id"] for row in result], ["B", "0", "A"])
+            self.assertEqual(tools.search_conversations("CAFE", "instagram")["messages"], result[-1:])
+            self.assertEqual(tools.search_conversations("private")["messages"], [])
 
     def test_delegation_accepts_one_brief_or_one_job(self):
         turn, job = "a" * 32, "c" * 32

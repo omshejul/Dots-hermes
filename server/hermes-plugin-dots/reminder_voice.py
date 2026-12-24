@@ -33,10 +33,10 @@ def _log_usage(stage, model, effort, usage):
 
 
 def isolated_reply(instructions, payload, model, auth, max_chars=360, timeout=30, *,
-                   tools_off=False, effort="medium", stage=None, strict=False, audio=None):
+                   tools_off=False, effort="medium", stage=None, strict=False, audio=None, images=()):
     from agent.transports.codex_app_server import CodexAppServerClient
 
-    strict = strict or audio is not None
+    strict = strict or audio is not None or bool(images)
     tools_off = tools_off or strict
     with tempfile.TemporaryDirectory(prefix="menaka-voice-") as root:
         # Isolate the turn from project instructions, user MCP servers and rollouts.
@@ -84,6 +84,7 @@ def isolated_reply(instructions, payload, model, auth, max_chars=360, timeout=30
                 ):
                     raise RuntimeError("Codex did not confirm an isolated ephemeral thread")
             inputs = [{"type": "text", "text": payload}]
+            inputs.extend({"type": "localImage", "path": str(path)} for path in images)
             if audio is not None:
                 if started.get("model") != model:
                     raise RuntimeError("Audio model unavailable")

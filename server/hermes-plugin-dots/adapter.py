@@ -46,6 +46,8 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from hermes_constants import get_hermes_home
 
+from .conversation_search import _CARD_MARKUP, _room_turns, _search_text
+
 logger = logging.getLogger(__name__)
 
 OWNER = "owner"
@@ -161,12 +163,6 @@ _TEXTS: dict[str, dict[str, str]] = {
         "work_other": "Je m’en occupe. Je te tiens au courant dès que c’est prêt.",
     },
 }
-
-
-# Match NotificationCardText.kt, including legacy pushes without the fence.
-_CARD_MARKUP = re.compile(
-    r"(?im)(?:```|~~~)[ \t]*html\b|^[ \t>]*html-preview\b|<!doctype\b|<!--|"
-    r"(?<!\w)</?[a-z][a-z0-9-]*(?=[\s>…]|/>|$)")
 
 
 def _card_caption(body: str, start: int, fallback: str) -> str:
@@ -306,30 +302,6 @@ def is_connected(config) -> bool:
     return validate_config(config)
 
 
-def _search_text(event):
-    """Visible owner conversation only. Never send a stored reply fallback or raw card markup."""
-    if (event.get("type") != "message" or event.get("role") not in ("user", "agent")
-            or event.get("chat", OWNER) != OWNER or not event.get("id")
-            or event.get("kind") not in (None, "text", "voice", "file") or not event.get("final", True)
-            or any(event.get(k) for k in ("room", "speaker", "control", "hidden", "deleted"))
-            or event["id"].startswith("review-")):
-        return ""
-    text = event.get("text") or ""
-    if event.get("reply_to") and event["role"] == "user" and text.startswith("> "):
-        text = text.partition("\n\n")[2]
-    if event.get("kind") == "voice":
-        text = event.get("transcript") or ""
-    if event.get("kind") == "file":
-        text = (event.get("name") or "File") + " " + text
-    if event["role"] == "agent":
-        if text.strip().startswith(("⚙", "⚡ Interrupting current task.", "Codex thread could not be resumed;")):
-            return ""
-        if _CARD_MARKUP.search(text):
-            text = re.sub(r"(?is)<(style|script)\b[^>]*>.*?</\1\s*>|<!--.*?-->", " ", text)
-            text = html.unescape(re.sub(r"(?i)<[^<>]+>|(?:```|~~~)(?:html(?:-preview)?)?", " ", text))
-    return " ".join(text.split())
-
-
 def _search_candidates(path, request, hidden, zone, anchor, plan):
     """Stream the private history off the socket loop. Only a shortlist goes to the model."""
     import heapq
@@ -358,11 +330,7 @@ def _search_candidates(path, request, hidden, zone, anchor, plan):
     before = anchor if plan.get("before") is True else None
 
     def rows(db):
-        # Exclude whole room turns, even the final answer without a speaker.
-        rooms = {row[0] for row in db.execute(
-            """SELECT id FROM events WHERE chat=? AND json_array_length(data,'$.room')>0
-               UNION SELECT json_extract(data,'$.turn') FROM events WHERE chat=? AND json_extract(data,'$.speaker') IS NOT NULL""",
-            (OWNER, OWNER)) if row[0]}
+        rooms = _room_turns(db)
         later = None
         for seq, data in db.execute("SELECT seq,data FROM events WHERE chat=? ORDER BY seq DESC", (OWNER,)):
             if seq in hidden or (before and seq >= before):

@@ -1,0 +1,20 @@
+[Unit]
+Description=Menaka private Instagram conversations
+After=network-online.target
+
+[Service]
+Type=exec
+UMask=0077
+EnvironmentFile=%h/.hermes/instagram-bridge.env
+Environment=HERMES_HOME=%h/.hermes
+Environment=CODEX_HOME=%h/.hermes/codex
+Environment=PATH=/usr/local/lib/menaka-phone/bin:%h/.local/bin:%h/.local/share/hermes-agent/.venv314/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/.hermes/plugins
+ExecStart=%h/.local/share/hermes-agent/.venv314/bin/python -B -u -m dots.instagram_bridge
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
