@@ -191,7 +191,9 @@ async def reply(db, event, hermes_reply, root, mark_seen):
     evidence = dict(kind=event.get("kind"), sender_text=event.get("text", ""),
                     reaction=event.get("reaction", ""), url=url,
                     caption=caption or event.get("caption", ""))
-    saved = "\n".join(str(value) for key, value in evidence.items() if key != "url" and value)
+    saved = "\n".join(filter(None, (evidence["kind"], evidence["sender_text"], evidence["reaction"])))
+    if evidence["caption"]:
+        saved += "\nCaption: " + evidence["caption"]
     with db:
         db.execute("INSERT INTO messages(role,id,direction,text,url) VALUES(?,?,'in',?,?)",
                    (role, mid, saved, url))

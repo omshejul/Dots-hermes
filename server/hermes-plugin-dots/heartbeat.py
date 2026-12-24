@@ -244,7 +244,8 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     from .reminder_voice import SOL, isolated_reply
     from .reminders import checkin, stamp, quiet_since, ready_after, wake_until
     from .specialists import SPECIALISTS, live_sources, low, select, trip_evidence
-    from .morning import notes
+    from .morning import notes, _context
+    from . import conversation_search, topic_memory
     from . import care, initiative, followups, commitments, delegation
     db = r.db
     candidates = {}
@@ -424,10 +425,25 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
                 and (not timing or bridge.phone_consent("timing") is timing)
                 and ("routines" not in state or bridge.routine_consent() is consent))
 
+    # Only the final planner needs private notes. Keep them out of specialist requests.
+    marker = r.home / "memories/.forget-epoch"
+    cutoff = max(now - 86400, marker.stat().st_mtime if marker.exists() else 0)
+    sources = {ref: text for when, ref, text in data["lookback"]
+               if ref.startswith("chat:") and datetime.fromisoformat(when).timestamp() > cutoff}
+    ig = conversation_search.search(r.home, channel="instagram", limit=20)
+    direct = {f"ig:{i}": row["text"] for i, row in enumerate(ig.get("messages", []))
+              if row["role"] == "user" and cutoff < row["ts"] <= now}
+    sources.update(direct)
+    recall = {}
+    if sources:
+        before = topic_memory.snapshot(r.home) if (r.home / "memories").exists() else {}
+        index, shown = _context(memory, [(None, "user", text) for text in sources.values()], before)
+        recall = dict(memory_sources=list(sources), instagram=direct, topic_index=index, topics=shown)
+
     async def decide(**extra):
         if team and (not valid() or not await asyncio.to_thread(allowed) or not valid()):
             raise delegation.UsageSkipped
-        payload = json.dumps({**data, **extra}, ensure_ascii=False, separators=(",", ":"))
+        payload = json.dumps({**data, **recall, **extra}, ensure_ascii=False, separators=(",", ":"))
         raw = await asyncio.to_thread(isolated_reply, prompt, payload, SOL, r.home / "codex/auth.json",
                                       max_chars=3200, timeout=45, tools_off=True, effort="low", stage="heartbeat")
         items = _planner_output(raw, originals)
@@ -488,6 +504,18 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     saved = None
     note = None
     if isinstance(items, dict):
+        addition = items.get("remember")
+        if isinstance(addition, dict) and addition.get("source") in [originals.get(k, k) for k in sources]:
+            path, line = addition.get("path"), addition.get("line")
+            try:
+                with topic_memory.locked(r.home):
+                    old = before.get(path, [])
+                    if (line not in old and (not old or path in shown)
+                            and (not marker.exists() or marker.stat().st_mtime <= cutoff)
+                            and topic_memory.snapshot(r.home) == before and notes(r.home) == memory):
+                        topic_memory.apply(r.home, {path: [*old, line]})
+            except (OSError, ValueError, TypeError):
+                log.warning("Skipped heartbeat memory addition")
         if "wake_on_unlock" in items:
             unlock.decide(db, items["wake_on_unlock"], now)
         if items.get("resume"):

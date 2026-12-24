@@ -150,6 +150,31 @@ class Check(IsolatedAsyncioTestCase):
         self.assertEqual(data["lookback"][0][1], chat)
 
     @patch.object(reminder_voice, "isolated_reply")
+    async def test_quiet_memory_review(self, reply):
+        from . import topic_memory
+        self.setup_planner()
+        now = self.now.timestamp()
+        with h.closing(sqlite3.connect(self.r.home / "instagram.db")) as db:
+            db.execute("CREATE TABLE messages(id,ts,role,direction,text,url)")
+            db.executemany("INSERT INTO messages VALUES(?,?,?,'in',?,'')",
+                           [("1", now, "owner", "text\nI like tea"), ("2", now, "friend", "Coffee")])
+            db.commit()
+        recent = [dict(role="user", text="Ira is my editor", id="a", ts=now*1000)]
+        def choose(prompt, payload, *args, **kwargs):
+            data = h.json.loads(payload)
+            self.assertEqual(list(data["instagram"].values()), ["text\nI like tea"])
+            app, ig = data["memory_sources"]
+            source, path, line = (app, "people/ira.md", "Ira is my editor") if reply.call_count == 1 else (
+                ig, "instagram/tea.md", "Likes tea")
+            return h.json.dumps(dict(remember=dict(source=source, path=path, line=line)))
+        reply.side_effect = choose
+        for _ in range(3):
+            await h.plan(self.r, {}, recent, now)
+        self.assertEqual(topic_memory.snapshot(self.r.home), {
+            "people/ira.md": ["Ira is my editor"], "instagram/tea.md": ["Likes tea"]})
+        self.r.a.send.assert_not_awaited()
+
+    @patch.object(reminder_voice, "isolated_reply")
     async def test_only_original_ids_reach_storage(self, reply):
         self.setup_planner()
         def choose(prompt, payload, model, auth, **options):
