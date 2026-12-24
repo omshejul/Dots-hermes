@@ -1,40 +1,57 @@
+import json
 import tempfile
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, patch
-
-from aiohttp.test_utils import TestClient, TestServer
+from unittest.mock import AsyncMock, Mock, patch
 
 from . import instagram_bridge as bridge
 from .conversation_search import search
 
 
 class InstagramBridge(IsolatedAsyncioTestCase):
-    async def test_separate_chats_and_duplicate_shares(self):
-        with tempfile.TemporaryDirectory() as folder:
-            home = Path(folder)
-            token = "t" * 40
-            primary = AsyncMock(return_value={"text": "owner answer"})
-            async with TestClient(TestServer(bridge.application(home, token, primary))) as client:
-                owner = dict(role="owner", id="1", text="private detail")
-                friend = dict(role="friend", id="1", text="test question")
-                self.assertEqual((await client.post("/event", json=owner)).status, 403)
-                headers = {"Authorization": "Bearer " + token}
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        db = bridge.open_db(self.home)
+        self.addCleanup(db.close)
+        self.client = Mock()
+        self.client.send_text.return_value = {"message_id": "2"}
+        self.owner = AsyncMock(return_value={"text": "owner answer", "reaction": "😂"})
+        self.channel = bridge.Channel(self.client, db, self.owner, "11", "22")
 
-                async def post(value, path="/event"):
-                    result = await client.post(path, headers=headers, json=value)
-                    return await result.json()
+    def test_only_verified_private_peers(self):
+        def identify(sender, peer, pk, group=False):
+            self.client.thread_raw.return_value = dict(
+                is_group=group, users=[dict(interop_messaging_user_fbid=peer, pk=pk)])
+            return self.channel.identify(sender, "thread")
 
-                with patch.object(bridge, "isolated_reply", return_value='{"text":"friend answer"}') as guest:
-                    self.assertEqual((await post(owner))["text"], "owner answer")
-                    self.assertEqual((await post(friend))["text"], "friend answer")
-                    self.assertEqual(await post(friend), {})
-                    await post(dict(friend, message_id="2", text="friend answer"), "/ack")
-                    await post(dict(friend, id="3", reply_to="2"))
-                    self.assertIn("friend answer", guest.call_args.args[1])
-                    self.assertNotIn("private detail", guest.call_args.args[1])
-                    self.assertTrue(guest.call_args.kwargs["strict"])
-                    self.assertEqual(guest.call_count, 2)
-                    primary.assert_awaited_once()
-                    self.assertNotIn('"recent"', primary.call_args.args[1])
-                    self.assertEqual([m["text"] for m in search(home)["messages"]], ["private detail"])
+        self.assertIsNone(identify("33", "33", "44"))
+        self.assertIsNone(identify("33", "33", "11", group=True))
+        self.assertIsNone(identify("22", "33", "11"))
+        self.assertEqual(identify("33", "33", "11"), "owner")
+        self.assertEqual(identify("22", "22", "44"), "friend")
+
+    async def test_private_history_and_duplicate_delivery(self):
+        msg = dict(role="owner", id="1", kind="text", text="private detail")
+        await self.channel.respond("a", msg)
+        await self.channel.respond("a", msg)
+        self.owner.assert_awaited_once()
+        self.assertNotIn("recent", json.loads(self.owner.call_args.args[1]))
+        self.client.send_text.assert_called_once_with("a", "owner answer", "1")
+        self.client.react.assert_called_once_with("a", "1", "😂")
+
+        friend = dict(msg, role="friend", text="test question")
+        with patch.object(bridge, "isolated_reply", return_value='{"text":"friend answer"}') as guest:
+            await self.channel.respond("b", friend)
+            self.client.send_text.assert_called_with("b", "friend answer", "1")
+            await self.channel.respond("b", dict(friend, id="3", reply_to="2"))
+            self.assertTrue(guest.call_args.kwargs["strict"])
+            self.assertIn("friend answer", guest.call_args.args[1])
+            self.assertNotIn("private detail", guest.call_args.args[1])
+        self.assertNotIn("friend answer", str(search(self.home)["messages"]))
+
+    async def test_reaction_quotes_original_without_reacting_back(self):
+        _, thread, payload = bridge.incoming(dict(type="delta", delta_type="Reaction", raw=dict(
+            thread_fbid="123", message_id="456", reaction=dict(sender_fbid="33", emoji="👍"))))
+        await self.channel.respond(thread, dict(payload, role="owner"))
+        self.client.send_text.assert_called_once_with("123", "owner answer", "456")
+        self.client.react.assert_not_called()
