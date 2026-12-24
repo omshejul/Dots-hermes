@@ -42,6 +42,15 @@ class InstagramMedia(TestCase):
             self.assertEqual(media.download(self.root, self.url), "original")
         self.assertEqual(self.run.call_count, 2)
 
+    def test_agent_gets_only_the_combined_file(self):
+        def merged(*args, **kwargs):
+            for name in ("reel.mp4", "reel.f1.mp4", "reel.f2.m4a", "reel.mp4.part"):
+                (self.root / name).write_bytes(b"x")
+            return "caption"
+        self.run.side_effect = merged
+        self.assertEqual(media.download(self.root, self.url), "caption")
+        self.assertEqual([p.name for p in self.root.iterdir()], ["reel.mp4"])
+
     def test_cdn_guard(self):
         with self.assertRaises(PermissionError):
             media._network_guard("socket.getaddrinfo", ("evil.example",))

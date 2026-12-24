@@ -10,7 +10,7 @@ import sys
 from http.client import HTTPException
 from urllib import request
 
-LIMIT = 48 * 1024 * 1024
+LIMIT = 256 * 1024 * 1024
 
 
 def _network_guard(event, args):
@@ -35,7 +35,9 @@ def _download(url):
     with YoutubeDL({
         "quiet": True, "noprogress": True, "cachedir": False, "proxy": "",
         "noplaylist": True, "retries": 0, "socket_timeout": 8, "max_filesize": LIMIT,
-        "outtmpl": "reel.mp4", "format": "best[protocol=https][ext=mp4]",
+        "outtmpl": "reel.%(ext)s", "merge_output_format": "mp4",
+        # Combine the best streams. Use a silent video only when no format has sound.
+        "format": "bv[protocol=https]+ba[protocol=https]/b[protocol=https][ext=mp4]/bv[protocol=https][ext=mp4]",
     }) as client:
         info = client.extract_info(url, ie_key="Instagram")
         print((info.get("description") or "")[:1800])
@@ -94,10 +96,13 @@ def download(root, url):
     canonical = f"https://www.instagram.com/{kind}/{match[2]}/"
     caption = ""
     try:
-        caption = _run(root, python, "-I", "-B", Path(__file__).resolve(), canonical, timeout=20)
+        caption = _run(root, python, "-I", "-B", Path(__file__).resolve(), canonical, timeout=35)
     except (OSError, subprocess.SubprocessError):
         pass
     video = root / "reel.mp4"
+    for part in root.glob("reel.*"):
+        if part != video:
+            part.unlink()  # Never leave separate or partial streams for the agent.
     if video.is_file() and video.stat().st_size:
         return caption
     video.unlink(missing_ok=True)

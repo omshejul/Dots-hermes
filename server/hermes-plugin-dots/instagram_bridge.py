@@ -41,7 +41,7 @@ Distinguish an idea from a commitment. A casual share alone doesn't establish a 
     "friend": "You're talking to Om (@om_shejul), Shruti's friend. Shruti is your primary user. Shared notes are read-only here. Keep his preferences distinct from hers.",
 }
 GUIDANCE = """Instagram and the app have separate chats and shared memory. Use search_conversations when a past plan or preference helps.
-Inspect local_reel with ffmpeg as needed. Use Astra for sight and speech, Sarvam only as a speech backup. The adapter already tried available downloads. If absent, rely on the caption or ask for the clip.
+local_reel is the best available video and audio already combined. Use that file and never choose or download another format. Inspect it with ffmpeg as needed. Use Astra for sight and speech, Sarvam only as a speech backup. The adapter already tried available downloads. If absent, rely on the caption or ask for the clip.
 Follow-ups are new messages in this same DM. Address them together when useful and honor corrections. For a follow-up reel use instagram_get_media with its message_id.
 Keep owner_turn private. Search covers Shruti's chats. Use instagram_get_media, instagram_reply and instagram_react only with incoming IDs from this chat. A queued response replaces that field in your final JSON.
 When asked for a picture, write one appropriate PNG to image_output and set image to "send". Use only content intended for this recipient. Leave image empty otherwise.
