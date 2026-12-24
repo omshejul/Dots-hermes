@@ -121,6 +121,15 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
             delivery = if (failure != null) Delivery.Failed else Delivery.Sending)
     }
 
+    private fun forget(frame: JSONObject) {
+        GatewayProtocol.forgotten(frame, "forgotten").ifEmpty { GatewayProtocol.forgotten(frame, "seqs") }.forEach { seq ->
+            val row = dao.at(key, seq) ?: return@forEach
+            dao.forgetReaction(key, row.eventId)
+            dao.forgetMedia(key, seq)
+            dao.forget(key, seq)
+        }
+    }
+
     // The desired reaction is written with its optimistic snapshot, never just to the UI.
     fun react(chat: String, target: ChatMessage, emoji: String?) = db.runInTransaction {
         val id = target.remoteId
@@ -250,6 +259,7 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
                 }
                 frame.rows("history").forEach(::store)
                 frame.rows("patches").forEach { if (dao.get(key, it.optString("id")) != null) store(it) }
+                forget(frame)
                 storeMeta(info.put("seq", frame.optLong("seq")).put("revision", frame.optLong("revision")))
             }
             "history_page" -> db.runInTransaction {
@@ -277,6 +287,7 @@ internal class LocalChat(private val db: ChatDatabase, agent: String, config: Ga
                 pageInfo(info, MAIN_CHAT, false)
                 storeMeta(info.put("seq", 0))
             }
+            "forgotten" -> db.runInTransaction { forget(frame) }
             "ack" -> db.runInTransaction { ack(frame) }
             "reaction", "reaction_ack" -> db.runInTransaction { recordReaction(frame) }
             "message", "tool", "approval", "clarify", "action" -> db.runInTransaction { store(frame) }

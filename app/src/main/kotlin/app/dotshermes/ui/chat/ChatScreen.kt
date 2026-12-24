@@ -229,6 +229,14 @@ fun ChatScreen(
     val nav = remember(repo, activeChat) { ChatNavigation(receipts, activeChat) }
     val messages = remember(state.rows) { state.rows.navigableMessages() }
     val byReference = remember(messages) { messages.associateBy { it.reference } }
+    fun deleteChoice(chosen: List<ChatMessage>): DeleteChoice? {
+        if (receipts == null) return null
+        val ids = chosen.mapNotNull { it.remoteId }
+        val able = repo.canForget && activeChat == MAIN_CHAT && state.room.isEmpty() && ids.size == chosen.size && ids.size in 1..50
+        return DeleteChoice(hide = { nav.delete(chosen) },
+            forgotten = { seqs -> nav.delete(messages.filter { it.seq in seqs }) },
+            forget = if (able) ({ confirm -> repo.forget(ids, confirm) }) else null)
+    }
     val selection = remember(messages, nav.selected) {
         if (nav.selected.isEmpty()) emptyList() else messages.filter { it.id in nav.selected }
     }
@@ -653,7 +661,7 @@ fun ChatScreen(
                     }
                 }
             }
-            if (selecting) SelectionBar(nav, selection, receipts != null, Modifier.onSizeChanged { headerHeightPx = it.height })
+            if (selecting) SelectionBar(nav, selection, deleteChoice(selection), Modifier.onSizeChanged { headerHeightPx = it.height })
             else ChatHeader(
                 state.agentName, state.activity, connection, appearance, { tick(); onOpenAgent() },
                 onCall = if (activeChat == MAIN_CHAT && connection?.demo == false && voice.recording.value == null) ({
@@ -836,9 +844,7 @@ fun ChatScreen(
                 onFollowUp = if (state.room.isNotEmpty() || committing || uploading) null
                     else ({ followUp = target.message to it }),
                 onReport = if (onReport == null || target.message.speaker != null) null else ({ onReport(target.message) }),
-                onDelete = if (owner == null || receipts == null || seq == null) null else ({
-                    nav.delete(listOf(target.message))
-                }),
+                onDelete = if (owner == null || seq == null) null else deleteChoice(listOf(target.message)),
                 onDismiss = { menu = null },
                 onReact = { reactTo(target.message, it) },
                 onReply = { beginReply(target.message) },

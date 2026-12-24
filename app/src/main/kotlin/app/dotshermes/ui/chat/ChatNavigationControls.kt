@@ -82,7 +82,7 @@ internal fun BoxScope.SelectionOverlay(message: ChatMessage, nav: ChatNavigation
 }
 
 @Composable
-internal fun SelectionBar(nav: ChatNavigation, messages: List<ChatMessage>, canDelete: Boolean, modifier: Modifier) {
+internal fun SelectionBar(nav: ChatNavigation, messages: List<ChatMessage>, delete: DeleteChoice?, modifier: Modifier) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var confirming by remember { mutableStateOf(false) }
@@ -105,17 +105,15 @@ internal fun SelectionBar(nav: ChatNavigation, messages: List<ChatMessage>, canD
             finish()
         }) { Icon(Icons.Rounded.Share, "Share selected text", tint = Ink.Primary) }
         MarkButtons(nav, messages) { action -> action(); finish() }
-        if (canDelete && messages.all { it.seq != null }) {
-            IconButton({ confirming = true }) { Icon(Icons.Rounded.DeleteOutline, "Delete selected for me", tint = Ink.Danger) }
+        if (delete != null && messages.all { it.seq != null }) {
+            IconButton({ confirming = true }) { Icon(Icons.Rounded.DeleteOutline, "Delete selected", tint = Ink.Danger) }
         }
     }
-    if (confirming) AlertDialog(
-        onDismissRequest = { confirming = false },
-        title = { Text("Delete selected messages for me?") },
-        text = { Text("This hides them on this phone. Menaka can still remember them.") },
-        dismissButton = { TextButton({ confirming = false }) { Text("Cancel") } },
-        confirmButton = { TextButton({ nav.delete(messages) }) { Text("Delete", color = Ink.Danger) } },
-    )
+    if (confirming && delete != null) DeleteDialog(messages.size, delete, dismiss = { confirming = false }) { action ->
+        confirming = false
+        action()
+        finish()
+    }
 }
 
 @Composable

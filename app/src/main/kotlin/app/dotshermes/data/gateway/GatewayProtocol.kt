@@ -26,8 +26,15 @@ import java.time.OffsetDateTime
 import java.util.Base64
 import java.util.Locale
 
+/** [seqs] covers every affected event. [count] is how many of those she can see as messages. */
+internal data class ForgetReply(val result: String, val seqs: List<Long> = emptyList(), val count: Int = 0)
+
 /** Traduction des trames JSON du plugin « dots » (docs/protocole-gateway.md) en modèles de l'app. */
 internal object GatewayProtocol {
+    fun forgotten(frame: JSONObject, field: String): List<Long> {
+        val rows = frame.optJSONArray(field) ?: return emptyList()
+        return List(rows.length()) { rows.optLong(it) }.filter { it > 0 }
+    }
 
     /** [lang] : langue de l'app (celle du téléphone), pour les textes que le plugin rédige lui-même (push, outils). */
     fun hello(lastSeq: Long, foreground: Boolean, pushToken: String?, lang: String = Locale.getDefault().language): String = JSONObject()

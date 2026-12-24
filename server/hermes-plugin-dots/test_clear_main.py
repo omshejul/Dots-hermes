@@ -152,7 +152,140 @@ def main():
     reopened = _History(home / "test.db")
     assert reopened.seq == reopened.reset_seq == hist.seq and reopened.get("keep") and not reopened.get("later")
     assert reopened.add({"id":"new"})["seq"] > hist.seq
-    print("Passed history, fresh, isolation, stale, busy, symlink and restart checks")
+    _forget(home, store, db, runner, src, other.session_id)
+    print("Passed history, fresh, forget, isolation, stale, busy, symlink and restart checks")
+
+
+
+def _forget(home, store, db, runner, src, other):
+    """Fictional exchanges through Hermes' own storage, its compaction and its search."""
+    import json
+    import sqlite3
+    from persistence.conversation.messages import NewMessage
+    from .adapter import DotsAdapter, _History
+    from .clear_main import KEY
+    from .heartbeat import key
+    sid = store.get_or_create_session(src).session_id
+    path = home / "forget.db"
+    hist = _History(path)
+    ids = {name: f"{i:032x}" for i, name in enumerate(
+        ("plum", "plum_reply", "followup", "pear", "pear_reply", "fig", "fig_reply", "bell", "room"), 1)}
+    voice = home / "platforms" / "dots" / "voice"
+    voice.mkdir(parents=True, exist_ok=True)
+    attached = voice / (ids["plum"] + ".m4a")
+    attached.write_bytes(b"mock")
+
+    def event(name, role, text, **extra):
+        return hist.add(dict(id=ids.get(name, name), type="message", role=role, text=text, **extra))["seq"]
+
+    def row(role, text, name=None, session=sid, **extra):
+        return db.messages.append(session, NewMessage(role=role, content=text, platform_message_id=ids.get(name), **extra))
+
+    pear = [event("pear", "user", "Pear question"), event("pear_reply", "agent", "Pear answer", turn=ids["pear"])]
+    row("user", "Pear question", "pear")
+    row("assistant", "Pear answer")
+    plum = [event("plum", "user", "Quince secret", audio=attached.name),
+            hist.add(dict(id="tool-1", type="tool", turn=ids["plum"], label="Quince lookup"))["seq"],
+            event("followup", "user", "And the quince jam?"),
+            event("plum_reply", "agent", "Quince answer", turn=ids["plum"])]
+    row("user", "Quince secret", "plum")
+    row("assistant", "Quince partial")
+    row("tool", "Quince tool output", tool_call_id="call-1")
+    row("assistant", "Quince answer")
+    bell = event("bell", "agent", "Bell notice", reminder=True)
+    row("assistant", "Bell notice", "bell")
+    fig = [event("fig", "user", "Fig question"), event("fig_reply", "agent", "Fig answer", turn=ids["fig"])]
+    row("user", "Fig question", "fig")
+    row("assistant", "Fig answer")
+    # Hermes copies carried rows when it compacts. Both copies count.
+    with sqlite3.connect(home / "state.db") as state:
+        uids = [r[0] for r in state.execute(
+            "SELECT message_uid FROM messages WHERE session_id=? AND active=1 ORDER BY id", (sid,))]
+    texts = [("user", "Pear question", "pear"), ("assistant", "Pear answer", None), ("user", "Quince secret", "plum"),
+             ("assistant", "Quince partial", None), ("tool", "Quince tool output", None),
+             ("assistant", "Quince answer", None), ("assistant", "Bell notice", "bell"),
+             ("user", "Fig question", "fig"), ("assistant", "Fig answer", None)]
+    db.messages.compact(sid, [NewMessage(role="user", content="Earlier summary", compressed_summary=True)] + [
+        NewMessage(role=role, content=text, platform_message_id=ids.get(name), message_uid=uid,
+                   tool_call_id="call-1" if role == "tool" else None)
+        for (role, text, name), uid in zip(texts, uids, strict=True)])
+    row("user", "Work returned" + json.dumps({"owner_turn": ids["plum"]}))
+    row("assistant", "Quince afterthought")
+    row("user", "Quince elsewhere", session=other)
+    db.sessions.patch_model_config(sid, {"codex_thread_id": "old", "other_setting": "keep"})
+    hist._db.executescript("""CREATE TABLE decisions (source TEXT, body TEXT);
+        CREATE TABLE IF NOT EXISTS work_jobs (turn TEXT, return_session TEXT, state TEXT, created REAL);""")
+    hist._db.executemany("INSERT INTO decisions VALUES (?,?)",
+                         [("chat:" + key(ids["plum"]), "Quince"), ("chat:" + key(ids["pear"]), "Pear")])
+
+    def active():
+        with sqlite3.connect(home / "state.db") as state:
+            return [r[0] for r in state.execute(
+                "SELECT content FROM messages WHERE session_id=? AND (active=1 OR compacted=1) ORDER BY id", (sid,))]
+
+    ws, web = object(), object()
+    team = NS(epoch=0)
+    adapter = NS(_history=hist, _agent_name="Menaka", _clients={ws: {"web": None}, web: {"web": "session"}},
+                 _push=AsyncMock(), _owner_busy=Mock(return_value=False), heartbeat_schedule=NS(team=team))
+
+    def send(chosen, confirm=None, client=ws):
+        adapter._push.reset_mock()
+        frame = dict(type="forget", ref="example", ids=chosen, **({} if confirm is None else {"confirm": confirm}))
+        with patch("gateway.run._gateway_runner_ref", return_value=runner):
+            asyncio.run(DotsAdapter._on_frame(adapter, frame, client))
+        if not adapter._push.await_args:
+            return None
+        reply = adapter._push.await_args.args[0]
+        assert reply["type"] == "forget_result" and reply["ref"] == "example"
+        return reply["result"], reply["seqs"], reply["count"]
+
+    before = active()
+    assert sum("Quince" in text for text in before) >= 9
+    assert send([ids["plum"]], client=web) is None
+    for bad in (None, [], "x", [1], [""], ["x"] * 51):
+        assert send(bad)[0] == "invalid"
+    assert send(["missing"])[0] == "unsupported"
+    adapter._owner_busy.return_value = True
+    assert send([ids["plum"]])[0] == "busy"
+    adapter._owner_busy.return_value = False
+    # Any part of the exchange selects all of it, including the follow-up that joined it.
+    for name in ("plum", "plum_reply", "followup"):
+        assert send([ids[name]]) == ("preview", plum, 3)
+    assert send([ids["bell"]]) == ("preview", [bell], 1)
+    assert send([ids["plum"]], plum[:-1]) == ("changed", plum, 3)
+    import time
+    hist._db.execute("INSERT INTO work_jobs VALUES (?,?,?,?)", ("resume:" + ids["plum"], sid, "pending", time.time()))
+    assert send([ids["plum"]], plum)[0] == "busy"
+    hist._db.execute("UPDATE work_jobs SET state='done'")
+    hist._db.commit()
+    assert active() == before and attached.exists() and team.epoch == 0 and not hist.forgotten()
+
+    assert send([ids["followup"]], plum) == ("ok", plum, 3)
+    assert adapter._push.await_args_list[0].args == ({"type": "forgotten", "seqs": plum},)
+    left = active()
+    assert not any("Quince" in text or "Work returned" in text for text in left)
+    assert left == [t for t in before if "Quince" not in t and "Work returned" not in t]
+    loaded = [m["content"] for m in store.load_transcript(sid)]
+    assert loaded == ["Earlier summary", "Pear question", "Pear answer", "Bell notice", "Fig question", "Fig answer"], loaded
+    hits = db.search.search_messages("Quince")
+    assert {hit.session_id for hit in hits} == {other}
+    config = db.sessions.get(sid).model_config
+    assert "codex_thread_id" not in config and config["other_setting"] == "keep"
+    assert not attached.exists() and team.epoch == 1
+    assert hist._db.execute("SELECT body FROM decisions").fetchall() == [("Pear",)]
+    rest = [json.loads(r[0])["seq"] for r in hist._db.execute("SELECT data FROM events ORDER BY seq")]
+    assert rest == [*pear, bell, *fig]
+    assert sorted(hist.forgotten()) == plum and send([ids["plum"]])[0] == "unsupported"
+    # A shared-room message belongs to other people too.
+    shared = event("room", "user", "Hello all", room=["guest"])
+    assert send([ids["room"]])[0] == "unsupported"
+    # The newest number is never handed out again, even after a restart.
+    assert send([ids["fig"]], fig)[0] == "ok"
+    hist._db.execute("DELETE FROM events WHERE seq=?", (shared,))
+    tail = event("tail", "user", "Last")
+    assert send(["tail"], [tail]) == ("ok", [tail], 1)
+    hist._db.close()
+    assert _History(path).add(dict(id="next"))["seq"] == tail + 1
 
 
 if __name__ == "__main__":

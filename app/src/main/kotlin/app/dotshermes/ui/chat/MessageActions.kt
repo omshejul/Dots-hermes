@@ -69,7 +69,7 @@ private val quickReactions = listOf("❤️", "👍", "👎", "😂", "😮", "�
 @Composable
 internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismiss: () -> Unit, onReact: (String) -> Unit,
                    onExport: ExportAttachment? = null,
-                   onDelete: (() -> Unit)? = null, onReport: (() -> Unit)? = null,
+                   onDelete: DeleteChoice? = null, onReport: (() -> Unit)? = null,
                    onFollowUp: ((FollowUp) -> Unit)? = null, onReply: () -> Unit) {
     var confirming by remember(target) { mutableStateOf(false) }
     val tick = rememberChatTick()
@@ -113,15 +113,10 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
     }
     fun close(action: () -> Unit = {}) = finish(action = action)
     fun copy(value: String) = close { clipboard.setText(AnnotatedString(value)) }
-    if (confirming && onDelete != null) AlertDialog(
-        onDismissRequest = { confirming = false },
-        title = { Text("Delete for me?") },
-        text = { Text("This hides the message on this phone. Menaka can still remember it.") },
-        dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
-        confirmButton = { TextButton(onClick = { confirming = false; close(onDelete) }) {
-            Text("Delete", color = MaterialTheme.colorScheme.error)
-        } },
-    )
+    if (confirming && onDelete != null) DeleteDialog(1, onDelete, dismiss = { confirming = false }) { action ->
+        confirming = false
+        close(action)
+    }
     BackHandler { if (selecting) selecting = false else close() }
     Box(Modifier.fillMaxSize().semantics {
         paneTitle = if (selecting) "Select text" else "Message actions"
@@ -253,7 +248,7 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
                                 }
                                 MarkButtons(nav, listOf(target.message), ::close)
                             }
-                            if (onDelete != null) Action("Delete for me", Icons.Rounded.DeleteOutline, MaterialTheme.colorScheme.error) {
+                            if (onDelete != null) Action("Delete", Icons.Rounded.DeleteOutline, MaterialTheme.colorScheme.error) {
                                 confirming = true
                             }
                         }

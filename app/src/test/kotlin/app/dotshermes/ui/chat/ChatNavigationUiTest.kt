@@ -308,8 +308,9 @@ class ChatNavigationUiTest {
             assertTrue(ChatNavigation(receipts, "other").stars.isEmpty())
         }
         selectBoth()
-        click("Delete selected for me")
-        ui.onNodeWithText("Delete").performClick()
+        click("Delete selected")
+        ui.onNodeWithText("Delete and make Menaka forget").assertDoesNotExist()
+        ui.onNodeWithText("Delete for me").performClick()
         ui.onNodeWithText("First").assertDoesNotExist()
         ui.onNodeWithContentDescription("Pinned messages").assertDoesNotExist()
         ui.runOnIdle {

@@ -27,6 +27,23 @@ class LocalChatTest {
     private fun replay(seq: Int, vararg rows: JSONObject) = JSONObject().put("type","welcome")
         .put("history",JSONArray(rows.toList())).put("seq",seq).put("revision",14).put("dots",JSONArray())
 
+    @Test fun forgottenRowsLeaveThePhoneLiveAndAfterAnOfflineSpell() {
+        val one = db()
+        val disk = LocalChat(one, "main", link)
+        disk.record(replay(4, row(1), row(2), row(3), row(4)))
+        disk.record(JSONObject().put("type","forgotten").put("seqs",JSONArray(listOf(2))))
+        assertEquals(listOf(1L, 3L, 4L), disk.page(MAIN_CHAT).rows("events").map { it.getLong("seq") })
+        one.close()
+        val two = db()
+        try {
+            val restored = LocalChat(two, "main", link)
+            restored.record(replay(4).put("forgotten",JSONArray(listOf(3, 2))))
+            assertEquals(listOf(1L, 4L), restored.page(MAIN_CHAT).rows("events").map { it.getLong("seq") })
+            restored.record(replay(5, row(5)))
+            assertEquals(listOf(1L, 4L, 5L), restored.page(MAIN_CHAT).rows("events").map { it.getLong("seq") })
+        } finally { two.close() }
+    }
+
     @Test fun audioCallSurvivesReplayAndReopenAsOnePrivateRecord() {
         val details = JSONObject().put("direction","outgoing").put("duration_s",252)
             .put("summary","Dinner is on Saturday.")

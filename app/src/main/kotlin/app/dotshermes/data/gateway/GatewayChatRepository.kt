@@ -412,6 +412,42 @@ class GatewayChatRepository(
         }
     }
 
+    private val forgetRequests = ConcurrentHashMap<String, CompletableDeferred<ForgetReply>>()
+
+    /** Older gateways never announce it. Then only this phone can hide a message. */
+    @Volatile internal var canForget = false
+        private set
+
+    /** Preview without [confirm]. Passing back the previewed sequences deletes exactly those. */
+    internal suspend fun forget(ids: List<String>, confirm: List<Long>? = null): ForgetReply {
+        val ws = socket ?: return ForgetReply("offline")
+        if ((_connection.value as? ConnectionState.Connected)?.online != true) return ForgetReply("offline")
+        val ref = UUID.randomUUID().toString()
+        val reply = CompletableDeferred<ForgetReply>()
+        forgetRequests[ref] = reply
+        try {
+            val frame = JSONObject().put("type", "forget").put("ref", ref).put("ids", org.json.JSONArray(ids))
+            if (confirm != null) frame.put("confirm", org.json.JSONArray(confirm))
+            if (!ws.send(frame.toString())) return ForgetReply("offline")
+            return withTimeoutOrNull(15_000) { reply.await() } ?: ForgetReply("unknown")
+        } finally {
+            forgetRequests.remove(ref)
+        }
+    }
+
+    private fun forgotten(seqs: List<Long>) {
+        val gone = seqs.filterTo(HashSet()) { "$MAIN_CHAT:$it" !in receipts.hidden.value }
+        if (gone.isEmpty()) return
+        // Keep the number hidden too, in case an older page is already on its way.
+        gone.forEach { receipts.deleteForMe(MAIN_CHAT, it) }
+        updateChat(MAIN_CHAT) { chat ->
+            val (removed, kept) = chat.messages.partition { it.seq in gone }
+            val turns = removed.mapNotNullTo(HashSet()) { it.remoteId }
+            chat.copy(messages = kept, tools = chat.tools.filterNot { it.turn in turns })
+        }
+        chatSearch.reset()
+    }
+
     override fun deleteDot(id: String) {
         socket?.send(GatewayProtocol.dotDelete(id))
     }
@@ -1372,6 +1408,9 @@ class GatewayChatRepository(
                 }
                 clearRequests[frame.optString("ref")]?.complete(result)
             }
+            "forgotten" -> forgotten(GatewayProtocol.forgotten(frame, "seqs"))
+            "forget_result" -> forgetRequests[frame.optString("ref")]?.complete(ForgetReply(
+                frame.optString("result"), GatewayProtocol.forgotten(frame, "seqs"), frame.optInt("count")))
             "dot_deleted" -> {
                 val id = frame.optString("id")
                 if (_activeChat.value == id) _activeChat.value = MAIN_CHAT
@@ -1514,6 +1553,8 @@ class GatewayChatRepository(
             upsert(chat, GatewayProtocol.toMessages(known))
             upsertTools(chat, known.mapNotNull(::tool))
         }
+        canForget = frame.has("forgotten")
+        forgotten(GatewayProtocol.forgotten(frame, "forgotten"))
         lastSeq = frame.optLong("seq")
         val activities = frame.optJSONObject("activities")
         val speakers = frame.optJSONObject("speakers")

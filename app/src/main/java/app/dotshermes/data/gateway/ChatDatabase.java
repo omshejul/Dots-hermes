@@ -77,6 +77,10 @@ public abstract class ChatDatabase extends RoomDatabase {
         Event get(String key, String id);
         @Query("DELETE FROM Event WHERE account=:key AND chat=:chat") void clear(String key, String chat);
         @Query("DELETE FROM Event WHERE account=:key") void clearAll(String key);
+        @Query("SELECT * FROM Event WHERE account=:key AND seq=:seq") Event at(String key, long seq);
+        @Query("DELETE FROM Event WHERE account=:key AND seq=:seq") void forget(String key, long seq);
+        @Query("DELETE FROM Media WHERE account=:key AND seq=:seq") void forgetMedia(String key, long seq);
+        @Query("DELETE FROM Reaction WHERE account=:key AND target=:target") void forgetReaction(String key, String target);
         @Insert(onConflict = OnConflictStrategy.REPLACE) void keep(Media file);
         @Query("SELECT path FROM Media WHERE account=:key AND seq=:seq") String mediaPath(String key, long seq);
         @Query("DELETE FROM Media WHERE account=:key AND chat=:chat AND seq<=:through")

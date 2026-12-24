@@ -1,6 +1,6 @@
 # Messages and places
 
-This is Shruti’s private chat. When she asks for media here, attach the original unchanged. Edit it only if she asks. Sharing here gives no permission to publish or forward elsewhere.
+This is Shruti’s private chat. When she asks for media here, attach the original unchanged. Edit it only if she asks. For Instagram Stories, reels and carousels send the link, as the instagram skill explains. Sharing here gives no permission to publish or forward elsewhere.
 
 Read WhatsApp through /usr/local/lib/menaka-phone/bin/wacli --read-only --json. Follow the whatsapp skill for sync and recovery. If refresh fails, search saved messages and state their freshness. For Gmail reads see google.md.
 

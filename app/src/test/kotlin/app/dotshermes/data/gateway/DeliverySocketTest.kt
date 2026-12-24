@@ -85,6 +85,45 @@ class DeliverySocketTest {
         server.shutdown()
     }
 
+    @Test fun forgetPreviewsThenRemovesExactlyTheConfirmedMessagesEverywhere() {
+        assertFalse(repo.canForget)
+        send(welcome().put("seq",3).put("forgotten",JSONArray()).put("history",JSONArray()
+            .put(agent().put("id","q").put("role","user").put("seq",2))
+            .put(agent().put("id","r").put("turn","q").put("seq",3))))
+        eventually { repo.canForget && repo.messages.value.size == 3 }
+        send(JSONObject().put("type","tool").put("id","t").put("turn","q").put("name","terminal")
+            .put("state","done").put("seq",4).put("ts",4).put("chat",MAIN_CHAT))
+        eventually { repo.tools.value.size == 1 }
+
+        val preview = scope.async { repo.forget(listOf("r")) }
+        val asked = next("forget")
+        assertEquals("r", asked.getJSONArray("ids").getString(0))
+        assertFalse(asked.has("confirm"))
+        val seqs = JSONArray(listOf(2, 3, 4))
+        fun result(frame: JSONObject, value: String) = JSONObject().put("type","forget_result")
+            .put("ref",frame.getString("ref")).put("result",value).put("seqs",seqs).put("count",2)
+        send(result(asked, "preview"))
+        val shown = runBlocking { preview.await() }
+        assertEquals(ForgetReply("preview", listOf(2, 3, 4), 2), shown)
+        assertEquals(3, repo.messages.value.size)
+
+        val delete = scope.async { repo.forget(listOf("r"), shown.seqs) }
+        val confirmed = next("forget")
+        assertEquals(seqs.toString(), confirmed.getJSONArray("confirm").toString())
+        send(JSONObject().put("type","forgotten").put("seqs",seqs))
+        send(result(confirmed, "ok"))
+        assertEquals("ok", runBlocking { delete.await() }.result)
+        eventually { repo.messages.value.map { it.remoteId } == listOf("a") && repo.tools.value.isEmpty() }
+
+        repo.disconnect()
+        assertEquals("offline", runBlocking { repo.forget(listOf("a")) }.result)
+        start()
+        eventually { repo.messages.value.map { it.remoteId } == listOf("a") }
+        // Another phone forgot this one while we were away.
+        send(welcome().put("forgotten",JSONArray(listOf(1))))
+        eventually { repo.messages.value.isEmpty() }
+    }
+
     @Test fun expressionsFollowOnlyNewMainRepliesAndTheirFinalEdits() {
         val expressions = LinkedBlockingQueue<String>()
         scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {

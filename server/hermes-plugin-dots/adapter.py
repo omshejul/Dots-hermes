@@ -518,7 +518,10 @@ class _History:
         self.seq = self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
         self._db.execute("CREATE TABLE IF NOT EXISTS main_reset (id INTEGER PRIMARY KEY, seq INTEGER NOT NULL)")
         self.reset_seq = self._db.execute("SELECT COALESCE(MAX(seq),0) FROM main_reset").fetchone()[0]
-        self.seq = max(self.seq, self.reset_seq)
+        # Never reuse a forgotten number. Phones keep hiding it, including after an offline spell.
+        self._db.execute("CREATE TABLE IF NOT EXISTS forgotten (seq INTEGER PRIMARY KEY)")
+        last = self._db.execute("SELECT COALESCE(MAX(seq),0) FROM forgotten").fetchone()[0]
+        self.seq = max(self.seq, self.reset_seq, last)
         # Keep receipts across restarts and history clears, without retaining the message body.
         # Triggers store the receipt / edit cursor in the same SQLite commit as the event.
         self._db.executescript("""
@@ -705,6 +708,24 @@ class _History:
             self._db.execute("ROLLBACK")
             raise
         self.seq = self.reset_seq = boundary
+
+    def forgotten(self) -> list[int]:
+        """Recent forgotten numbers for a phone that was offline."""
+        return [row[0] for row in self._db.execute("SELECT seq FROM forgotten ORDER BY seq DESC LIMIT 2000")]
+
+    def forget(self, events) -> None:
+        """Delete these events, with any private draft or plan made from their text."""
+        from .heartbeat import key
+        sources = [("chat:" + key(event["id"]),) for event in events if event.get("id")]
+        with self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            for event in events:
+                self._db.execute("INSERT OR IGNORE INTO forgotten VALUES (?)", (event["seq"],))
+                self._db.execute("DELETE FROM events WHERE seq=?", (event["seq"],))
+            for table, change in (("preparations", "UPDATE preparations SET title='',body=''"),
+                                  ("planned", "UPDATE planned SET task=''"), ("decisions", "DELETE FROM decisions")):
+                if self._db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
+                    self._db.executemany(change + " WHERE source=?", sources)
 
     def delete_chat(self, chat: str) -> None:
         self._db.execute("DELETE FROM events WHERE chat = ?", (chat,))
@@ -1473,7 +1494,7 @@ class DotsAdapter(BasePlatformAdapter):
         if kind == "memory_files":
             await _memory_files(self, ws, frame)
             return
-        if kind in ("message", "voice", "file", "file_part", "clear_main") and hasattr(self, "morning"):
+        if kind in ("message", "voice", "file", "file_part", "clear_main", "forget") and hasattr(self, "morning"):
             await self.morning.yield_to_chat()
         if kind == "care_battery":
             phone = self._clients.get(ws, {})
@@ -1543,7 +1564,7 @@ class DotsAdapter(BasePlatformAdapter):
                 "type": "welcome", "agent": self._agent_name, "agent_id": self._agent_id, "seq": self._history.seq, "activity": activities.get(OWNER, "idle"),
                 "activities": activities, "speakers": speakers, "history": history, "reset": reset, "has_more": has_more,
                 "patches": patches, "revision": self._history.revision, "reset_seq": self._history.reset_seq,
-                "reactions": True,
+                "reactions": True, "forgotten": self._history.forgotten(),
                 "next_ms": self.reminders.hint() if hasattr(self, "reminders") else 0,
                 "followup_until": self.reminders.followup_until() if hasattr(self, "reminders") else 0,
                 "dots": self._dots_payload(),
@@ -1722,6 +1743,27 @@ class DotsAdapter(BasePlatformAdapter):
                     result = "failed"
             await self._push({"type": "main_cleared", "result": result, "seq": self._history.seq,
                               "ref": frame.get("ref")}, None if result == "ok" else ws)
+        elif kind == "forget":
+            if self._agent_name != "Menaka" or self._clients[ws].get("web") is not None:
+                return
+            result, seqs, count = "busy", [], 0
+            if not self._owner_busy():
+                try:
+                    from gateway.run import _gateway_runner_ref
+                    from .clear_main import forget
+                    result, seqs, count = forget(_gateway_runner_ref(), get_hermes_home(), self._history,
+                                                 frame.get("ids"), frame.get("confirm"))
+                except Exception as exc:
+                    logger.warning("Could not forget messages (%s)", type(exc).__name__)
+                    result = "failed"
+            if result == "ok":
+                # A review that already read these messages must not act on or save them.
+                team = getattr(getattr(self, "heartbeat_schedule", None), "team", None)
+                if team:
+                    team.epoch += 1
+                await self._push({"type": "forgotten", "seqs": seqs})
+            await self._push({"type": "forget_result", "ref": frame.get("ref"), "result": result,
+                              "seqs": seqs, "count": count}, ws)
         elif kind == "dot_delete":
             await self._delete_dot(str(frame.get("id") or ""))
         elif kind in ("audio_get", "file_get"):
@@ -2660,6 +2702,11 @@ class DotsAdapter(BasePlatformAdapter):
 
     def _activity_of(self, chat: str) -> str:
         return self._activities.get(chat, "idle")
+
+    def _owner_busy(self) -> bool:
+        morning = getattr(self, "morning", None)
+        return (self._activity_of(OWNER) != "idle" or self._quiet_work(OWNER) or OWNER in self._rooms
+                or bool(self._call_active or self._owner_room_admissions) or (morning is not None and not morning.idle.is_set()))
 
     def _quiet_work(self, chat: str) -> bool:
         # Keep the real busy state for reminders, steering and clearing the session.
