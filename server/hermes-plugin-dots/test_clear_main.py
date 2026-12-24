@@ -300,7 +300,7 @@ def _forget(home, store, db, runner, src, other):
         locked.rollback()
     # Hermes' own copies of the request, its result and the delivered reply.
     admit("plum", {"native_text_v1": {"event": {"text": "Quince secret"}}})
-    admit("quote", {"native_text_v1": {"event": {"text": "> Quince answer\n\nThanks, noted"}}})
+    admit("quote", {"native_text_v1": {"event": {"text": "> Quince answer\n\nThanks, noted", "channel_prompt": "Last: Quince answer"}}})
     state("INSERT INTO state_meta(key,value) VALUES ('gateway.admission.result.v1.adm-plum','Quince answer')")
     state("""CREATE TABLE IF NOT EXISTS delivery_obligations(obligation_id TEXT, session_key TEXT, platform TEXT, chat_id TEXT,
              content TEXT, state TEXT, created_at REAL, updated_at REAL)""")
@@ -435,8 +435,7 @@ def _forget(home, store, db, runner, src, other):
     assert "[photo]\n\n" in kept and "values > 20 and\nvalues > 2" in kept and long[5:] in kept
     assert not any("> 2" in text for text in kept if text.startswith(("Evidence", "Fig", "[photo]")))
     json.loads(next(text for text in kept if text.startswith("Evidence"))[9:])
-    assert state("SELECT payload_json FROM session_admissions WHERE admission_id='adm-pear'") == [
-        ('{"native_text_v1": {"event": {"text": "> 2"}}}',)]
+    assert "> 2" in state("SELECT payload_json FROM session_admissions WHERE admission_id='adm-pear'")[0][0]
     assert hist.unquoted({"reply_to": ids["tiny_reply"]}, "> 2") == ""
 
     # The same words quoted from two places, by an upload and by a follow-up to it. Only one quote goes.

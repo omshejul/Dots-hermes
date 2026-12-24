@@ -302,6 +302,9 @@ def _retire(db, requests, replies):
             shared.extend((payload.get("native_text_v1") or {}).get("media") or [])
             db.execute("UPDATE agent.session_admissions SET payload_json='{}' WHERE admission_id=?", (admission,))
             db.execute("DELETE FROM agent.state_meta WHERE key=?", ("gateway.admission.result.v1." + admission,))
+    # Every request also carried Menaka's previous message in its instructions. A finished one no longer needs them.
+    db.execute(f"""UPDATE agent.session_admissions SET payload_json=json_remove(payload_json,'$.native_text_v1.event.channel_prompt')
+                   WHERE admission_id IN (SELECT admission_id {_ADMITTED} AND status='terminal') AND json_valid(payload_json)""", (KEY,))
     if _has(db, "delivery_obligations", "agent"):
         from gateway.delivery_ledger import compute_obligation_id
         db.executemany("UPDATE agent.delivery_obligations SET content='' WHERE obligation_id=?",
