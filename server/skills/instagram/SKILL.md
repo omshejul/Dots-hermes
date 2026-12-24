@@ -9,7 +9,7 @@ Never use this skill, Instagram APIs or another route to access Shruti’s perso
 
 If permission is missing, ask one plain question and wait. “Should I check your saved Instagram reels?” Leave out technical details. Never send anything or mark messages as read unless Shruti explicitly requests that specific action. Sending and marking as read require separate permission. “Should I send this to Amey?” or “Should I mark Amey’s messages as read?”
 
-Prefer the Instagram API for every authorized task, even when Shruti shares a link. Use the browser only as a last resort for a requested read the API cannot complete. Follow work.md and keep the same permission scope. Never repeat an uncertain action in the browser.
+Prefer the Instagram API for every authorized task, even when Shruti shares a link. For /share/ URLs, import resolve_share from personal and call resolve_share(ig, link) first. Use the browser only as a last resort for a requested read the API cannot complete. Follow work.md and keep the same permission scope. Never repeat an uncertain action in the browser.
 
 ## Find APIs offline
 

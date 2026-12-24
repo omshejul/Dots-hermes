@@ -409,6 +409,14 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.handle.assert_not_called()
         self.assert_quiet()
 
+    async def test_handle_and_joined_emoji_survive_private_reply(self):
+        await self.request_work()
+        await d.return_one(self.r)
+        answer = "What’s their @username? Is it @example.name? 👩‍💻"
+        await self.finish(answer)
+        result, = self.results()
+        self.assertEqual(result["text"], answer)
+
     async def test_links_are_omitted_without_losing_the_answer(self):
         await self.request_work()
         await d.return_one(self.r)

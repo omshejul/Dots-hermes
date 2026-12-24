@@ -1,8 +1,10 @@
 """Open the personal Instagram client in a standalone Python process."""
 from contextlib import contextmanager
 import os
+import re
 from pathlib import Path
 import sys
+from urllib.parse import urljoin, urlsplit
 
 LIBRARY = Path.home() / ".local/opt/menaka-igdm-af94ead1"
 PROFILE = Path.home() / ".local/share/menaka-instagram-personal"
@@ -32,3 +34,31 @@ def instagram():
         yield client
     finally:
         client.s.close()
+
+
+def resolve_share(ig, link):
+    """Resolve a shared Instagram URL without sending the session off-site."""
+    for _ in range(4):
+        url = urlsplit(link)
+        if url.scheme != "https" or url.netloc not in ("instagram.com", "www.instagram.com"):
+            break
+        if url.path.strip("/") in {"accounts", "challenge", "login", "explore", "share", "direct", "stories", "reels"}:
+            break
+        if not re.fullmatch(r"/share/(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9_-]+/?", url.path):
+            if re.fullmatch(r"/(?:stories/[\w.]+(?:/\d+)?|(?:p|reel)/[\w-]+|[\w.]+)/?", url.path):
+                return "https://www.instagram.com" + url.path
+            break
+        response = ig.s.get(url.geturl(), allow_redirects=False, timeout=10)
+        response.raise_for_status()
+        target = response.headers.get("Location")
+        if not target:
+            match = re.search(r"""(?:rel=["']canonical["']\s+href|property=["']og:url["']\s+content)=["']([^"']+)""",
+                              response.text, re.I)
+            if not match:
+                break
+            target = match[1]
+        resolved = urljoin(link, target)
+        if resolved == link:
+            break
+        link = resolved
+    return None

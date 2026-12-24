@@ -33,6 +33,16 @@ PRIVATE = re.compile(r"@|\b(?:password|passcode|otp|pin code|bearer|secret|api[_
 PAGE_LINK = re.compile(r"""https://[^\s<>"'\\]+""")
 
 
+def private_text(text):
+    # A social handle is safe in private conversation. Keep email and secret checks.
+    return PRIVATE.search(re.sub(r"(?<![\w.+%-])@(?=[\w.])", "", text))
+
+
+def printable(text):
+    # Joined emoji, Indic scripts and typographic spaces are ordinary chat text.
+    return all(c.isprintable() or c in "\n\u200c\u200d\u00a0\u202f" for c in text)
+
+
 def safe_page(link):
     # Numeric path segments are common post IDs. Keep private-data checks elsewhere.
     path, _, query = link.partition("?")
@@ -286,7 +296,7 @@ async def settle_one(db):
 def _finding(kind, text):
     text = text.strip() if isinstance(text, str) else ""
     if (not 0 < len(text) <= 1800
-            or PRIVATE.search(text) or not text.replace("\n", "").isprintable()
+            or private_text(text) or not printable(text)
             or (kind != "research" and "://" in text)):
         return "failed", ""
     return ("skipped", "") if text == "SKIP" else ("ready", text)
@@ -397,7 +407,7 @@ async def dispatch(r, turn, kind, brief, *, sequence=None, update="", continuati
             if link not in supplied or not safe_page(link):
                 return {"status": "invalid", "instruction": "Use the exact HTTPS page link from her request without credentials."}
         prose = PAGE_LINK.sub("", brief)
-    if (not brief.isprintable() or PRIVATE.search(prose) or "://" in prose or
+    if (not printable(brief) or private_text(prose) or "://" in prose or
             re.search(r"(?:^|\s)(?:~/|/[^ ]+/|sudo\b|curl\b|bash\b)", brief, re.I)):
         return {"status": "invalid", "instruction": "Use a short plain-language brief without private identifiers."}
     if not await asyncio.to_thread(allowed):
@@ -744,8 +754,8 @@ class WorkReturn:
         # Keep the answer and source names without turning links into phone previews.
         text = re.sub(r"(?i)\[([^\]\n]+)\]\(https?://[^)\s]+\)", r"\1", text)
         text = re.sub(r"(?i)(?:https?://|www\.)\S+", "", text).strip()
-        if (not text or len(text) > 4000 or PRIVATE.search(text) or "://" in text
-                or not text.replace("\n", "").isprintable() or re.search(
+        if (not text or len(text) > 4000 or private_text(text) or "://" in text
+                or not printable(text) or re.search(
                     r"\b(?:T3|GPT[- ]?6|Luna|MCP|sub-?agents?|delegate_work|background worker)\b|\[(?:WORKING|SKIP)\]",
                     text, re.I)):
             text = "I can’t share those details safely in chat."
