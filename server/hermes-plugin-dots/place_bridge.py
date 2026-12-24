@@ -14,10 +14,10 @@ _instagram_turns = {}
 
 
 @contextmanager
-def instagram_owner_turn(callback):
-    """Only the verified Instagram owner gets a per-turn capability."""
+def instagram_turn(role, callback):
+    """Bind tools to one verified Instagram conversation until this turn ends."""
     token = "ig-" + uuid.uuid4().hex
-    _instagram_turns[token] = callback
+    _instagram_turns[token] = (role, callback)
     try:
         yield token
     finally:
@@ -334,6 +334,8 @@ class PlaceBridge:
         """All memory changes for a live owner turn go through the same lock as morning review."""
         from . import morning, topic_memory
         if isinstance(owner_turn, str) and owner_turn in _instagram_turns:
+            if _instagram_turns[owner_turn][0] != "owner" and action not in ("read", "find"):
+                return {"status": "owner_required"}
             if action == "forget":  # Excluding old app reviews requires an app history sequence.
                 return {"status": "need_app"}
         elif not self.private_turn(owner_turn):
@@ -449,11 +451,11 @@ class PlaceBridge:
     async def call(self, args):
         if args.get("tool") in ("instagram_reply", "instagram_react", "instagram_get_media"):
             token = args.get("owner_turn")
-            callback = _instagram_turns.get(token) if isinstance(token, str) else None
-            if not callback:
+            turn = _instagram_turns.get(token) if isinstance(token, str) else None
+            if not turn:
                 return {"status": "stale"}
             try:
-                return await callback(args)
+                return await turn[1](args)
             except Exception:
                 return {"status": "unconfirmed"}
         if args.get("tool") == "private_notes":

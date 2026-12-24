@@ -2,7 +2,6 @@
 
 import ipaddress
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -118,30 +117,6 @@ def download(root, url):
             except (OSError, ValueError, HTTPException, subprocess.SubprocessError):
                 pass
     return caption
-
-
-def attachments(root):
-    """Only the tool-free friend needs separate image and audio inputs."""
-    video = root / "reel.mp4"
-    audio = root / "speech.wav"
-    decode = ("ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file",
-              "-format_whitelist", "mov", "-threads", "2", "-i", video, "-t", "120")
-    try:
-        duration = float(_run(root, "ffprobe", "-v", "error", "-protocol_whitelist", "file",
-                              "-format_whitelist", "mov", "-show_entries", "format=duration",
-                              "-of", "csv=p=0", video))
-        if math.isfinite(duration) and duration > 0:
-            _run(root, *decode, "-an", "-vf",
-                 f"fps=8/{min(duration,120)},scale=480:800:force_original_aspect_ratio=decrease",
-                 "-frames:v", "8", "frame-%02d.jpg")
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    try:
-        _run(root, *decode, "-vn", "-ac", "1", "-ar", "16000", audio)
-    except (OSError, subprocess.SubprocessError):
-        audio.unlink(missing_ok=True)
-        audio = None
-    return {"images": sorted(root.glob("frame-*.jpg")), "audio": audio}
 
 
 if __name__ == "__main__":

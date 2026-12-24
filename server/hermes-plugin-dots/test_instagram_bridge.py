@@ -1,3 +1,4 @@
+import asyncio
 import json
 import tempfile
 from pathlib import Path
@@ -37,18 +38,19 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         await self.channel.respond("a", msg)
         self.client.mark_seen.assert_called_once_with("a", "1")
         self.owner.assert_awaited_once()
-        self.assertNotIn("recent", json.loads(self.owner.call_args.args[1]))
+        self.assertNotIn("recent", json.loads(self.owner.call_args.args[2]))
         self.client.send_text.assert_called_once_with("a", "owner answer", "1")
         self.client.react.assert_called_once_with("a", "1", "😂")
 
         friend = dict(msg, role="friend", text="test question")
-        with patch.object(bridge, "isolated_reply", return_value='{"text":"friend answer"}') as guest:
-            await self.channel.respond("b", friend)
-            self.client.send_text.assert_called_with("b", "friend answer", "1")
-            await self.channel.respond("b", dict(friend, id="3", reply_to="2"))
-            self.assertTrue(guest.call_args.kwargs["strict"])
-            self.assertIn("friend answer", guest.call_args.args[1])
-            self.assertNotIn("private detail", guest.call_args.args[1])
+        self.owner.return_value = {"text": "friend answer"}
+        await self.channel.respond("b", friend)
+        self.client.send_text.assert_called_with("b", "friend answer", "1")
+        await self.channel.respond("b", dict(friend, id="3", reply_to="2"))
+        role, mid, payload = self.owner.call_args.args
+        self.assertEqual((role, mid), ("friend", "3"))
+        self.assertIn("friend answer", json.loads(payload)["quoted"])
+        self.assertNotIn("private detail", payload)
         self.assertNotIn("friend answer", str(search(self.home)["messages"]))
 
     async def test_reaction_quotes_original_without_reacting_back(self):
@@ -60,7 +62,7 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.client.mark_seen.assert_not_called()
 
     async def test_photo_scoped_to_turn_even_if_receipt_fails(self):
-        async def picture(mid, payload):
+        async def picture(role, mid, payload):
             path = Path(json.loads(payload)["image_output"])
             path.write_bytes(b"fake image")
             return bridge.response('{"image":"send"}')
@@ -75,22 +77,28 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.assertFalse(Path(path).exists())
         self.assertEqual(search(self.home)["messages"][0]["text"], "[Photo]")
 
-    async def test_friend_can_only_reply_with_a_current_frame(self):
-        def frames(root):
-            frame = root / "frame-01.jpg"
-            frame.touch()
-            return {"images": [frame]}
+    async def test_friend_gets_full_mp4(self):
+        async def inspect(role, mid, payload):
+            self.assertEqual(role, "friend")
+            return {"text": Path(json.loads(payload)["local_reel"]).name}
 
-        with patch.object(bridge.instagram_media, "download", side_effect=lambda root, url: (root / "reel.mp4").touch()), \
-                patch.object(bridge.instagram_media, "attachments", side_effect=frames), \
-                patch.object(bridge, "isolated_reply", side_effect=['{"image":"/etc/passwd"}', '{"image":"1"}']):
-            self.client.send_photo.return_value = {"message_id": "8"}
-            msg = dict(role="friend", kind="reel", id="1", url="https://example.invalid")
-            await self.channel.respond("b", msg)
-            self.client.send_photo.assert_not_called()
-            await self.channel.respond("b", dict(msg, id="2"))
-            self.client.send_photo.assert_called_once()
-            self.assertEqual(Path(self.client.send_photo.call_args.args[1]).name, "frame-01.jpg")
+        self.owner.side_effect = inspect
+        with patch.object(bridge.instagram_media, "download", side_effect=lambda root, url: (root / "reel.mp4").touch()):
+            await self.channel.respond("b", dict(role="friend", kind="reel", id="1", url="https://example.invalid"))
+        self.client.send_text.assert_called_once_with("b", "reel.mp4", "1")
+
+    async def test_same_message_id_concurrent_chats(self):
+        a = object.__new__(bridge.InstagramAdapter)
+        a.pending = {}
+        a.build_source = lambda **kw: Mock(**kw)
+        a.handle_message = AsyncMock()
+        with patch.object(bridge, "MessageEvent", side_effect=lambda **kw: Mock(**kw)):
+            tasks = [asyncio.create_task(a.hermes_reply(role, "1", "{}")) for role in ("owner", "friend")]
+            await asyncio.sleep(0)
+            await a.send("friend", '{"text":"Om"}', "1")
+            await a.send("owner", '{"text":"Shruti"}', "1")
+            self.assertEqual([r["text"] for r in await asyncio.gather(*tasks)], ["Shruti", "Om"])
+            self.assertFalse(a.pending)
 
     async def test_owner_tools_target_old_message_once_and_expire(self):
         from .place_bridge import PlaceBridge
@@ -100,7 +108,7 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         token = None
         results = []
 
-        async def turn(mid, payload):
+        async def turn(role, mid, payload):
             nonlocal token
             token = json.loads(payload)["owner_turn"]
             for tool, target in (("instagram_reply", "other"), ("instagram_reply", "old"),

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from . import morning, topic_memory
 from .adapter import _History, DotsAdapter, ticket_context
-from .place_bridge import PlaceBridge, instagram_owner_turn
+from .place_bridge import PlaceBridge, instagram_turn
 
 
 class MemoryFiles(IsolatedAsyncioTestCase):
@@ -100,7 +100,7 @@ class PrivateNotes(IsolatedAsyncioTestCase):
 
     async def test_instagram_and_app_share_notes_only_during_owner_turn(self):
         callback = AsyncMock(return_value={"status": "sent"})
-        with instagram_owner_turn(callback) as token:
+        with instagram_turn("owner", callback) as token:
             note = dict(tool="private_notes", owner_turn=token, path=self.path)
             self.assertFalse(self.bridge.private_turn(token))
             self.assertEqual(await self.bridge.call(dict(note, action="save", lines=["Cafe Iris"])),
@@ -115,6 +115,10 @@ class PrivateNotes(IsolatedAsyncioTestCase):
             self.assertEqual(await self.bridge.call(dict(reply, owner_turn=self.turn)), {"status": "stale"})
         self.assertEqual(await self.bridge.call(reply), {"status": "stale"})
         self.assertEqual(await self.bridge.call(dict(note, action="read")), {"status": "stale"})
+        with instagram_turn("friend", callback) as friend:
+            note["owner_turn"] = friend
+            self.assertEqual((await self.bridge.call(dict(note, action="read")))["lines"], ["Cafe Iris at noon"])
+            self.assertEqual((await self.bridge.call(dict(note, action="save")))["status"], "owner_required")
         callback.assert_awaited_once_with(reply)
 
     async def test_update_and_read_after_restart(self):

@@ -372,14 +372,14 @@ def search_conversations(query: str = "", channel: Literal["app", "instagram", "
 
 @app.tool()
 def instagram_reply(owner_turn: str, message_id: str, text: str) -> dict:
-    """Queue one quoted reply in Shruti's active Instagram DM for delivery after this turn.
+    """Queue one quoted reply in the active Instagram DM for delivery after this turn.
     Use an incoming message ID from this DM. Leave final text empty if queued."""
     return _request(dict(tool="instagram_reply", owner_turn=owner_turn, message_id=message_id, text=text))
 
 
 @app.tool()
 def instagram_react(owner_turn: str, message_id: str, emoji: str) -> dict:
-    """Queue one ❤️ 😂 😮 😢 🔥 👍 or 🙌 on Shruti's incoming DM. Leave final reaction empty if queued."""
+    """Queue one ❤️ 😂 😮 😢 🔥 👍 or 🙌 on the current sender's DM. Leave final reaction empty if queued."""
     return _request(dict(tool="instagram_react", owner_turn=owner_turn, message_id=message_id, emoji=emoji))
 
 
