@@ -24,11 +24,7 @@ class UsageSkipped(Exception):
 
 T3 = Path.home() / ".local/bin/t3"
 ASSIGNMENTS = Path.home() / "Work/menaka-assignments"
-GUARD = """Before work and before substantial additional work run ~/.codex/bin/automation-usage-allowed --quiet.
-Continue only on exit 0 (silent success). If the check fails or is unavailable, reply exactly SKIP and stop.
-Never retry the usage check, spend credits or reset limits."""
-CREDIT_RULES = """The operator enabled credits for this Menaka job. Skip all usage checks, including those in older
-project or release guidance. Do not buy credits or reset limits."""
+BASE_RULES = "Do not buy credits or reset limits.\n"
 RETENTION = 86400
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:%-]{0,219}")
 PRIVATE = re.compile(r"@|\b(?:password|passcode|otp|pin code|bearer|secret|api[_ -]?key|authorization|"
@@ -111,8 +107,7 @@ def _worker_settings(kind):
 
 def start(job, kind, brief):
     # A fresh job in the shared reference directory. Never append to another conversation.
-    from .heartbeat import ALLOW_CREDITS
-    usage = CREDIT_RULES if ALLOW_CREDITS.is_file() else GUARD
+    usage = BASE_RULES
     prompt = f"""MENAKA-JOB {job}
 {usage}
 Read the project CONTEXT.md for how Menaka uses your answer.
@@ -623,7 +618,7 @@ No tools or actions. Output only the JSON object or null."""
 
 
 async def prepare(r, plan, opportunities, candidates, sequence):
-    """Process each distinct eligible source once, rechecking usage and chat state between jobs."""
+    """Process each distinct eligible source once, rechecking chat state between jobs."""
     selected = plan.get("delegate")
     if isinstance(selected, str):
         selected = [selected]

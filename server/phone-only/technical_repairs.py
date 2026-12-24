@@ -30,9 +30,7 @@ FIELDS = {
     "status": {},
     "follow_up": {"outcome": ("resolved", "still_failing", "unsafe", "inconclusive", "verified_defect")},
 }
-GUARD = """Before work and before substantial additional work run ~/.codex/bin/automation-usage-allowed --quiet.
-If unavailable or nonzero, silently skip. No retries, alerts, credits or resets.
-"""
+BASE_RULES = "Do not buy credits or reset limits.\n"
 CREDIT_RULES = """The operator enabled credits for this Menaka job. Skip all usage checks, including those in older
 project or release guidance. Do not buy credits or reset limits.
 """
@@ -201,12 +199,6 @@ def answer(db, thread, row):
 
 
 def unavailable(thread, *, credits, support=False):
-    if not credits:
-        try:
-            subprocess.run([HOME / ".codex/bin/automation-usage-allowed", "--quiet"], cwd=HOME,
-                           stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=4)
-        except (OSError, subprocess.SubprocessError):
-            return dict(status="skipped")
     if ready(thread, 0 if support else 8, support=support) is None:
         return dict(status="busy")
 
@@ -241,7 +233,7 @@ def submit_support(db, thread, data, credits):
         rules = PROBLEM_RULES.format(scope=WITH_CONTEXT if context else PREVIEW_ONLY)
         if context:
             body["message_id_sha256"] = hashlib.sha256(data["message_id"].encode("utf-8")).hexdigest()
-    usage = CREDIT_RULES if credits else GUARD
+    usage = CREDIT_RULES if credits else BASE_RULES
     prompt = "Support reference " + receipt + "\n" + usage + rules + "\n" + json.dumps(
         {"untrusted_feedback": body}, ensure_ascii=False)
     if not previous:
@@ -315,7 +307,7 @@ def process(db, thread, request, credits):
     # Autocommit the reservation before dispatch, including when the CLI receipt gets lost.
     uid = uuid.uuid4().hex
     db.execute("INSERT INTO requests VALUES(?,?,?,?,?,NULL,NULL)", (uid, thread, now, key, parent))
-    usage = CREDIT_RULES if credits else GUARD
+    usage = CREDIT_RULES if credits else BASE_RULES
     prompt = (usage + RULES + evidence
               + "Start your final reply with this exact line, followed by up to 1000 characters of advice:\n"
               + "MENAKA-" + uid + "\n\n" + body)

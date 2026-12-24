@@ -25,8 +25,6 @@ class Delegation(IsolatedAsyncioTestCase):
         self.receipt = dict(threadId="scratch-thread", runId="run-one")
         self.finding = "Class moved to Saturday."
         self.allowed = self.enterContext(patch.object(heartbeat, "allowed", return_value=True))
-        self.credits = self.enterContext(patch.object(heartbeat, "ALLOW_CREDITS"))
-        self.credits.is_file.return_value = False
         self.cli = d.command
         self.command = self.enterContext(patch.object(d, "command"))
 
@@ -61,7 +59,7 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertEqual(run.call_args.kwargs["cwd"], d.Path.home() / "Work/menaka-assignments")
         prompt = run.call_args.kwargs["input"].decode()
         self.assertTrue(prompt.startswith("MENAKA-JOB job\n"))
-        self.assertIn("automation-usage-allowed --quiet", prompt)
+        self.assertNotIn("automation-usage-allowed", prompt)
         self.assertIn("CONTEXT.md", prompt)
         self.assertIn("Menaka handles thread settlement", prompt)
         self.assertNotIn("t3_thread_organize", prompt)
@@ -70,12 +68,10 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertIn(json.dumps(self.args["brief"]), prompt)
 
     def test_credit_worker_skips_usage_and_remains_read_only(self):
-        self.credits.is_file.return_value = True
         self.command.return_value = self.receipt
         d.start("job", "inbox", self.args["brief"])
         prompt = self.command.call_args.kwargs["body"]
         self.assertNotIn("automation-usage-allowed", prompt)
-        self.assertIn("Skip all usage checks", prompt)
         self.assertIn("Do not buy credits or reset limits.", prompt)
         self.assertIn("No external changes, messages, purchases, approvals", prompt)
         self.assertIn("--readonly", prompt)

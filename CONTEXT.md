@@ -37,3 +37,5 @@ For decisions without a commit, include the reason and a way to revisit it in th
 - The VPS repair thread may automatically announce its own fixes and changes it handles directly for the app user. Running a deployment on the VPS alone gives no exception. For mixed or unclear origins, get the maintainer’s approval for the whole draft.
 - For a permitted announcement, privately give Menaka the verified change, how to use it, any limits and the exact final text. Use the release skill’s announce.py handoff so her owner conversation retains the context. Stop on uncertainty. Never bypass the handoff with a direct send.
 - Keep technical work private. Ask for help only when intent, permission or missing information requires a person. Never replay a send or approval to test a fix.
+
+Provider usage gating has been removed from scheduled inbox work, delegated workers, technical consultations and the memory-backup launcher. Busy-thread, private-data, manual-pause and purchase restrictions remain. The heartbeat `allowed()` hook is retained for existing scheduler integrations and performs no usage lookup. Verify with `menaka-test-server`.

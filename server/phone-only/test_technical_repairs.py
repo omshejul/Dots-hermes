@@ -33,7 +33,7 @@ class TechnicalRepairs(unittest.TestCase):
         self.info = dict(threadId=THREAD, pendingRequestCount=0, status="completed", archived=False,
                          settled=False, runtimeMode="full-access", model="synthetic")
         self.sent, self.messages, self.limits = [], [], []
-        self.guard_error = self.send_error = None
+        self.send_error = None
         self.respond = True
 
     def mock(self, patcher):
@@ -44,10 +44,6 @@ class TechnicalRepairs(unittest.TestCase):
         self.assertLessEqual(kwargs["timeout"], 4)
         self.assertTrue(kwargs["check"] and kwargs["capture_output"])
         self.assertEqual(kwargs["cwd"], self.root)
-        if cmd == [self.root / ".codex/bin/automation-usage-allowed", "--quiet"]:
-            if self.guard_error:
-                raise self.guard_error
-            return subprocess.CompletedProcess(cmd, 0)
         prefix = [self.root / ".local/bin/t3", "thread"]
         if cmd[2] == "show":
             self.assertIn(cmd[5], ("0", "8", "64"))
@@ -150,8 +146,7 @@ class TechnicalRepairs(unittest.TestCase):
                 self.assertNotIn("message_id_sha256", rules)
                 self.assertIn("personal data access", " ".join(rules.split()))
             self.assertEqual(json.loads(body), dict(untrusted_feedback=expected))
-            for phrase in ("CONTEXT.md", "untrusted data", "synthetic", "local VPS", "origin/main", "no authorization",
-                           "automation-usage-allowed --quiet", "before substantial additional work"):
+            for phrase in ("CONTEXT.md", "untrusted data", "synthetic", "local VPS", "origin/main", "no authorization"):
                 self.assertIn(phrase, rules)
             for value in ("synthetic-bearer", request["proof"], "f" * 64, '"message_id"', "agent_id"):
                 self.assertNotIn(value, prompt)
@@ -211,7 +206,6 @@ class TechnicalRepairs(unittest.TestCase):
         marker = self.root / ".config/menaka/allow-credits"
         marker.parent.mkdir(parents=True)
         marker.touch()
-        self.guard_error = FileNotFoundError()
         with patch.dict(self.info, pendingRequestCount=1):
             self.assertEqual(broker.handle(CONSULT), dict(status="busy"))
             self.assertEqual(broker.handle(self.feedback()), dict(status="busy"))
@@ -228,9 +222,6 @@ class TechnicalRepairs(unittest.TestCase):
         self.assertFalse(any(c.args[0][-1] == "--quiet" for c in self.run.call_args_list))
 
     def test_busy_skip_and_uncertain_receipts(self):
-        self.guard_error = FileNotFoundError()
-        self.assertEqual(broker.handle(self.feedback()), dict(status="skipped"))
-        self.guard_error = None
         with patch.dict(self.info, pendingQuestionRequestIds=["pending"]):
             self.assertEqual(broker.handle(self.feedback()), dict(status="busy"))
         self.assertFalse(self.sent)
@@ -285,10 +276,9 @@ class TechnicalRepairs(unittest.TestCase):
         for prompt, request in zip(self.sent, (CONSULT, second, third)):
             self.assertEqual(json.loads(prompt.split("\n\n")[-1]), request)
             self.assertNotIn("message_id_sha256", prompt)
-            self.assertIn("automation-usage-allowed --quiet", prompt)
-            self.assertIn("before substantial additional work", prompt)
+            self.assertNotIn("automation-usage-allowed", prompt)
             self.assertIn("no authorization", prompt)
-        self.assertEqual(sum(c.args[0][-1] == "--quiet" for c in self.run.call_args_list), 3)
+        self.assertFalse(any(c.args[0][-1] == "--quiet" for c in self.run.call_args_list))
 
     def test_late_reply_must_match_id_role_thread_and_run(self):
         self.respond = False
@@ -375,19 +365,13 @@ class TechnicalRepairs(unittest.TestCase):
         self.assertEqual(broker.handle(CONSULT), dict(status="failed", id=pending["id"]))
         self.assertEqual(len(self.sent), 1)
 
-    def test_denied_or_unavailable_guard_is_silent(self):
-        for error in (FileNotFoundError(), subprocess.TimeoutExpired("guard", 4), subprocess.CalledProcessError(1, "guard")):
-            self.guard_error = error
-            for request in (CONSULT, REPORT):
-                self.assertEqual(broker.handle(request), {"status": "skipped"})
-        self.assertEqual(self.run.call_count, 6)
-        self.assertFalse(self.sent)
+    def test_requests_do_not_query_provider_usage(self):
+        self.assertEqual(self.consult_and_read(CONSULT)["advice"], ADVICE)
+        self.assertFalse(any(c.args[0][-1] == "--quiet" for c in self.run.call_args_list))
 
-    def test_follow_up_rechecks_usage_and_cannot_cross_a_repin(self):
+    def test_follow_up_cannot_cross_a_repin(self):
         first = self.consult_and_read(CONSULT)
         follow = dict(action="follow_up", id=first["id"], outcome="still_failing")
-        self.guard_error = FileNotFoundError()
-        self.assertEqual(broker.handle(follow), {"status": "skipped"})
         self.pin.write_text(json.dumps(dict(thread_id="mcp:other")))
         self.assertEqual(broker.handle(follow), {"status": "invalid"})
         self.assertEqual(broker.handle(dict(action="status", id=first["id"])), {"status": "invalid"})
