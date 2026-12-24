@@ -96,7 +96,8 @@ class DeliverySocketTest {
         // Already hidden here, with its marks and download still around.
         repo.receipts.deleteForMe(MAIN_CHAT, 2)
         repo.receipts.saveMarks(MAIN_CHAT, "pins", setOf("r", "a"))
-        val download = app.cacheDir.resolve("r-photo.jpg").apply { writeText("x") }
+        val long = "0123456789abcdef".repeat(2)
+        val download = app.cacheDir.resolve("$long-photo.jpg").apply { writeText("x") }
         send(JSONObject().put("type","tool").put("id","t").put("turn","q").put("name","terminal")
             .put("state","done").put("seq",4).put("ts",4).put("chat",MAIN_CHAT))
         eventually { repo.tools.value.size == 1 }
@@ -116,7 +117,7 @@ class DeliverySocketTest {
         val delete = scope.async { repo.forget(listOf("r"), shown.seqs) }
         val confirmed = next("forget")
         assertEquals(seqs.toString(), confirmed.getJSONArray("confirm").toString())
-        send(JSONObject().put("type","forgotten").put("seqs",seqs).put("seq",9))
+        send(JSONObject().put("type","forgotten").put("seqs",seqs).put("ids",JSONArray(listOf("q","r","t",long))).put("seq",9))
         send(result(confirmed, "ok"))
         assertEquals("ok", runBlocking { delete.await() }.result)
         eventually { repo.messages.value.map { it.remoteId } == listOf("a") && repo.tools.value.isEmpty() }

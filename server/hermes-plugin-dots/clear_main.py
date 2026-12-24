@@ -1,12 +1,16 @@
 """Clear only the paired Menaka owner's main conversation."""
-import sqlite3
-import time
-import re
 from contextlib import closing
 import json
+import logging
+from pathlib import Path
+import re
+import sqlite3
+import time
+import uuid
 from . import topic_memory
 
 KEY = "agent:main:dots:dm:owner"
+log = logging.getLogger(__name__)
 
 
 def clear_main(runner, home, history, frame):
@@ -102,29 +106,43 @@ def _roots(db):
 
 
 def exchange(db, roots, ids):
-    """Every owner event in the exchanges containing ``ids``. None for a missing or unsupported message."""
+    """The exchanges containing ``ids``: their requests, every event in them, and each event's request.
+
+    None when a message is missing, shared, or can't be matched to what Hermes stored. Never guess:
+    a wrong match would delete something else, or leave this behind while saying it's gone.
+    """
     events = [json.loads(data) for data, in db.execute("SELECT data FROM events WHERE chat='owner' ORDER BY seq")]
-    owner, current = {}, None
+    owner, unclear, latest, joined = {}, set(), None, []
     for event in events:
-        ident = event.get("id")
+        ident, text = event.get("id"), event.get("text") or event.get("transcript") or ""
         known = event.get("exchange") or event.get("turn")
-        known = owner.get(known, known)  # A follow-up can have its own reply inside the turn it joined.
-        if event.get("role") != "user" or event.get("type") != "message":
-            # Tickets from before ``exchange`` was recorded follow the request they answered.
-            owner[ident] = known or (current if event.get("ticket") else None) or ident
+        owner[ident] = owner.get(known, known) or ident  # A follow-up can have its own reply in the turn it joined.
+        if event.get("type") != "message":
             continue
-        # So do follow-ups from then. They joined the running turn and have no row of their own.
-        joined = (current in roots and ident not in roots and not (event.get("text") or "").startswith("/")
-                  and event.get("kind") in (None, "text", "voice", "file") and not event.get("control"))
-        owner[ident] = known or (current if joined else ident)
-        current = owner[ident]
+        if event.get("role") == "user":
+            if owner[ident] in roots:
+                if owner[ident] != latest:
+                    latest, joined = owner[ident], None
+            elif not text.startswith("/") and not event.get("control"):
+                # Before ``exchange`` was recorded, only its own row shows which turn a follow-up joined.
+                if joined is None:
+                    joined = [content or "" for row in _context_rows(db, roots, {latest}, []) for content, in db.execute(
+                        "SELECT content FROM agent.messages WHERE id=? AND role='user' AND platform_message_id IS NULL", (row,))]
+                if text.strip() and any(text.strip() in content for content in joined or ()):
+                    owner[ident] = latest
+                else:
+                    unclear.add(ident)
+        elif text and owner[ident] == ident and (event.get("ticket") or event.get("audio_call") or db.execute(
+                f"SELECT 1 {_OWNER_ROWS} AND m.role='assistant' AND m.platform_message_id IS NULL AND m.content=?",
+                (KEY, text)).fetchone()):
+            unclear.add(ident)
     if any(ident not in owner for ident in ids):
         return None
     wanted = {owner[ident] for ident in ids}
     found = [event for event in events if owner[event.get("id")] in wanted]
-    # A room belongs to other people too. A call's transcript has no link to its summary.
-    return None if any(event.get("room") or event.get("speaker") or event.get("audio_call")
-                       for event in found) else (wanted, found)
+    if any(event.get("room") or event.get("speaker") or event.get("id") in unclear for event in found) or wanted & unclear:
+        return None
+    return wanted, found, owner
 
 
 def _context_rows(db, roots, wanted, found):
@@ -149,115 +167,170 @@ def _context_rows(db, roots, wanted, found):
     return rows
 
 
-def _unquote(db, roots, found):
-    """Take copies of the forgotten messages out of later ones, keeping her own words there."""
-    ids = {event.get("id") for event in found}
-    texts = [" ".join((event.get("text") or event.get("transcript") or "").split()) for event in found]
-
-    def replace(rows, old, new):
-        # Rows holding attachments store their text as JSON.
-        for a, b in {(old, new), *((json.dumps(old, ensure_ascii=x)[1:-1], json.dumps(new, ensure_ascii=x)[1:-1])
-                                    for x in (True, False))}:
-            db.executemany("UPDATE agent.messages SET content=replace(content,?,?), api_content=replace(api_content,?,?) "
-                           "WHERE id=? AND (instr(content,?) OR instr(api_content,?))",
-                           [(a, b, a, b, row, a, a) for row in rows])
-
+def _unquote(db, roots, found, owner):
+    """Take copies of the forgotten messages out of later ones, keeping her own words. Returns the changed events."""
+    ids, changed = {event.get("id") for event in found}, []
     for data, in db.execute("SELECT data FROM events WHERE chat='owner'").fetchall():
         event = json.loads(data)
         text = event.get("text") or ""
-        if event.get("id") in ids or event.get("role") != "user" or not text.startswith("> "):
+        if event.get("id") in ids or event.get("reply_to") not in ids or event.get("role") != "user":
             continue
-        quote, _, rest = text.partition("\n\n")
-        shown = quote[2:].rstrip("…")
-        linked = event.get("reply_to")
-        if linked in ids or not linked and shown and any(source.startswith(shown) for source in texts):
-            replace(_context_rows(db, roots, {event.get("exchange") or event["id"]}, []), text, rest)
-            event.update(text=rest)
-            event.pop("reply_to", None)
-            db.execute("UPDATE events SET data=? WHERE seq=?", (json.dumps(event, ensure_ascii=False), event["seq"]))
+        event.pop("reply_to")
+        event["text"] = unquoted(text)
+        db.execute("UPDATE events SET data=? WHERE seq=?", (json.dumps(event, ensure_ascii=False), event["seq"]))
+        changed.append(event)
+        rows = _context_rows(db, roots, {owner[event["id"]]}, [])
+        # Rows holding attachments store their text as JSON.
+        for a, b in {(text, event["text"]), *((json.dumps(text, ensure_ascii=x)[1:-1], json.dumps(event["text"], ensure_ascii=x)[1:-1])
+                                              for x in (True, False))}:
+            if a != b:
+                db.executemany("UPDATE agent.messages SET content=replace(content,?,?), api_content=replace(api_content,?,?) "
+                               "WHERE id=?", [(a, b, a, b, row) for row in rows])
+        _rewrite_requests(db, text, lambda value: value.replace(text, event["text"]))
     for event in found:
-        # Her next few requests carried a release announcement for reference.
+        # Her next few requests carried a release announcement for reference, perhaps with earlier wording.
         row = db.execute("SELECT facts FROM release_receipts WHERE id=?", (event.get("id"),)).fetchone()
         if row and row[0]:
-            copy = ', "already_announced_for_reference_only": ' + json.dumps(dict(facts=row[0], sent=event["text"]))
-            replace([r for r, in db.execute(f"SELECT m.id {_OWNER_ROWS}", (KEY,))], copy, "")
+            copy = re.compile(re.escape(', "already_announced_for_reference_only": {"facts": ' + json.dumps(row[0]))
+                              + r', "sent": "(?:[^"\\]|\\.)*"}')
+            for mid, content, api in db.execute(f"SELECT m.id, m.content, m.api_content {_OWNER_ROWS} AND m.role='user'", (KEY,)).fetchall():
+                new = [value and copy.sub("", value) for value in (content, api)]
+                if new != [content, api]:
+                    db.execute("UPDATE agent.messages SET content=?, api_content=? WHERE id=?", (*new, mid))
+            _rewrite_requests(db, "already_announced_for_reference_only", lambda value: copy.sub("", value))
+    return changed
 
 
-def _owned_files(home, db, found):
-    """Stored copies of these attachments, plus Hermes' cached duplicates. None if a folder isn't safe."""
-    platform = home / "platforms" / "dots"
-    paths, sizes = [], {}
+def unquoted(text):
+    """The app puts a quoted message above her own words, for Hermes and older clients."""
+    return text.partition("\n\n")[2] if text.startswith("> ") else text
+
+
+_ADMITTED = """FROM agent.session_admissions WHERE target_session_id IN (
+               SELECT id FROM agent.sessions WHERE source='dots' AND session_key=? AND chat_id='owner')"""
+
+
+def _busy(db, turns):
+    """Work that could still write, or answer, after the messages have gone."""
+    marks = ",".join("?" * len(turns))
+    if db.execute(f"SELECT 1 {_ADMITTED} AND status IN ('queued','started')", (KEY,)).fetchone():
+        return True
+    for table, column in (("compression_locks", "session_id"), ("session_turn_leases", "conversation_id")):
+        if db.execute(f"SELECT 1 FROM agent.{table} WHERE expires_at>? AND {column} IN (SELECT id FROM agent.sessions "
+                      "WHERE source='dots' AND session_key=? AND chat_id='owner')", (time.time(), KEY)).fetchone():
+            return True
+    return _has(db, "work_jobs") and db.execute(
+        f"""SELECT 1 FROM work_jobs WHERE turn IN ({marks}) AND return_session IS NOT NULL
+            AND state IN ('pending','ready') AND created>?""", (*turns, time.time() - 86400)).fetchone() is not None
+
+
+def _has(db, table, schema="main"):
+    return db.execute(f"SELECT 1 FROM {schema}.sqlite_master WHERE name=?", (table,)).fetchone() is not None
+
+
+def _map(value, change):
+    if isinstance(value, dict):
+        return {key: _map(item, change) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_map(item, change) for item in value]
+    return change(value) if isinstance(value, str) else value
+
+
+def _rewrite_requests(db, text, change):
+    """Hermes also keeps each finished request as it was sent."""
+    for admission, payload in db.execute(f"SELECT admission_id, payload_json {_ADMITTED} AND status='terminal'", (KEY,)).fetchall():
+        if text in payload or json.dumps(text, ensure_ascii=False)[1:-1] in payload:
+            db.execute("UPDATE agent.session_admissions SET payload_json=? WHERE admission_id=?",
+                       (json.dumps(_map(json.loads(payload), change), ensure_ascii=False), admission))
+
+
+def _retire(db, home, requests, replies):
+    """Drop Hermes' own copies of these requests, results and replies, keeping the ids that stop a repeat.
+
+    Returns the attachments they held: paths in its cache, and references to its shared store.
+    """
+    paths, shared = set(), []
+
+    def note(value):
+        if value.startswith(str(home)) and len(value) < 1000 and Path(value).parent.parent == home / "cache":
+            paths.add(Path(value))
+        return value
+
+    for request in requests:
+        for admission, payload in db.execute(f"SELECT admission_id, payload_json {_ADMITTED} AND request_id=? AND status='terminal'",
+                                             (KEY, request)).fetchall():
+            payload = json.loads(payload)
+            shared.extend((payload.get("native_text_v1") or {}).get("media") or [])
+            _map(payload, note)
+            db.execute("UPDATE agent.session_admissions SET payload_json='{}' WHERE admission_id=?", (admission,))
+            db.execute("DELETE FROM agent.state_meta WHERE key=?", ("gateway.admission.result.v1." + admission,))
+    if _has(db, "delivery_obligations", "agent"):
+        db.executemany("UPDATE agent.delivery_obligations SET content='' WHERE session_key=? AND content=?",
+                       [(KEY, text) for text in replies])
+    return paths, shared
+
+
+def _owned_files(home, found):
+    """The app's stored copies of these attachments. None if a folder isn't safe."""
+    paths = set()
     for event in found:
         for field, folder in (("audio", "voice"), ("file", "files")):
             name = event.get(field)
             if not name or not re.fullmatch(r"[0-9a-f]{32}(?:[.][^/]*)?", name) or name[:32] != event.get("id"):
                 continue
-            path = platform / folder / name
+            path = home / "platforms" / "dots" / folder / name
             if path.parent.resolve() != path.parent:
                 return None
-            if path.is_file() and not path.is_symlink():
-                paths.append(path)
-                if field == "file" and event.get("role") == "user":
-                    sizes.setdefault(path.stat().st_size, set()).add(path.read_bytes())
-    # The same picture may have been sent twice. Leave the copy another message still uses.
-    gone = {event["seq"] for event in found}
-    for seq, name in db.execute("SELECT seq, json_extract(data,'$.file') FROM events WHERE json_extract(data,'$.file') IS NOT NULL"):
-        path = platform / "files" / name
-        if seq not in gone and path.is_file() and path.stat().st_size in sizes:
-            sizes[path.stat().st_size].discard(path.read_bytes())
-    for folder in ("images", "documents", "videos", "audio"):
-        directory = home / "cache" / folder
-        if directory.is_dir() and directory.resolve() == directory:
-            paths.extend(path for path in directory.iterdir() if path.is_file() and not path.is_symlink()
-                         and path.stat().st_size in sizes and path.read_bytes() in sizes[path.stat().st_size])
+            paths.add(path)
     return paths
 
 
 def forget(runner, home, history, ids, confirm=None):
     """Preview, then remove, whole exchanges from chat, search and Menaka's working context.
 
-    Returns the result, every affected sequence and how many of those are messages.
-    ``confirm`` is the exact list of sequences she was shown. Saved notes, reminders and earlier
-    summaries stay. Call only while the owner conversation is idle, without yielding to the event loop.
+    Returns the result, every affected sequence, how many of those are messages, and surviving
+    messages that quoted them. ``confirm`` is the exact list of sequences she was shown. Saved notes,
+    reminders and earlier summaries stay. Call only while the owner conversation is idle, without
+    yielding to the event loop.
     """
     if (not isinstance(ids, list) or not 1 <= len(ids) <= 50
             or not all(isinstance(i, str) and 0 < len(i) <= 128 for i in ids)):
-        return "invalid", [], 0
+        return "invalid", [], 0, []
     if runner._is_session_running(KEY):
-        return "busy", [], 0
+        return "busy", [], 0, []
     store = runner._session_db
     if store is None or store.scope.profile_dir != home:
-        return "unavailable", [], 0
+        return "unavailable", [], 0, []
+    trash = home / "platforms" / "dots" / "forgotten"
+    moved = []
     # One transaction over both databases, so chat and context can't disagree.
     with closing(sqlite3.connect(history.path, timeout=2, isolation_level=None, uri=True)) as db:
-        db.execute("ATTACH DATABASE ? AS agent", ((home / "state.db").as_uri() + "?mode=rw",))
-        db.execute("BEGIN IMMEDIATE")
         try:
+            db.execute("ATTACH DATABASE ? AS agent", ((home / "state.db").as_uri() + "?mode=rw",))
+            db.execute("BEGIN" if confirm is None else "BEGIN IMMEDIATE")
             roots = _roots(db)
             match = exchange(db, roots, ids)
             if match is None:
-                return "unsupported", [], 0
-            wanted, found = match
+                return "unsupported", [], 0, []
+            wanted, found, owner = match
             seqs = [event["seq"] for event in found]
             count = sum(event.get("type") == "message" for event in found)
-            turns = [*wanted, *("resume:" + ident for ident in wanted)]
-            marks = ",".join("?" * len(turns))
-            jobs = db.execute("SELECT 1 FROM main.sqlite_master WHERE name='work_jobs'").fetchone()
-            # Its private lookup would answer a request that no longer exists.
-            if jobs and db.execute(
-                    f"""SELECT 1 FROM work_jobs WHERE turn IN ({marks}) AND return_session IS NOT NULL
-                        AND state IN ('pending','ready') AND created>?""", (*turns, time.time() - 86400)).fetchone():
-                return "busy", [], 0
+            if _busy(db, [*wanted, *("resume:" + ident for ident in wanted)]):
+                return "busy", [], 0, []
             if confirm is None:
-                return "preview", seqs, count
+                return "preview", seqs, count, []
             if confirm != seqs:
-                return "changed", seqs, count
-            files = _owned_files(home, db, found)
+                return "changed", seqs, count, []
+            files = _owned_files(home, found)
             if files is None:
-                return "protected", [], 0
+                return "protected", [], 0, []
             runner._evict_cached_agent(KEY, commit_memory=False)
-            _unquote(db, roots, found)
+            changed = _unquote(db, roots, found, owner)
             rows = [(row,) for row in _context_rows(db, roots, wanted, found)]
+            gone = [db.execute("SELECT role, content, platform_message_id FROM agent.messages WHERE id=?", row).fetchone() for row in rows]
+            cached, shared = _retire(db, home, {event["id"] for event in found} | {mid for _, _, mid in gone if mid},
+                                     {text for role, text, _ in gone if role == "assistant" and text}
+                                     | {event["text"] for event in found if event.get("role") == "agent" and event.get("text")})
             # Hermes shows inactive rows beside a search result, so hiding them isn't enough.
             db.executemany("DELETE FROM agent.messages WHERE id=?", rows)
             # The model keeps its own copy. Every owner session starts again from the remaining chat.
@@ -266,15 +339,31 @@ def forget(runner, home, history, ids, confirm=None):
                           model_config=CASE WHEN json_valid(model_config) THEN json_remove(model_config,'$.codex_thread_id')
                                        ELSE model_config END
                           WHERE source='dots' AND session_key=? AND chat_id='owner'""", (KEY,))
-            if jobs:
-                db.execute(f"UPDATE work_jobs SET state='cancelled',return_session=NULL WHERE turn IN ({marks}) "
-                           "AND state='unconfirmed'", turns)
             boundary = history.forget(db, found)
-            for path in files:
-                path.unlink(missing_ok=True)
+            # Set the files aside first. They come back if anything fails before the commit.
+            trash.mkdir(mode=0o700, exist_ok=True)
+            for path in files | cached:
+                if path.is_file() and not path.is_symlink():
+                    moved.append((path.rename(trash / uuid.uuid4().hex), path))
             db.execute("COMMIT")
+        except BaseException as exc:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            for aside, path in moved:
+                aside.rename(path)
+            if isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc):
+                return "busy", [], 0, []
+            raise
         finally:
             if db.in_transaction:
                 db.execute("ROLLBACK")
     history.seq = boundary
-    return "ok", seqs, count
+    for path in trash.iterdir():
+        path.unlink(missing_ok=True)
+    if shared:
+        from gateway.session_ingress_media import release_unheld_media
+        try:
+            release_unheld_media(store, shared)
+        except Exception as exc:  # The messages have gone. Hermes' own cleanup can still collect this.
+            log.warning("Could not release a cached attachment (%s)", type(exc).__name__)
+    return "ok", seqs, count, changed

@@ -104,12 +104,15 @@ test("Edited appears only on finalized agent edits, including reconnect patches"
 test("forgotten messages leave an open browser live and after a reconnect", async t => {
   const { page, emit } = await openChat(t, [
     message(1, "Plum question", { role: "user" }), message(2, "Plum answer"), message(3, "Pear"), message(4, "Fig"),
+    message(5, "> Plum answer\n\nThanks", { role: "user", reply_to: "2" }),
   ]);
   await page.getByText("Plum answer", { exact: true }).waitFor();
-  await emit({ type: "forgotten", seqs: [1, 2], seq: 5 });
-  await page.getByText("Plum answer", { exact: true }).waitFor({ state: "detached" });
+  await emit({ type: "forgotten", seqs: [1, 2], ids: ["1", "2"], seq: 6 });
+  await emit(message(5, "Thanks", { role: "user" }));
+  await page.getByText("Plum answer").waitFor({ state: "detached" });
+  await page.getByText("Thanks", { exact: true }).waitFor();
   assert.equal(await page.getByText("Plum question", { exact: true }).count(), 0);
-  await emit({ type: "welcome", reset: false, history: [], forgotten: [1, 2, 3, 5] });
+  await emit({ type: "welcome", reset: false, history: [], forgotten: [1, 2, 3, 6], forgotten_ids: ["1", "2", "3"] });
   await page.getByText("Pear", { exact: true }).waitFor({ state: "detached" });
   assert.equal(await page.getByText("Fig", { exact: true }).count(), 1);
 });

@@ -174,7 +174,7 @@ def _forget(home, store, db, runner, src, other):
     path = home / "forget.db"
     hist = _History(path)
     names = "plum late_reply plum_reply followup pear pear_reply fig fig_reply bell room photo1 photo2 photos_reply late quote " \
-            "quote_reply call old_ticket release after".split()
+            "quote_reply call old_ticket release after ticket lost".split()
     ids = {name: f"{i:032x}" for i, name in enumerate(names, 1)}
     folder = home / "platforms" / "dots"
     for name in ("voice", "files"):
@@ -197,7 +197,9 @@ def _forget(home, store, db, runner, src, other):
             event("plum_reply", "agent", "Quince answer", turn=ids["plum"]),
             event("followup", "user", "And the quince jam?"),
             event("late_reply", "agent", "Quince jam too", turn=ids["followup"]),
-            event("old_ticket", "agent", "Quince ticket", ticket=True, reminder=True)]
+            event("ticket", "agent", "Quince ticket", ticket=True, reminder=True, exchange=ids["plum"])]
+    # These came before their exchange was recorded, so there is nothing to prove what they belong to.
+    unknown = [event("old_ticket", "agent", "Old ticket", ticket=True, reminder=True), event("lost", "user", "Lost message")]
     row("user", "Quince secret", "plum")
     row("assistant", "Quince partial")
     row("tool", "Quince tool output", tool_call_id="call-1")
@@ -235,9 +237,11 @@ def _forget(home, store, db, runner, src, other):
         with sqlite3.connect(home / "state.db") as state:
             return [r[0] for r in state.execute("SELECT content FROM messages WHERE session_id=? ORDER BY id", (session,))]
 
-    ws, web = object(), object()
+    ws, web, legacy = object(), object(), AsyncMock()
     team = NS(epoch=0)
-    adapter = NS(_history=hist, _agent_name="Menaka", _clients={ws: {"web": None}, web: {"web": "session"}},
+    adapter = NS(_history=hist, _agent_name="Menaka", _clients={
+        ws: {"web": None, "hello": True, "forget": True}, web: {"web": "session", "hello": True, "forget": True},
+        legacy: {"web": None, "hello": True}},
                  _push=AsyncMock(), _owner_busy=Mock(return_value=False), heartbeat_schedule=NS(team=team))
 
     def send(chosen, confirm=None, client=ws):
@@ -260,29 +264,97 @@ def _forget(home, store, db, runner, src, other):
     assert send([ids["plum"]])[0] == "busy"
     adapter._owner_busy.return_value = False
     # Any part of the exchange selects all of it, including the follow-up and ticket.
-    for name in ("plum", "plum_reply", "followup", "late_reply", "old_ticket"):
+    for name in ("plum", "plum_reply", "followup", "late_reply", "ticket"):
         assert send([ids[name]]) == ("preview", plum, 5), send([ids[name]])
+    for name in ("old_ticket", "lost"):
+        assert send([ids[name]])[0] == "unsupported"
     assert send([ids["bell"]]) == ("preview", [bell], 1)
     assert send([ids["plum"]], plum[:-1]) == ("changed", plum, 5)
     job = "INSERT INTO work_jobs VALUES ('job',?,?,?,?)"
     hist._db.execute(job, ("resume:" + ids["plum"], sid, "pending", time.time()))
     assert send([ids["plum"]], plum)[0] == "busy"
+    hist._db.execute("DELETE FROM work_jobs")
+
+    def state(sql, *args):
+        with sqlite3.connect(home / "state.db") as con:
+            return con.execute(sql, args).fetchall()
+
+    def admit(name, payload, status="terminal"):
+        state("""INSERT INTO session_admissions(admission_id,request_id,principal_id,target_session_id,lineage_json,payload_json,
+                 payload_digest,intent,status) VALUES (?,?,'owner',?,'[]',?,'digest','queue',?)""",
+              "adm-" + name, ids[name], sid, json.dumps(payload, ensure_ascii=False), status)
+
+    # A queued message, a compaction or a turn that is still settling could write the text back.
+    admit("pear", {}, "queued")
+    assert send([ids["plum"]], plum)[0] == "busy"
+    state("DELETE FROM session_admissions")
+    for table, column in (("compression_locks", "session_id"), ("session_turn_leases", "conversation_id")):
+        state(f"INSERT INTO {table}({column},holder,acquired_at,expires_at) VALUES (?,'x',0,?)", sid, time.time() + 60)
+        assert send([ids["plum"]], plum)[0] == "busy"
+        state(f"DELETE FROM {table}")
+    with sqlite3.connect(home / "state.db") as locked:
+        locked.execute("BEGIN IMMEDIATE")
+        assert send([ids["plum"]])[0] == "preview" and send([ids["plum"]], plum)[0] == "busy"
+        locked.rollback()
+    # Hermes' own copies of the request, its result and the delivered reply.
+    admit("plum", {"native_text_v1": {"event": {"text": "Quince secret"}}})
+    admit("quote", {"native_text_v1": {"event": {"text": "> Quince answer\n\nThanks, noted"}}})
+    state("INSERT INTO state_meta(key,value) VALUES ('gateway.admission.result.v1.adm-plum','Quince answer')")
+    state("""CREATE TABLE IF NOT EXISTS delivery_obligations(obligation_id TEXT, session_key TEXT, platform TEXT, chat_id TEXT,
+             content TEXT, state TEXT, created_at REAL, updated_at REAL)""")
+    state("""INSERT INTO delivery_obligations(obligation_id,session_key,platform,chat_id,content,state,created_at,updated_at)
+             VALUES ('o',?,'dots','owner','Quince answer','delivered',0,0)""", KEY)
+    hist._db.execute(job, (ids["plum"], sid, "pending", time.time()))
     # An uncertain launch never returns, so it can't hold this up.
     hist._db.execute("UPDATE work_jobs SET state='unconfirmed'")
     # A failure part way through leaves everything in place.
     with patch.object(type(hist), "forget", side_effect=OSError):
         assert send([ids["plum"]], plum)[0] == "failed"
+    with patch("pathlib.Path.mkdir"), patch("pathlib.Path.rename", side_effect=OSError):
+        assert send([ids["plum"]], plum)[0] == "failed"
+    history_forget = type(hist).forget
+
+    def no_commit(self, db, events):
+        # Reject the commit itself, after the files have been set aside.
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA defer_foreign_keys=ON")
+        boundary = history_forget(self, db, events)
+        db.execute("CREATE TABLE parent(id INTEGER PRIMARY KEY)")
+        db.execute("CREATE TABLE child(id REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)")
+        db.execute("INSERT INTO child VALUES (1)")
+        return boundary
+
+    connect = sqlite3.connect
+
+    def strict(*args, **kwargs):
+        con = connect(*args, **kwargs)
+        con.execute("PRAGMA foreign_keys=ON")
+        return con
+
+    with patch("sqlite3.connect", strict), patch.object(type(hist), "forget", no_commit):
+        assert send([ids["plum"]], plum)[0] == "failed"
+    assert attached.read_bytes() == b"mock"
     (folder / "voice").rename(folder / "elsewhere")
     (folder / "voice").symlink_to(folder / "elsewhere")
     assert send([ids["plum"]], plum)[0] == "protected"
     (folder / "voice").unlink()
     (folder / "elsewhere").rename(folder / "voice")
-    assert rows() == before and attached.exists() and team.epoch == 0 and not hist.forgotten()
+    assert rows() == before and attached.exists() and team.epoch == 0 and not hist.forgotten()["forgotten"]
     assert db.sessions.get(sid).model_config["codex_thread_id"] == "old"
 
     seq = hist.seq
     assert send([ids["followup"]], plum) == ("ok", plum, 5)
-    assert adapter._push.await_args_list[0].args == ({"type": "forgotten", "seqs": plum, "seq": seq + 1},)
+    pushed = [call.args[0] for call in adapter._push.await_args_list]
+    assert pushed[0]["type"] == "forgotten" and pushed[0]["seqs"] == plum and pushed[0]["seq"] == seq + 1
+    assert set(pushed[0]["ids"]) == {"tool-1", *(ids[n] for n in ("plum", "plum_reply", "followup", "late_reply", "ticket"))}
+    assert pushed[1] == hist.get(ids["quote"]) and pushed[1]["text"] == "Thanks, noted"
+    # An app that can't remove messages itself reconnects and starts its page again.
+    legacy.close.assert_awaited_once()
+    for table, column in (("session_admissions", "payload_json"), ("state_meta", "value"), ("delivery_obligations", "content")):
+        assert not state(f"SELECT 1 FROM {table} WHERE {column} LIKE '%uince%'"), table
+    assert state("SELECT count(*) FROM session_admissions") == [(2,)]
+    assert hist.unquoted({"reply_to": ids["plum_reply"]}, "> Quince answer\n\nLater") == "Later"
+    assert hist.unquoted({"reply_to": ids["pear_reply"]}, "> Pear answer\n\nLater").startswith("> ")
     assert hist.seq == seq + 1  # Reminders and check-ins drop what they read before this.
     left = rows()
     # Only its own exchange goes. Nothing remains in the rows, active or not.
@@ -305,10 +377,10 @@ def _forget(home, store, db, runner, src, other):
     assert hist._db.execute("SELECT state,return_session FROM work_jobs").fetchall() == [("cancelled", None)]
     assert hist._db.execute("SELECT body FROM decisions").fetchall() == [("Pear",)]
     rest = [json.loads(r[0])["seq"] for r in hist._db.execute("SELECT data FROM events ORDER BY seq")]
-    assert rest == [*pear, bell, *fig, *quote]
-    assert hist.forgotten() == [*plum, seq + 1] and send([ids["plum"]])[0] == "unsupported"
+    assert rest == [*pear, *unknown, bell, *fig, *quote]
+    assert hist.forgotten()["forgotten"] == [*plum, seq + 1] and send([ids["plum"]])[0] == "unsupported"
 
-    # Albums are known to Hermes by their last photo. Its cached copies go too, unless another message has the same one.
+    # Albums are known to Hermes by their last photo. The copies Hermes made for them go too, and only those.
     cache = home / "cache" / "images"
     cache.mkdir(parents=True, exist_ok=True)
     (folder / "files" / "original.jpg").write_bytes(b"not ours")
@@ -318,13 +390,15 @@ def _forget(home, store, db, runner, src, other):
     (cache / "unrelated.jpg").write_bytes(b"six")
     album = [event(name, "user", "", kind="file", file=ids[name] + ".jpg", exchange=ids["photo2"]) for name in ("photo1", "photo2")]
     row("user", "Two photos", "photo2")
+    admit("photo2", {"native_text_v1": {"event": {"media_urls": [str(cache / "photo1.jpg"), str(cache / "photo2.jpg"),
+                                                                 str(folder / "files" / "original.jpg")]}}})
     album.append(event("photos_reply", "agent", "Nice photos", turn=ids["photo2"]))
     row("assistant", "Nice photos")
     event("after", "user", "", kind="file", file=ids["after"] + ".jpg")
     row("user", "One photo", "after")
     assert send([ids["photo1"]], album) == ("ok", album, 3)
     assert "Two photos" not in rows() and "Nice photos" not in rows() and "One photo" in rows()
-    assert sorted(p.name for p in cache.iterdir()) == ["after.jpg", "photo2.jpg", "unrelated.jpg"]
+    assert sorted(p.name for p in cache.iterdir()) == ["after.jpg", "unrelated.jpg"]
     assert sorted(p.name for p in (folder / "files").iterdir()) == [ids["after"] + ".jpg", "original.jpg"]
 
     # A release announcement is repeated to Menaka for reference with her next requests.
@@ -335,8 +409,11 @@ def _forget(home, store, db, runner, src, other):
     context = ticket_context(NS(_history=hist, reminders=None, _rooms={}), late)
     assert "Bell facts" in context
     row("user", context + "\n\nWhich bell?", "late")
+    admit("late", {"native_text_v1": {"event": {"channel_context": context}}})
+    hist.update(ids["release"], text="The bell is newer")  # A later correction leaves the first wording there.
     assert send([ids["release"]], [said]) == ("ok", [said], 1)
     assert "Which bell?" in rows()[-1] and "Bell facts" not in repr(rows()) and "bell is new" not in repr(rows())
+    assert not state("SELECT 1 FROM session_admissions WHERE payload_json LIKE '%Bell facts%'")
     json.loads(rows()[-1].partition("display these references. ")[2].partition("\n\n")[0])
 
     # Shared rooms belong to other people too. Calls keep their transcript elsewhere.
@@ -344,8 +421,8 @@ def _forget(home, store, db, runner, src, other):
     event("call", "agent", "Audio call", audio_call={"duration_s": 5})
     assert send([ids["room"]])[0] == send([ids["call"]])[0] == "unsupported"
     # Numbers are never handed out again, even after a restart, and a long-offline phone gets all of them.
-    hist._db.executemany("INSERT INTO forgotten VALUES (?)", [(n,) for n in range(1000, 4000)])
-    assert plum[0] in hist.forgotten()
+    hist._db.executemany("INSERT INTO forgotten(seq) VALUES (?)", [(n,) for n in range(1000, 4000)])
+    assert plum[0] in hist.forgotten()["forgotten"]
     tail = event("tail", "user", "Last")
     db.messages.append(sid, NewMessage(role="user", content="Last", platform_message_id="tail"))
     assert send(["tail"], [tail]) == ("ok", [tail], 1)

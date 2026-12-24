@@ -39,7 +39,7 @@ internal object GatewayProtocol {
     /** [lang] : langue de l'app (celle du téléphone), pour les textes que le plugin rédige lui-même (push, outils). */
     fun hello(lastSeq: Long, foreground: Boolean, pushToken: String?, lang: String = Locale.getDefault().language): String = JSONObject()
         .put("type", "hello").put("last_seq", lastSeq).put("foreground", foreground).put("lang", lang)
-        .put("reactions", true)
+        .put("reactions", true).put("forget", true)
         .apply { if (pushToken != null) put("push_token", pushToken) }
         .toString()
 

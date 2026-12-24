@@ -519,7 +519,7 @@ class _History:
         self._db.execute("CREATE TABLE IF NOT EXISTS main_reset (id INTEGER PRIMARY KEY, seq INTEGER NOT NULL)")
         self.reset_seq = self._db.execute("SELECT COALESCE(MAX(seq),0) FROM main_reset").fetchone()[0]
         # Never reuse a forgotten number. Phones keep hiding it, including after an offline spell.
-        self._db.execute("CREATE TABLE IF NOT EXISTS forgotten (seq INTEGER PRIMARY KEY)")
+        self._db.execute("CREATE TABLE IF NOT EXISTS forgotten (seq INTEGER PRIMARY KEY, id TEXT)")
         last = self._db.execute("SELECT COALESCE(MAX(seq),0) FROM forgotten").fetchone()[0]
         self.seq = max(self.seq, self.reset_seq, last)
         # Keep receipts across restarts and history clears, without retaining the message body.
@@ -709,23 +709,41 @@ class _History:
             raise
         self.seq = self.reset_seq = boundary
 
-    def forgotten(self) -> list[int]:
-        """Every forgotten number since the last full clear, for a phone that was offline."""
-        return [row[0] for row in self._db.execute("SELECT seq FROM forgotten WHERE seq>? ORDER BY seq", (self.reset_seq,))]
+    def forgotten(self) -> dict[str, list]:
+        """Everything forgotten since the last full clear, for a phone that was offline."""
+        rows = self._db.execute("SELECT seq,id FROM forgotten WHERE seq>? ORDER BY seq", (self.reset_seq,)).fetchall()
+        return {"forgotten": [seq for seq, _ in rows], "forgotten_ids": [ident for _, ident in rows if ident]}
+
+    def unquoted(self, frame: dict[str, Any], text: str) -> str:
+        """A phone or browser may still quote a message that has since been forgotten."""
+        from .clear_main import unquoted
+        gone = self._db.execute("SELECT 1 FROM forgotten WHERE id=?", (str(frame.get("reply_to") or ""),)).fetchone()
+        return unquoted(text) or text if gone else text
 
     def forget(self, db, events) -> int:
-        """Delete these events, with any private draft or plan made from their text, in ``db``'s transaction."""
+        """Delete these events, with any private work made from their text, in ``db``'s transaction."""
         from .heartbeat import key
-        sources = [("chat:" + key(event["id"]),) for event in events if event.get("id")]
-        db.executemany("INSERT OR IGNORE INTO forgotten VALUES (?)", [(event["seq"],) for event in events])
+
+        def has(table):
+            return db.execute("SELECT 1 FROM main.sqlite_master WHERE name=?", (table,)).fetchone()
+
+        ids = [event["id"] for event in events if event.get("id")]
+        sources = ["chat:" + key(ident) for ident in ids]
+        if has("work_jobs"):
+            turns = [*ids, *("resume:" + ident for ident in ids), *sources]
+            marks = ",".join("?" * len(turns))
+            sources += ["worker:" + job for job, in db.execute(f"SELECT id FROM work_jobs WHERE turn IN ({marks})", turns)]
+            db.execute(f"""UPDATE work_jobs SET state='cancelled',return_session=NULL WHERE turn IN ({marks})
+                           AND state IN ('unconfirmed','pending','ready')""", turns)
+        db.executemany("INSERT OR IGNORE INTO forgotten VALUES (?,?)", [(event["seq"], event.get("id")) for event in events])
         db.executemany("DELETE FROM events WHERE seq=?", [(event["seq"],) for event in events])
         for table, change in (("preparations", "UPDATE preparations SET title='',body=''"),
                               ("planned", "UPDATE planned SET task=''"), ("decisions", "DELETE FROM decisions")):
-            if db.execute("SELECT 1 FROM main.sqlite_master WHERE name=?", (table,)).fetchone():
-                db.executemany(change + " WHERE source=?", sources)
+            if has(table):
+                db.executemany(change + " WHERE source=?", [(source,) for source in sources])
         # Background work drops what it read before the sequence moved.
         boundary = self.seq + 1
-        db.execute("INSERT INTO forgotten VALUES (?)", (boundary,))
+        db.execute("INSERT INTO forgotten VALUES (?,NULL)", (boundary,))
         return boundary
 
     def delete_chat(self, chat: str) -> None:
@@ -1549,7 +1567,10 @@ class DotsAdapter(BasePlatformAdapter):
             if frame.get("push_token") and self._clients[ws].get("web") is None:
                 self._push_sender.register(str(frame["push_token"]))
             last_seq = int(frame.get("last_seq") or 0)
-            if last_seq > 0 and self._history.reset_seq <= last_seq <= self._history.seq:
+            self._clients[ws]["forget"] = frame.get("forget") is True
+            # An app from before this existed can only drop messages by starting its page again.
+            stale = not self._clients[ws]["forget"] and last_seq < (self._history.forgotten()["forgotten"] or [0])[-1]
+            if last_seq > 0 and not stale and self._history.reset_seq <= last_seq <= self._history.seq:
                 history, reset = self._history.since(last_seq)
                 has_more = reset
             else:
@@ -1565,7 +1586,7 @@ class DotsAdapter(BasePlatformAdapter):
                 "type": "welcome", "agent": self._agent_name, "agent_id": self._agent_id, "seq": self._history.seq, "activity": activities.get(OWNER, "idle"),
                 "activities": activities, "speakers": speakers, "history": history, "reset": reset, "has_more": has_more,
                 "patches": patches, "revision": self._history.revision, "reset_seq": self._history.reset_seq,
-                "reactions": True, "forgotten": self._history.forgotten(),
+                "reactions": True, **self._history.forgotten(),
                 "next_ms": self.reminders.hint() if hasattr(self, "reminders") else 0,
                 "followup_until": self.reminders.followup_until() if hasattr(self, "reminders") else 0,
                 "dots": self._dots_payload(),
@@ -1747,12 +1768,12 @@ class DotsAdapter(BasePlatformAdapter):
         elif kind == "forget":
             if self._agent_name != "Menaka" or self._clients[ws].get("web") is not None:
                 return
-            result, seqs, count = "busy", [], 0
+            result, seqs, count, changed = "busy", [], 0, []
             if not self._owner_busy():
                 try:
                     from gateway.run import _gateway_runner_ref
                     from .clear_main import forget
-                    result, seqs, count = forget(_gateway_runner_ref(), get_hermes_home(), self._history,
+                    result, seqs, count, changed = forget(_gateway_runner_ref(), get_hermes_home(), self._history,
                                                  frame.get("ids"), frame.get("confirm"))
                 except Exception as exc:
                     logger.warning("Could not forget messages (%s)", type(exc).__name__)
@@ -1762,7 +1783,15 @@ class DotsAdapter(BasePlatformAdapter):
                 team = getattr(getattr(self, "heartbeat_schedule", None), "team", None)
                 if team:
                     team.epoch += 1
-                await self._push({"type": "forgotten", "seqs": seqs, "seq": self._history.seq})
+                gone = set(seqs)
+                rows = self._history._db.execute("SELECT seq,id FROM forgotten WHERE id IS NOT NULL").fetchall()
+                await self._push({"type": "forgotten", "seqs": seqs, "ids": [ident for seq, ident in rows if seq in gone],
+                                  "seq": self._history.seq})
+                for event in changed:
+                    await self._push(event)
+                for other, client in list(self._clients.items()):
+                    if client.get("hello") and not client.get("forget"):
+                        await other.close()  # It reconnects and starts its page again.
             await self._push({"type": "forget_result", "ref": frame.get("ref"), "result": result,
                               "seqs": seqs, "count": count}, ws)
         elif kind == "dot_delete":
@@ -2020,6 +2049,7 @@ class DotsAdapter(BasePlatformAdapter):
         if not text or chat != (frame.get("chat") or OWNER):
             await self._push(dict(type="error", code="bad_message", client_id=client_id), ws)
             return
+        text = self._history.unquoted(frame, text)
         speakers = self._room_speakers(chat, frame.get("room"))
         if chat == OWNER and speakers and self._call_active:
             await self._push(dict(type="error", code="busy", client_id=client_id), ws)
@@ -2297,7 +2327,7 @@ class DotsAdapter(BasePlatformAdapter):
         if cached is None:  # an image Hermes refuses (corrupt / unsupported)
             await self._push({"type": "error", "code": "bad_file", "client_id": client_id}, ws)
             return
-        caption = str(frame.get("caption") or "").strip()
+        caption = self._history.unquoted(frame, str(frame.get("caption") or "").strip())
         event_id = uuid.uuid4().hex
         stored = self._files_dir / f"{event_id}{Path(name).suffix[:10]}"
         try:
@@ -2703,6 +2733,10 @@ class DotsAdapter(BasePlatformAdapter):
 
     def _activity_of(self, chat: str) -> str:
         return self._activities.get(chat, "idle")
+
+    def _can_merge_text_debounce_events(self, existing, event) -> bool:
+        # Two uploads sent close together are separate messages in the app. Hermes would keep only the first id.
+        return event.message_type != MessageType.PHOTO and super()._can_merge_text_debounce_events(existing, event)
 
     def _owner_busy(self) -> bool:
         morning = getattr(self, "morning", None)

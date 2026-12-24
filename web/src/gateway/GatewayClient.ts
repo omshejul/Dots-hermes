@@ -291,7 +291,7 @@ export class GatewayClient {
     ws.onopen = () => {
       if (this.ws !== ws) return;
       // Pas de `lang` : le gateway la garde pour tous ses textes (push, libellés), c'est celle du téléphone.
-      ws.send(JSON.stringify({ type: "hello", last_seq: this.lastSeq, reactions: true, revision: this.revision, foreground: this.present }));
+      ws.send(JSON.stringify({ type: "hello", last_seq: this.lastSeq, reactions: true, forget: true, revision: this.revision, foreground: this.present }));
     };
     ws.onmessage = (e) => {
       if (this.ws !== ws || typeof e.data !== "string") return;
@@ -399,7 +399,7 @@ export class GatewayClient {
         return;
       case "forgotten":
         this.bumpSeq(frame);
-        this.forgetMessages(frame.seqs);
+        this.forgetMessages(frame.seqs, frame.ids);
         return this.publish();
       case "read":
         return this.updateMessages(
@@ -499,13 +499,14 @@ export class GatewayClient {
   }
 
   /** Messages she asked Menaka to forget, live or while this browser was offline. */
-  private forgetMessages(seqs: unknown): void {
-    const c = this.chats.get(MAIN_CHAT);
-    if (!c || !Array.isArray(seqs) || !seqs.length) return;
+  private forgetMessages(seqs: unknown, names: unknown): void {
+    if (!Array.isArray(seqs) || !Array.isArray(names) || !seqs.length) return;
     const gone = new Set(seqs);
-    const ids = new Set(c.messages.flatMap((m) => (m.id && gone.has(m.seq) ? [m.id] : [])));
+    const ids = new Set<string>(names);
     for (const id of ids) this.answers.delete(id);
     this.saved.drop(MAIN_CHAT, ids);
+    const c = this.chats.get(MAIN_CHAT);
+    if (!c) return;
     this.patchChat(MAIN_CHAT, {
       messages: c.messages.filter((m) => !m.id || !ids.has(m.id)),
       tools: c.tools.filter((tool) => !gone.has(tool.seq)),
@@ -565,7 +566,7 @@ export class GatewayClient {
         }
       }
     }
-    this.forgetMessages(frame.forgotten);
+    this.forgetMessages(frame.forgotten, frame.forgotten_ids);
     for (const [id, c] of this.chats) {
       this.chats.set(id, { ...c, activity: toActivity(activities[id] ?? (id === MAIN_CHAT ? frame.activity : "idle")) });
     }

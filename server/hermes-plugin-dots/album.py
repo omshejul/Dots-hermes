@@ -15,7 +15,7 @@ async def album(adapter, frame, origin=None):
     parts = frame["photos"]
     if not 2 <= len(parts) <= 10:
         raise ValueError("Invalid album size")
-    caption = str(frame.get("caption", ""))[:16000]
+    caption = adapter._history.unquoted(frame, str(frame.get("caption", ""))[:16000])
     prepared = []
     for i, part in enumerate(parts):
         data = base64.b64decode(part, validate=True)

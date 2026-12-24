@@ -267,7 +267,6 @@ class GatewayChatRepository(
             if (config !== link) return@launch
             try {
                 val disk = LocalChat.open(context, localAgent, link)
-                disk.downloads = audioCacheDir
                 local = disk
                 expireTickets()
                 val meta = disk.restore()
@@ -436,13 +435,11 @@ class GatewayChatRepository(
         }
     }
 
-    private fun forgotten(seqs: List<Long>) {
+    private fun forgotten(seqs: List<Long>, ids: Set<String>) {
         if (seqs.isEmpty()) return
         val gone = seqs.toHashSet()
-        // Keep the number hidden too, in case an older page is already on its way.
-        gone.forEach { if ("$MAIN_CHAT:$it" !in receipts.hidden.value) receipts.deleteForMe(MAIN_CHAT, it) }
-        val removed = chats.value[MAIN_CHAT]?.messages.orEmpty().filter { it.seq in gone }
-        val ids = removed.mapNotNullTo(HashSet()) { it.remoteId }
+        // Keep the number hidden too, in case an older page or a download is already on its way.
+        gone.forEach { if (!forgotten(it)) receipts.deleteForMe(MAIN_CHAT, it) }
         for (kind in listOf("pins", "stars")) {
             val marks = receipts.marks(MAIN_CHAT, kind)
             if (marks.any { it in ids }) receipts.saveMarks(MAIN_CHAT, kind, marks - ids)
@@ -450,19 +447,19 @@ class GatewayChatRepository(
         updateChat(MAIN_CHAT) { chat ->
             chat.copy(messages = chat.messages.filterNot { it.seq in gone }, tools = chat.tools.filterNot { it.seq in gone })
         }
+        // Downloads are named after the message, tickets after its number.
+        audioCacheDir.listFiles().orEmpty().forEach { if (it.isFile && it.name.take(32) in ids) it.delete() }
         ticketDir.listFiles().orEmpty().forEach { file ->
             if (file.name.substringAfter('-').substringBefore('-').toLongOrNull() in gone) file.delete()
         }
         chatSearch.reset()
+        // Nothing left on this page. Older messages may still be on the server.
+        val chat = chats.value[MAIN_CHAT] ?: return
+        if (chat.loaded && chat.messages.none { it.seq != null } && chat.tools.isEmpty())
+            updateChat(MAIN_CHAT) { it.copy(loaded = false, loadingOlder = false, oldestSeq = 0L) }
     }
 
-    /** Nothing left on this page. Older messages may still be on the server. */
-    private fun refillIfEmpty() {
-        val chat = chats.value[MAIN_CHAT] ?: return
-        if (chat.messages.any { it.seq != null } || chat.tools.isNotEmpty()) return
-        updateChat(MAIN_CHAT) { it.copy(loaded = false, loadingOlder = false, oldestSeq = 0L) }
-        requestFirstPage(MAIN_CHAT)
-    }
+    private fun forgotten(seq: Long?) = "$MAIN_CHAT:$seq" in receipts.hidden.value
 
     override fun deleteDot(id: String) {
         socket?.send(GatewayProtocol.dotDelete(id))
@@ -709,6 +706,7 @@ class GatewayChatRepository(
         }
         val bytes = download(remoteId, isVoice) ?: return null
         return withContext(Dispatchers.IO) {
+            if (forgotten(message.seq)) return@withContext null
             audioCacheDir.mkdirs()
             cached.writeBytes(bytes)
             cached
@@ -1425,9 +1423,9 @@ class GatewayChatRepository(
                 clearRequests[frame.optString("ref")]?.complete(result)
             }
             "forgotten" -> {
-                forgotten(GatewayProtocol.forgotten(frame, "seqs"))
+                forgotten(GatewayProtocol.forgotten(frame, "seqs"), frame.strings("ids"))
                 bumpSeq(frame)
-                refillIfEmpty()
+                requestFirstPage(MAIN_CHAT)
             }
             "forget_result" -> forgetRequests[frame.optString("ref")]?.complete(ForgetReply(
                 frame.optString("result"), GatewayProtocol.forgotten(frame, "seqs"), frame.optInt("count")))
@@ -1574,7 +1572,7 @@ class GatewayChatRepository(
             upsertTools(chat, known.mapNotNull(::tool))
         }
         canForget = frame.has("forgotten")
-        forgotten(GatewayProtocol.forgotten(frame, "forgotten"))
+        forgotten(GatewayProtocol.forgotten(frame, "forgotten"), frame.strings("forgotten_ids"))
         lastSeq = frame.optLong("seq")
         val activities = frame.optJSONObject("activities")
         val speakers = frame.optJSONObject("speakers")
@@ -1592,7 +1590,6 @@ class GatewayChatRepository(
         prefetchTickets(chats.value[MAIN_CHAT]?.messages.orEmpty())
         if (watchingScreen) socket?.send(GatewayProtocol.screenWatch(true))
         requestFirstPage(_activeChat.value)
-        refillIfEmpty()
         flush()
     }
 
@@ -1706,6 +1703,11 @@ class GatewayChatRepository(
         }
 }
 
+
+private fun JSONObject.strings(name: String): Set<String> {
+    val rows = optJSONArray(name) ?: return emptySet()
+    return List(rows.length()) { rows.optString(it) }.toSet()
+}
 
 // Each non-final chunk is a multiple of three so the joined base64 has no interior padding.
 internal const val PART_BYTES = 3 * 1024 * 1024
