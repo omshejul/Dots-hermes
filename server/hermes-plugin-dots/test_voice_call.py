@@ -493,12 +493,66 @@ class CallScreenGuide(IsolatedAsyncioTestCase):
         self.assertEqual(sum(c.args[0]["type"] == "session.commentary.append"
                              for c in self.api.send_json.await_args_list), 1)
 
+    async def test_motion_before_analysis_allows_visibility_but_no_stale_steps(self):
+        self.control("say", text="Can you see the display?")
+        self.control("screen", id=1, jpeg=self.jpeg)
+        self.control("screen_changing", id=1)
+
+        async def recv(data):
+            if "earlier snapshot" in data.get("content", ""):
+                self.close()
+
+        self.api.send_json.side_effect = recv
+        step = dict(mode="step", title="Obsolete", detail="", target=[0, 0, .5, .5])
+        with patch.object(voice_call, "_screen_hint", return_value=step) as lookup:
+            await self.stream()
+        lookup.assert_awaited_once()
+        self.assertNotIn("Obsolete", str(self.api.send_json.await_args_list))
+        self.assertNotIn("No current screen", str(self.api.send_json.await_args_list))
+        self.assertEqual([c.args[0] for c in self.phone.send_json.await_args_list], [
+            dict(type="ready", guide=True), dict(type="screen_status", id=1, state="received")])
+
+    async def test_motion_finishes_one_read_then_guides_only_the_latest_frame(self):
+        self.control("say", text="Find brightness")
+        self.control("screen", id=1, jpeg=self.jpeg)
+        completed = []
+
+        async def lookup(*args):
+            if not completed:
+                self.control("screen_changing", id=1)
+                self.control("screen", id=2, jpeg=self.jpeg)
+                self.control("screen", id=3, jpeg=self.jpeg)
+                self.control("screen_changing", id=2)  # Late motion must not hide frame 3.
+                try:
+                    await asyncio.sleep(.05)
+                except asyncio.CancelledError:
+                    self.close()
+                    raise
+            completed.append(True)
+            return dict(mode="step", title="Stale" if len(completed) == 1 else "Current",
+                        detail="", target=[0, 0, .5, .5])
+
+        async def recv(data):
+            if data["type"] == "guide":
+                self.close()
+
+        self.phone.send_json.side_effect = recv
+        with patch.object(voice_call, "_screen_hint", side_effect=lookup):
+            await self.stream()
+        self.assertEqual(len(completed), 2)
+        sent = [c.args[0] for c in self.phone.send_json.await_args_list]
+        self.assertEqual([e["id"] for e in sent if e.get("state") == "visible"], [3])
+        self.assertEqual([e["title"] for e in sent if e["type"] == "guide"], ["Current"])
+        self.assertNotIn("Stale", str(self.api.send_json.await_args_list))
+        self.assertIn("earlier snapshot", str(self.api.send_json.await_args_list))
+
     async def test_screen_stop_cancels_an_active_lookup_without_late_cues(self):
         self.control("say", text="Find brightness")
         self.control("screen", id=1, jpeg=self.jpeg)
         cancelled = asyncio.Event()
 
         async def lookup(*args):
+            self.control("screen_changing", id=1)
             self.control("screen_stop")
             try:
                 await asyncio.Future()

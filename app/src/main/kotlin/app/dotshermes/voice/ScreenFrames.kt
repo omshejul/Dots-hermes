@@ -90,10 +90,12 @@ internal class ScreenFrames(
     private val reader: ImageReader,
     private val region: Rect?,
     private val mask: () -> Region?,
-    private val event: (ScreenFrames, ByteArray?) -> Unit,
+    private val changed: (ScreenFrames, CaptureState) -> Unit,
+    private val event: (ScreenFrames, ByteArray) -> Unit,
 ) : Runnable {
     private val gate = FrameGate()
     private var pending: Image? = null
+    private var first = true
     @Volatile private var closed = false
 
     override fun run() {
@@ -106,10 +108,11 @@ internal class ScreenFrames(
                     val plane = frame.planes[0]
                     check(plane.pixelStride == 4)
                     val sample = screenSample(plane.buffer, frame.width, frame.height, plane.rowStride, region, mask())
-                    if (gate.changed(sample, now)) {
+                    if (gate.changed(sample, now) || first) {
+                        first = false
                         pending?.close()
                         pending = if (sample == null) null else frame
-                        event(this, null)
+                        changed(this, if (sample == null) CaptureState.Blank else CaptureState.Changing)
                     }
                 } finally {
                     if (pending !== frame) frame.close()

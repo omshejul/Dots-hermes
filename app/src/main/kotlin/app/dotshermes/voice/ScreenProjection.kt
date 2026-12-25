@@ -44,7 +44,7 @@ internal class FrameDelivery(private val main: Handler, private val send: (ByteA
 internal class ScreenProjection(
     private val activity: VoiceCallActivity,
     private val onFrame: (ByteArray) -> Boolean,
-    private val onContentChanged: () -> Unit,
+    private val onContentChanged: (CaptureState) -> Unit,
     private val onStopped: (String?) -> Unit,
     private val onStarted: () -> Unit = {},
 ) {
@@ -113,9 +113,9 @@ internal class ScreenProjection(
             if (projection != null) service?.updateStatus(text)
         }
 
-        private fun invalidate() {
+        private fun invalidate(state: CaptureState = CaptureState.Waiting) {
             delivery.clear()
-            onContentChanged()
+            onContentChanged(state)
         }
 
         fun start(data: Intent) {
@@ -190,7 +190,11 @@ internal class ScreenProjection(
                 pump?.close()
                 pump = null
                 bounds = null
-                invalidate()
+                invalidate(when {
+                    inCall -> CaptureState.Paused
+                    !visible -> CaptureState.Hidden
+                    else -> CaptureState.Waiting
+                })
                 if (current !== this) return
                 if (width <= 0 || height <= 0) {
                     output.surface = null
@@ -206,11 +210,12 @@ internal class ScreenProjection(
                 val worker = Handler(requireNotNull(thread).looper)
                 val reader = ImageReader.newInstance(size.x, size.y, PixelFormat.RGBA_8888, 3)
                 // Never reuse an image across a pause, resize, stop, or change in visibility.
-                val frames = ScreenFrames(worker, reader, region, overlayMask) { from, bytes ->
+                val frames = ScreenFrames(worker, reader, region, overlayMask, { from, state ->
+                    main.post { if (current === this && pump === from) invalidate(state) }
+                }) { from, bytes ->
                     main.post {
                         if (current === this && pump === from) {
-                            if (bytes == null) invalidate()
-                            else if (bytes.isEmpty()) finish(FAILED)
+                            if (bytes.isEmpty()) finish(FAILED)
                             else delivery.submit(bytes)
                         }
                     }

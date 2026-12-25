@@ -9,6 +9,14 @@ import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal enum class CaptureState(val label: String) {
+    Waiting("Waiting for screen…"),
+    Changing("Updating screen…"),
+    Hidden("Open the shared app"),
+    Blank("Blank or protected screen"),
+    Paused("Screen sharing paused"),
+}
+
 internal data class CallLine(val mine: Boolean, val text: String, val instruction: Boolean = false)
 internal data class GuideHint(val title: String, val detail: String, val target: RectF?)
 
@@ -16,7 +24,7 @@ internal data class GuideHint(val title: String, val detail: String, val target:
 // voice socket, never into Compose, the chat database, or an offline queue.
 internal class CallGuide {
     var available by mutableStateOf(false)
-    var visibility by mutableStateOf("Screen not visible")
+    var visibility by mutableStateOf(CaptureState.Waiting.label)
         private set
     var sharing by mutableStateOf(false)
     var captions by mutableStateOf(true)
@@ -30,6 +38,7 @@ internal class CallGuide {
     var mapTarget: (RectF) -> RectF? = { null }
     private var sequence = 0L
     private var current = 0L
+    private var hasRemoteFrame = false
     private var speaker: String? = null
     private var lastStep = ""
 
@@ -55,8 +64,9 @@ internal class CallGuide {
         val next = ++sequence
         val sent = send(JSONObject().put("type", "screen").put("id", next)
             .put("jpeg", Base64.encodeToString(bytes, Base64.NO_WRAP)).toString())
+        if (sent) hasRemoteFrame = true
         current = if (sent) next else 0L
-        visibility = if (sent) "Sending screen…" else "Screen not sent"
+        visibility = if (sent) "Sending screen…" else "Retrying screen upload…"
         redraw()
         return sent
     }
@@ -83,14 +93,19 @@ internal class CallGuide {
         return true
     }
 
-    fun clearFrame() {
+    fun clearFrame(state: CaptureState = CaptureState.Waiting) {
         pending = null
-        if (current != 0L) {
-            current = 0L
+        // Retire the target immediately. Keep the last snapshot available to vision
+        // during motion, but revoke it on blank content and all lifecycle changes.
+        if (state == CaptureState.Changing) {
+            if (current != 0L) send(JSONObject().put("type", "screen_changing").put("id", current).toString())
+        } else if (hasRemoteFrame) {
             send("""{"type":"screen_stop"}""")
+            hasRemoteFrame = false
         }
-        if (hint != null || visibility != "Screen not visible") {
-            visibility = "Screen not visible"
+        current = 0L
+        if (hint != null || visibility != state.label) {
+            visibility = state.label
             hint = null
             redraw()
         }
@@ -147,6 +162,7 @@ internal class CallGuide {
     fun close() {
         pending = null
         available = false
+        hasRemoteFrame = false
         sharing = false
         current = 0L
         hint = null

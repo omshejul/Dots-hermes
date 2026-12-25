@@ -65,6 +65,33 @@ class CallGuideTest {
         assertTrue(guide.messages.isEmpty())
     }
 
+    @Test fun motionRetiresOldTargetsWithoutStoppingTheShare() {
+        guide.available = true
+        guide.sharing = true
+        guide.frame(byteArrayOf(1))
+        guide.receive(hint(1))
+        assertNotNull(guide.hint)
+        repeat(5) { guide.clearFrame(CaptureState.Changing) }
+        assertNull(guide.hint)
+        assertEquals("Updating screen…", guide.visibility)
+        assertEquals(listOf("screen", "screen_changing"), sent.map { it.getString("type") })
+        assertEquals(1L, sent.last().getLong("id"))
+        guide.receive(hint(1))
+        guide.receive(JSONObject("""{"type":"screen_status","id":1,"state":"visible"}"""))
+        assertNull(guide.hint)
+        assertEquals("Updating screen…", guide.visibility)
+        guide.frame(byteArrayOf(2))
+        guide.receive(hint(2))
+        assertNotNull(guide.hint)
+        guide.clearFrame(CaptureState.Changing)
+        guide.clearFrame(CaptureState.Blank)
+        assertEquals("screen_stop", sent.last().getString("type"))
+        assertEquals("Blank or protected screen", guide.visibility)
+        guide.clearFrame(CaptureState.Hidden)
+        assertEquals("Open the shared app", guide.visibility)
+        assertEquals(1, sent.count { it.getString("type") == "screen_stop" })
+    }
+
     @Test fun receiptIsNotVisibilityAndLateAcknowledgmentsAreIgnored() {
         guide.available = true
         guide.sharing = true
@@ -78,7 +105,7 @@ class CallGuideTest {
         assertEquals("Screen visible", guide.visibility)
         guide.clearFrame()
         status(1, "visible")
-        assertEquals("Screen not visible", guide.visibility)
+        assertEquals("Waiting for screen…", guide.visibility)
         guide.frame(byteArrayOf(2))
         status(2, "waiting")
         status(1, "visible")
