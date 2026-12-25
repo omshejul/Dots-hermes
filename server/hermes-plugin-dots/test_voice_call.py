@@ -38,6 +38,29 @@ class LiveVoice(IsolatedAsyncioTestCase):
         self.call = Call()
         await asyncio.wait_for(_stream(self.phone, self.api, self.request, "Book club", call=self.call), 2)
 
+    def test_trace_is_private_bounded_and_drops_unknown_input(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        call = Call()
+        call.note("caller", "fictional private text")
+        call.trace.capture("fictional private text")
+        call.trace.capture({"arbitrary": "payload"})
+        for _ in range(50):
+            call.trace.capture("Hidden")
+        for _ in range(800):
+            call.trace.save(folder)
+        files = list(folder.glob("calls*.jsonl"))
+        self.assertEqual(len(files), 2)
+        for path in files:
+            self.assertLessEqual(path.stat().st_size, 128 * 1024)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            text = path.read_text()
+            self.assertNotIn("fictional", text)
+            self.assertNotIn("arbitrary", text)
+            row = json.loads(text.splitlines()[-1])
+            self.assertEqual(row["counts"], {"Hidden": 50})
+            self.assertEqual(len(row["last_ms"]), 24)
+        call.trace.save(folder / "missing")  # Failed diagnostics must not prevent a recap.
+
     async def test_duplex_and_delegation(self):
         self.block(b"abcd")
         self.events.put_nowait({"type": "session.output_audio.delta", "delta": "YWJjZA=="})
@@ -540,6 +563,9 @@ class CallScreenGuide(IsolatedAsyncioTestCase):
         with patch.object(voice_call, "_screen_hint", side_effect=lookup):
             await self.stream()
         self.assertEqual(len(completed), 2)
+        self.assertEqual(self.call.trace.counts["read_ok"], 2)
+        self.assertEqual(self.call.trace.counts["superseded"], 1)
+        self.assertEqual(self.call.trace.counts["visible"], 1)
         sent = [c.args[0] for c in self.phone.send_json.await_args_list]
         self.assertEqual([e["id"] for e in sent if e.get("state") == "visible"], [3])
         self.assertEqual([e["title"] for e in sent if e["type"] == "guide"], ["Current"])

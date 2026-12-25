@@ -1,5 +1,8 @@
 """One native voice socket per owner. Audio is streamed, never logged or stored."""
 import asyncio
+from collections import Counter, deque
+from time import monotonic
+import os
 import base64
 import json
 import re
@@ -88,10 +91,43 @@ async def _screen_hint(client, jpeg, goal):
     return dict(mode=step["mode"], title=title, detail=detail, target=box)
 
 
+class CallTrace:
+    """Only fixed event codes and timings. Never serialize packets or exception text."""
+    LIMIT = 128 * 1024
+
+    def __init__(self):
+        self.start = monotonic()
+        self.build = None
+        self.counts = Counter()
+        self.recent = deque(maxlen=24)
+
+    def mark(self, code):
+        self.counts[code] += 1
+        self.recent.append((int((monotonic() - self.start) * 1000), code))
+
+    def capture(self, state):
+        if state in ("started", "Blank", "Hidden", "Paused", "Waiting", "retry", "speech", "fallback"):
+            self.mark(state)
+
+    def save(self, folder):
+        try:
+            row = dict(end=int(time.time()), build=self.build, duration_ms=int((monotonic()-self.start)*1000),
+                       counts=self.counts, last_ms=list(self.recent))
+            data = (json.dumps(row, separators=(",", ":")) + "\n").encode()
+            path = folder / "calls.jsonl"
+            if path.exists() and path.stat().st_size + len(data) > self.LIMIT:
+                path.replace(folder / "calls.previous.jsonl")
+            with open(path, "ab", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW, 0o600)) as out:
+                out.write(data)
+        except OSError:
+            pass  # Diagnostics must never block the call recap.
+
+
 class _Guide:
     """One volatile frame and one cancellable lookup, separate from the audio pumps."""
 
-    def __init__(self, phone, client, send):
+    def __init__(self, phone, client, send, trace):
+        self.trace = trace
         self.phone, self.client, self.send = phone, client, send
         self.frame = self.lookup = self.last_spoken = None
         self.last_id = 0
@@ -105,17 +141,20 @@ class _Guide:
         self.moving = False
         self.changed.clear()
         if self.lookup:
+            self.trace.mark("cancel_stop")
             self.lookup.cancel()
             self.lookup = None
 
     async def changing(self, key):
         if self.frame and not self.moving and type(key) is int and key == self.last_id:
+            self.trace.mark("motion")
             self.moving = True
             await self.send("thinking.append", delegation_id=None,
                             content="Sharing is still active. The screen is changing. Discard old hints. "
                                     "If asked, explain that snapshots are arriving. Wait for a fresh step.")
 
     async def status(self, state, context):
+        self.trace.mark(state)
         key = self.last_id
         await self.phone.send_json(dict(type="screen_status", id=key, state=state))
         if self.frame and key == self.last_id:
@@ -146,6 +185,7 @@ class _Guide:
         self.last_spoken = None
         if self.frame:
             if self.lookup:
+                self.trace.mark("cancel_goal")
                 self.lookup.cancel()
                 self.lookup = None
             self.changed.set()
@@ -162,12 +202,19 @@ class _Guide:
             key = self.last_id
             if self.goal.strip():
                 next_allowed = loop.time() + 2.5
+                self.trace.mark("read")
                 self.lookup = asyncio.create_task(_screen_hint(self.client, self.frame, self.goal))
                 result, = await asyncio.gather(self.lookup, return_exceptions=True)
                 if self.lookup is None:  # Stopped or caller changed the goal.
                     continue
                 self.lookup = None
+                if isinstance(result, BaseException):
+                    self.trace.mark("timeout" if isinstance(result, TimeoutError) else
+                                    "http_error" if hasattr(result, "status") else "read_failed")
+                else:
+                    self.trace.mark("read_ok")
                 if self.moving or key != self.last_id:
+                    self.trace.mark("superseded")
                     if not isinstance(result, BaseException):
                         if result["mode"] == "private":
                             self.waiting = True
@@ -195,6 +242,7 @@ class _Guide:
             # A different screen can resolve ambiguity. Keep private and finished tasks paused.
             self.waiting = result.pop("mode") in ("private", "complete") or not self.goal.strip()
             speak = result["title"] != self.last_spoken
+            self.trace.mark("guide")
             await self.phone.send_json(dict(type="guide", id=key, speak=speak, **result))
             if self.frame and not self.moving and key == self.last_id and not self.changed.is_set() and speak:
                 self.last_spoken = result["title"]
@@ -215,6 +263,7 @@ class Call:
     """Keep only a bounded, in-memory conversation until the call ends."""
 
     def __init__(self, reminders=None, previous=None):
+        self.trace = CallTrace()
         self.reminders = reminders
         self.previous = previous
         self.batch = None
@@ -278,7 +327,7 @@ async def _stream(phone, api, request, reminder, style="warm", *, call, guide_cl
     async def send(kind, **data):
         await api.send_json(dict(type="session." + kind, event_id=uuid.uuid4().hex, **data))
 
-    guide = _Guide(phone, guide_client, send) if guide_client is not None else None
+    guide = _Guide(phone, guide_client, send, call.trace) if guide_client is not None else None
     tone = {"calm": "Speak softly and calmly at a relaxed pace.", "bright": "Speak with lively, bright energy."}.get(
         style, "Speak warmly and clearly.")
     opening = (
@@ -309,6 +358,7 @@ async def _stream(phone, api, request, reminder, style="warm", *, call, guide_cl
         ready["guide"] = True
     if call.batch:
         ready["acknowledges_batch"] = True
+    call.trace.mark("ready")
     await phone.send_json(ready)
     call.reminder = reminder
     connected = None if call.batch else time.monotonic()
@@ -338,7 +388,11 @@ async def _stream(phone, api, request, reminder, style="warm", *, call, guide_cl
                         await guide.screen(frame)
                     elif kind == "screen_changing":
                         await guide.changing(frame.get("id"))
+                    elif kind == "capture_state":
+                        call.trace.capture(frame.get("state"))
                     elif kind == "screen_stop":
+                        call.trace.mark("stop")
+                        call.trace.capture(frame.get("state"))
                         transcript = ""
                         if guide.frame:
                             guide.reset()
@@ -446,6 +500,9 @@ async def live_call(phone, request, call):
 
     try:
         start = await phone.receive_json(timeout=10)
+        build = start.get("build")
+        if type(build) is int and 0 < build < 2**31:
+            call.trace.build = build
         reminder = start.get("reminder") or ""
         if (_lock.locked() or start.get("type") != "start" or not isinstance(reminder, str)
                 or len(reminder) > 4000):
@@ -462,6 +519,7 @@ async def live_call(phone, request, call):
                 await _stream(phone, api, request, reminder, start.get("style"), call=call,
                               guide_client=client if start.get("guide") is True else None)
     except Exception:
+        call.trace.mark("call_error")
         if not phone.closed:
             await phone.send_json({"type": "error"})
     finally:

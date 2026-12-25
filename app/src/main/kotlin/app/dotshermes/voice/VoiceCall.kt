@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import app.dotshermes.BuildConfig
 import app.dotshermes.data.AgentLink
 import kotlinx.coroutines.runBlocking
 import okhttp3.*
@@ -26,7 +27,7 @@ internal fun callRequest(agent: AgentLink): Request = Request.Builder().url(agen
     .build()
 
 internal fun callStart(reminder: String?, style: String? = null, batch: String? = null, guide: Boolean = false) =
-    JSONObject().put("type", "start").put("style", style).put("guide", true.takeIf { guide })
+    JSONObject().put("type", "start").put("build", BuildConfig.VERSION_CODE.takeIf { guide }).put("style", style).put("guide", true.takeIf { guide })
     .put("batch", batch?.takeIf { !reminder.isNullOrBlank() && it.isNotBlank() })
     .put("reminder", reminder?.takeIf { it.isNotBlank() }).toString()
 

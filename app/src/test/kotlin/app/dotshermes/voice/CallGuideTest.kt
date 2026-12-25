@@ -86,8 +86,10 @@ class CallGuideTest {
         guide.clearFrame(CaptureState.Changing)
         guide.clearFrame(CaptureState.Blank)
         assertEquals("screen_stop", sent.last().getString("type"))
+        assertEquals("Blank", sent.last().getString("state"))
         assertEquals("Blank or protected screen", guide.visibility)
         guide.clearFrame(CaptureState.Hidden)
+        assertEquals("Hidden", sent.last().getString("state"))
         assertEquals("Open the shared app", guide.visibility)
         assertEquals(1, sent.count { it.getString("type") == "screen_stop" })
     }

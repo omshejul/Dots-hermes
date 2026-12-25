@@ -2000,6 +2000,8 @@ class DotsAdapter(BasePlatformAdapter):
         try:
             await live_call(ws, self._voice_request, call)
         finally:
+            if boundary == self._history.reset_seq:
+                call.trace.save(get_hermes_home() / "platforms" / "dots")
             if call.ended is not None and boundary == self._history.reset_seq:
                 await self._record_call(call, boundary)
 

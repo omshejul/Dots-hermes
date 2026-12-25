@@ -97,6 +97,7 @@ class VoiceCallActivity : ComponentActivity() {
         }
         projection = ScreenProjection(this, guide::frame, guide::clearFrame, ::sharingStopped) {
             guide.sharing = true
+            guide.send("""{"type":"capture_state","state":"started"}""")
             guide.error = null
             guide.showChat = true
             if (!inCall) showSharedApp()

@@ -64,11 +64,16 @@ internal class CallGuide {
         val next = ++sequence
         val sent = send(JSONObject().put("type", "screen").put("id", next)
             .put("jpeg", Base64.encodeToString(bytes, Base64.NO_WRAP)).toString())
+        if (!sent && visibility != "Retrying screen upload…") report("retry")
         if (sent) hasRemoteFrame = true
         current = if (sent) next else 0L
         visibility = if (sent) "Sending screen…" else "Retrying screen upload…"
         redraw()
         return sent
+    }
+
+    private fun report(state: String) {
+        if (available && sharing) send(JSONObject().put("type", "capture_state").put("state", state).toString())
     }
 
     private var pending: JSONObject? = null
@@ -82,14 +87,15 @@ internal class CallGuide {
         }
         pending = event
         // A silent or interrupted voice response must not hide the step indefinitely.
-        main.postDelayed({ reveal(event) }, 4000)
+        main.postDelayed({ reveal(event, fallback = true) }, 4000)
     }
 
-    fun reveal(event: JSONObject): Boolean {
+    fun reveal(event: JSONObject, fallback: Boolean = false): Boolean {
         if (pending !== event) return false
         pending = null
         if (!available || !sharing || current == 0L || event.optLong("id", -1L) != current) return false
         receive(event)
+        report(if (fallback) "fallback" else "speech")
         return true
     }
 
@@ -100,8 +106,10 @@ internal class CallGuide {
         if (state == CaptureState.Changing) {
             if (current != 0L) send(JSONObject().put("type", "screen_changing").put("id", current).toString())
         } else if (hasRemoteFrame) {
-            send("""{"type":"screen_stop"}""")
+            send(JSONObject().put("type", "screen_stop").put("state", state.name).toString())
             hasRemoteFrame = false
+        } else if (visibility != state.label) {
+            report(state.name)
         }
         current = 0L
         if (hint != null || visibility != state.label) {
