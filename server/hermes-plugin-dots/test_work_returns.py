@@ -745,3 +745,27 @@ Booking reference | K7QX2M
         for text in ("Submission uncertain", "Never repeat a write", "technical_consult", "Check status by id"):
             self.assertIn(text, self.event.text)
         self.start.assert_called_once()
+
+    async def test_return_preserves_the_end_of_a_long_private_lookup(self):
+        studios = ", ".join(f"Studio {n}" for n in range(90))
+        request = f"Compare these studios: {studios}. Only include Saturday classes after 4 pm."
+        self.hist.update(self.turn, text=request)
+        self.args.update(kind="research", brief="Compare Saturday pottery classes after 4 pm")
+        await self.request_work()
+        self.assertNotIn(studios, str(self.start.call_args))
+        await d.return_one(self.r)
+        self.assertIn(request, self.event.text)
+        self.assertIn("Useful facts", self.event.text)
+        self.assert_quiet()
+
+    async def test_return_marks_oversized_transcript_and_keeps_final_constraint(self):
+        transcript = "Compare the studios. " + "Clay " * 13000 + "Only Saturday afternoons."
+        self.hist.update(self.turn, kind="voice", text="", transcript=transcript)
+        await self.request_work()
+        await d.return_one(self.r)
+        evidence = json.loads(self.event.text.splitlines()[-1])
+        self.assertTrue(evidence["request_incomplete"])
+        self.assertTrue(evidence["original_request"].startswith("Compare the studios."))
+        self.assertTrue(evidence["original_request"].endswith("Only Saturday afternoons."))
+        self.assertLess(len(evidence["original_request"]), len(transcript))
+        self.assert_quiet()
