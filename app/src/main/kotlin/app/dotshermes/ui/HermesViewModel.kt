@@ -189,11 +189,11 @@ class HermesViewModel(
     /** [doneAnswer] / [doneMessage] : réponse et message envoyés à l'agent, dans la langue du téléphone. */
     fun handBackScreen(doneAnswer: String, doneMessage: String) {
         // Demande explicite de l'agent (outil browser_request_takeover) : c'est elle qui retient son tour.
-        repository.messages.value.lastOrNull { (it.content as? MessageContent.Takeover)?.pending == true }?.let {
+        repository.messages.value.lastOrNull { !it.historicalRoom && (it.content as? MessageContent.Takeover)?.pending == true }?.let {
             repository.finishTakeover(it.id)
             return
         }
-        val pending = repository.messages.value.lastOrNull { (it.content as? MessageContent.Clarify)?.answer == null && it.content is MessageContent.Clarify }
+        val pending = repository.messages.value.lastOrNull { !it.historicalRoom && (it.content as? MessageContent.Clarify)?.answer == null && it.content is MessageContent.Clarify }
         if (pending != null) {
             val choices = (pending.content as MessageContent.Clarify).choices
             // Le choix proposé par l'agent qui veut dire « c'est fait » (il peut répondre en français ou en anglais).

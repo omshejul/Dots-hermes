@@ -266,14 +266,12 @@ class GatewayChatRepository(
                 val dots = GatewayProtocol.toDots(meta.optJSONArray("dots"))
                 lastSeq = meta.optLong("seq")
                 revision = meta.optLong("revision")
-                (listOf(MAIN_CHAT) + dots.map { it.id }).forEach { chat ->
-                    val page = disk.page(chat)
-                    if (page.getJSONArray("events").length() > 0 || chat == MAIN_CHAT && lastSeq > 0)
-                        onHistoryPage(page)
-                }
+                val page = disk.page(MAIN_CHAT)
+                if (page.getJSONArray("events").length() > 0 || lastSeq > 0) onHistoryPage(page)
                 onDots(dots)
-                val pending = disk.pending()
-                pending.forEach { item -> updateMessages(item.chat) { it + disk.decode(item) } }
+                disk.pending().filter { it.chat == MAIN_CHAT }.forEach { item ->
+                    updateMessages(MAIN_CHAT) { it + disk.decode(item) }
+                }
                 if (disk.hasWork()) scheduleDelivery(restoring = true)
             } catch (e: Exception) {
                 Log.e(TAG, "Local restore unavailable", e)
@@ -550,7 +548,9 @@ class GatewayChatRepository(
                 return@launch
             } ?: return@launch
             if (!item.isPrivateOwnerMessage()) {
-                disk.fail(item.client, SendFailure.Rejected)
+                disk.fail(item.client, SendFailure.Rejected)?.let { failed ->
+                    updateWhere({ it.id == item.client && it.remoteId == null }) { failed }
+                }
                 flush()
                 return@launch
             }
@@ -1325,7 +1325,6 @@ class GatewayChatRepository(
             }
             "screen_idle" -> _screen.update { it.copy(live = false, idle = true) }
             "history_page" -> onHistoryPage(frame)
-            "dots" -> onDots(GatewayProtocol.toDots(frame.optJSONArray("dots")))
             "profile_reminders" -> {
                 val items = frame.getJSONArray("items")
                 _scheduled.value = List(items.length()) { index ->
@@ -1482,9 +1481,10 @@ class GatewayChatRepository(
         if (foreground) app.dotshermes.push.ReminderHints.check(context)
         val history = frame.optJSONArray("history")
         val replayed = if (history == null) emptyList() else List(history.length()) { history.getJSONObject(it) }
+            .filter { !it.has("chat") || it.opt("chat") == MAIN_CHAT }
         val checkpoint = receipts.checkpoint(frame.optLong("seq"))
         replayed.filter { it.optLong("seq") > checkpoint }.forEach { incomingMessage(it, replay = true) }
-        onDots(GatewayProtocol.toDots(frame.optJSONArray("dots")))
+        frame.optJSONArray("dots")?.takeIf { it.length() > 0 }?.let { onDots(GatewayProtocol.toDots(it)) }
         confirmed(replayed)
         if (frame.optBoolean("reset")) {
             chatSearch.reset()

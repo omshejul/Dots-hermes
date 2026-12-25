@@ -16,7 +16,7 @@ import app.dotshermes.ui.theme.Ink
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-internal fun ChatMessage.canFollowUp() = sender == Sender.Agent && speaker == null && isFinal &&
+internal fun ChatMessage.canFollowUp() = sender == Sender.Agent && !historicalRoom && speaker == null && isFinal &&
     content is MessageContent.Text && content.text.isNotBlank() &&
     remoteId?.startsWith("review-") != true && !id.startsWith("review-")
 

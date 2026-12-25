@@ -266,9 +266,9 @@ internal fun MessageRow(
                 is MessageContent.Text -> TextBubble(headerHeightPx, message, content.text, time, fromUser,
                     row.groupedWithPrev, row.groupedWithNext, onReact, onMenu, footer, excerpt, previews, avoidJump, onOpenReminder, onChecklist)
                 is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f), footer)
-                is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f), footer)
+                is MessageContent.Approval -> ApprovalCard(content, onApproval.takeUnless { message.historicalRoom }, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Action -> Unit // Has its own row, without message gestures.
-                is MessageContent.Clarify -> ClarifyCard(content, onClarify, Modifier.fillMaxWidth(0.86f), footer)
+                is MessageContent.Clarify -> ClarifyCard(content, onClarify.takeUnless { message.historicalRoom }, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Voice, is MessageContent.File, is MessageContent.AudioCall -> {
                     var bounds by remember { mutableStateOf(Rect.Zero) }
                     val hold = { onMenu(MessageTarget(message, message.quote(), bounds)) }
@@ -297,7 +297,7 @@ internal fun MessageRow(
                         Box(Modifier.align(alignment)) { ReactionBadge(message.reactions.values.distinct()) }
                     }
                 }
-                is MessageContent.Takeover -> TakeoverCard(content, onTakeover, Modifier.fillMaxWidth(0.86f), footer)
+                is MessageContent.Takeover -> TakeoverCard(content, onTakeover.takeUnless { message.historicalRoom }, Modifier.fillMaxWidth(0.86f), footer)
             }
             if (message.delivery == Delivery.Failed) recovery()
         }
@@ -448,7 +448,7 @@ private fun TextBubble(
                 .combinedClickable(
                     onClick = onOpenReminder ?: ::openMenu,
                     onLongClick = ::openMenu,
-                    onDoubleClick = { onReact("❤️") },
+                    onDoubleClick = if (message.historicalRoom) null else ({ onReact("❤️") }),
                 )
                 .padding(bottom = if (kind != null) 0.dp else if (html) 5.dp else 9.dp),
         ) {

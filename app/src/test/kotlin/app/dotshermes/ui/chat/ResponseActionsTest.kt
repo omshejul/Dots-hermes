@@ -77,6 +77,13 @@ class ResponseActionsTest {
         ui.onNodeWithText("Continue").assertDoesNotExist()
     }
 
+    @Test fun archivedRoomConclusionCanBeCopiedButNeverAnsweredInPrivate() {
+        menu(answer.copy(historicalRoom = true))
+        ui.onNodeWithText("Copy").assertExists()
+        for (label in listOf("Reply", "Regenerate", "Continue")) ui.onNodeWithText(label).assertDoesNotExist()
+        ui.onNodeWithContentDescription("React with ❤️").assertDoesNotExist()
+    }
+
     @Test fun userMessageHasNoResponseActions() {
         menu(answer.copy(sender = Sender.User))
         ui.onNodeWithText("Copy").assertIsDisplayed()

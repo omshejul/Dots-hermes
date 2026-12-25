@@ -117,7 +117,7 @@ private fun StepRow(step: TaskStep) {
 
 /** Demande de feu vert : l'agent n'agit qu'après réponse, et la carte garde la décision visible. */
 @Composable
-fun ApprovalCard(approval: MessageContent.Approval, onAnswer: (Boolean) -> Unit, modifier: Modifier = Modifier, footer: (@Composable () -> Unit)? = null) {
+fun ApprovalCard(approval: MessageContent.Approval, onAnswer: ((Boolean) -> Unit)?, modifier: Modifier = Modifier, footer: (@Composable () -> Unit)? = null) {
     val palette = LocalDotPalette.current
     val pending = approval.status == ApprovalStatus.Pending
 
@@ -149,7 +149,7 @@ fun ApprovalCard(approval: MessageContent.Approval, onAnswer: (Boolean) -> Unit,
             label = "approval-status",
         ) { status ->
             when (status) {
-                ApprovalStatus.Pending -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ApprovalStatus.Pending -> if (onAnswer != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PillButton(stringResource(R.string.action_decline), { onAnswer(false) }, Modifier.weight(1f), container = Ink.Fill, content = Ink.Primary, height = 42.dp)
                     PillButton(stringResource(R.string.action_approve), { onAnswer(true) }, Modifier.weight(1f), container = palette.base, content = palette.onBase, height = 42.dp)
                 }
@@ -163,7 +163,7 @@ fun ApprovalCard(approval: MessageContent.Approval, onAnswer: (Boolean) -> Unit,
 
 /** Question de l'agent (outil `clarify`) : un bouton par choix, ou réponse libre dans le fil. */
 @Composable
-fun ClarifyCard(clarify: MessageContent.Clarify, onAnswer: (String) -> Unit, modifier: Modifier = Modifier, footer: (@Composable () -> Unit)? = null) {
+fun ClarifyCard(clarify: MessageContent.Clarify, onAnswer: ((String) -> Unit)?, modifier: Modifier = Modifier, footer: (@Composable () -> Unit)? = null) {
     val palette = LocalDotPalette.current
     Column(modifier.agentCard()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -176,6 +176,7 @@ fun ClarifyCard(clarify: MessageContent.Clarify, onAnswer: (String) -> Unit, mod
         Spacer(Modifier.height(12.dp))
         when {
             clarify.answer != null -> StatusLine(Icons.Rounded.CheckCircle, clarify.answer, palette.deep)
+            onAnswer == null -> Unit
             clarify.choices.isEmpty() -> Text(
                 stringResource(R.string.clarify_free_answer),
                 style = MaterialTheme.typography.bodySmall,
@@ -202,7 +203,7 @@ private fun StatusLine(icon: ImageVector, label: String, color: Color) {
 
 /** L'agent est bloqué sur une page et attend : un bouton ouvre son écran directement en prise en main. */
 @Composable
-fun TakeoverCard(takeover: MessageContent.Takeover, onTakeover: () -> Unit, modifier: Modifier = Modifier, footer: (@Composable () -> Unit)? = null) {
+fun TakeoverCard(takeover: MessageContent.Takeover, onTakeover: (() -> Unit)?, modifier: Modifier = Modifier, footer: (@Composable () -> Unit)? = null) {
     val palette = LocalDotPalette.current
     Column(modifier.agentCard()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -217,7 +218,7 @@ fun TakeoverCard(takeover: MessageContent.Takeover, onTakeover: () -> Unit, modi
         Spacer(Modifier.height(8.dp))
         Text(takeover.reason, style = MaterialTheme.typography.titleSmall, color = Ink.Primary)
         Spacer(Modifier.height(14.dp))
-        if (takeover.pending) {
+        if (takeover.pending && onTakeover != null) {
             PillButton(stringResource(R.string.action_take_over), onTakeover, Modifier.fillMaxWidth(), container = palette.base, content = palette.onBase, height = 42.dp)
             Text(
                 stringResource(R.string.takeover_hint),
@@ -225,7 +226,7 @@ fun TakeoverCard(takeover: MessageContent.Takeover, onTakeover: () -> Unit, modi
                 color = Ink.Secondary,
                 modifier = Modifier.padding(top = 8.dp),
             )
-        } else {
+        } else if (!takeover.pending) {
             StatusLine(Icons.Rounded.CheckCircle, stringResource(R.string.takeover_resumed), Ink.Success)
         }
         BubbleFooter(footer)

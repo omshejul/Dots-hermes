@@ -3,18 +3,12 @@ package app.dotshermes.ui.chat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,7 +33,6 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -61,7 +54,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -122,10 +114,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Language
-import app.dotshermes.data.model.ScreenState
-import app.dotshermes.data.model.ToolKind
 import app.dotshermes.voice.RecordingState
 import android.Manifest
 import java.time.ZoneId
@@ -384,13 +373,12 @@ fun ChatScreen(
             listState.animateScrollToItem(0)
     }
 
-
     var committing by remember(agent, activeChat) { mutableStateOf(false) }
     fun readyToSend(body: String): Boolean {
         if (activeChat != MAIN_CHAT || committing || uploading || selecting || nav.browser != null || missingSource()) return false
         // The worker may have saved a transcript one frame before the editor consumes it.
-        val pending = activeChat == MAIN_CHAT && (phase != DictationPhase.Idle ||
-            prefs.contains("audio-$agent") || prefs.contains("text-$agent"))
+        val pending = phase != DictationPhase.Idle ||
+            prefs.contains("audio-$agent") || prefs.contains("text-$agent")
         val reason = composerBlockReason(body.length, pending)
         if (reason != null) Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
         return reason == null
@@ -663,8 +651,8 @@ fun ChatScreen(
                                     timeReveal = timeReveal,
                                     speakerLook = if (row.showSpeaker) lookFor(row.message) else null,
                                     onReact = { emoji -> reactTo(row.message, emoji) },
-                                    onApproval = { approved -> if (!row.message.historicalRoom) onApproval(row.message.id, approved) },
-                                    onClarify = { response -> if (!row.message.historicalRoom) onClarify(row.message.id, response) },
+                                    onApproval = { approved -> onApproval(row.message.id, approved) },
+                                    onClarify = { response -> onClarify(row.message.id, response) },
                                     playback = voice.playback,
                                     onToggleVoice = { voice.onToggle(row.message.id) },
                                     onSeekVoice = { fraction -> voice.onSeek(row.message.id, fraction) },
@@ -840,19 +828,19 @@ fun ChatScreen(
             val owner = agent
             val seq = target.message.seq
             MessageActions(target, nav, onExport = export,
-                onFollowUp = if (target.message.historicalRoom || committing || uploading) null
+                onFollowUp = if (committing || uploading) null
                     else ({ followUp = target.message to it }),
                 onReport = if (onReport == null || target.message.historicalRoom) null else ({ onReport(target.message) }),
                 onDelete = if (owner == null || seq == null) null else deleteChoice(listOf(target.message)),
                 onDismiss = { menu = null },
                 onReact = { reactTo(target.message, it) },
-                onReply = if (target.message.historicalRoom) null else ({ beginReply(target.message) }),
+                onReply = { beginReply(target.message) },
             )
         }
     }
     followUp?.let { (target, action) ->
         val request = remember(target, action, state.rows) { action.request(target, state.rows) }
-        if (request == null || target.historicalRoom) {
+        if (request == null) {
             LaunchedEffect(target) { followUp = null }
         } else FollowUpDialog(action, target, request, dismiss = { followUp = null }) { done ->
             tick()
@@ -1015,7 +1003,6 @@ private fun Composer(
         }
     }
     Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-        // Salon ouvert : le bandeau reste visible au-dessus du champ, on sait à qui l'on écrit.
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,

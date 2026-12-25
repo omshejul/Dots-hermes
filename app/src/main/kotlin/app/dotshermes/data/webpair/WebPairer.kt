@@ -2,7 +2,6 @@ package app.dotshermes.data.webpair
 
 import app.dotshermes.data.AgentRegistry
 import app.dotshermes.data.model.ConnectionState
-import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.displayName
 import app.dotshermes.ui.dot.DotAccessory
 import app.dotshermes.ui.dot.DotSpecies
