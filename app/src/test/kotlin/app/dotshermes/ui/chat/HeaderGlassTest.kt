@@ -139,10 +139,10 @@ class HeaderGlassTest {
         }
     }
 
-    @Test fun onlyPixelsAboveTheEyesSoften() {
+    @Test fun messagesSoftenAboveEyesAndBelowPillCenterWithoutDarkening() {
         rule.setContent {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
-                Canvas(Modifier.fillMaxSize().underChatHeader(43.dp, 154.dp, rememberGraphicsLayer())) {
+                Canvas(Modifier.fillMaxSize().chatGlass(43.dp, 154.dp, rememberGraphicsLayer()) { 750 }) {
                     for (x in 0 until size.width.toInt() step 4) {
                         drawRect(Color.White, Offset(x.toFloat(), 0f), Size(2f, size.height))
                     }
@@ -154,7 +154,12 @@ class HeaderGlassTest {
         assertEquals(0, intensity(80, 12))
         assertTrue("Blur should reach the space between stripes", intensity(82, 55) > 10)
         assertTrue(intensity(80, 55) < intensity(80, 77))
-        for (y in listOf(81, 82, 100, 130, 500)) {
+        assertTrue(intensity(82, 760) in 5 until intensity(82, 780))
+        assertTrue(intensity(82, 790) > 100)
+        for (y in listOf(760, 780, 790)) {
+            assertTrue(intensity(80, y) + intensity(82, y) in 248..262)
+        }
+        for (y in listOf(81, 82, 100, 130, 500, 749)) {
             assertEquals(255, intensity(80, y))
             assertEquals(0, intensity(82, y))
         }
