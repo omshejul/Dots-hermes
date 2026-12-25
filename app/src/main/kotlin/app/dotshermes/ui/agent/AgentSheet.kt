@@ -105,6 +105,8 @@ fun AgentSettings(
     onRequestChange: (() -> Unit)? = null,
     onSecrets: (() -> Unit)? = null,
     onMemories: (() -> Unit)? = null,
+    onSupportOutbox: (() -> Unit)? = null,
+    outboxCount: Int = 0,
 ) {
     val palette = LocalDotPalette.current
     val connected = connection as? ConnectionState.Connected
@@ -212,10 +214,14 @@ fun AgentSettings(
                 }
             }
         }
-        if (connected?.demo == false && onRequestChange != null) {
+        if (connected?.demo != true && onRequestChange != null) {
             Spacer(Modifier.height(15.dp))
             GroupedCard(Modifier.settingsEntrance(entrance, 2)) {
                 SettingsRow(Icons.Outlined.ChatBubbleOutline, "Request a change", onClick = onRequestChange)
+                if (onSupportOutbox != null && outboxCount > 0) {
+                    Hairline(49.dp)
+                    SettingsRow(Icons.Outlined.Outbox, "Support outbox", outboxCount.toString(), onClick = onSupportOutbox)
+                }
             }
         }
 

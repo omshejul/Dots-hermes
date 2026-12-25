@@ -18,6 +18,7 @@ class HermesApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AppContainer.init(this)
+        app.dotshermes.device.SupportOutbox.restore(this)
         Notifications.createChannel(this)
         UpdateNotifications.createChannel(this)
         UpdateWorker.schedule(this)

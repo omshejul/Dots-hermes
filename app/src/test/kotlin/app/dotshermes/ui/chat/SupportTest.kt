@@ -136,6 +136,41 @@ class SupportTest {
         snapshot("sent")
     }
 
+    @Test fun savedReportWaitsForDeliveryWithoutAnotherSendButton() {
+        rule.setContent {
+            DotsTheme(DotAppearance().palette, dark = true) {
+                SupportDialog("I sent a location pin for the library.", {}) { "queued" }
+            }
+        }
+        rule.onNodeWithText("Leave out passwords", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Send report").performClick()
+        rule.onNodeWithText("Report queued").assertIsDisplayed()
+        rule.onNodeWithText("retry automatically", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Problem report sent").assertDoesNotExist()
+        rule.onNodeWithText("Send report").assertDoesNotExist()
+        snapshot("queued")
+    }
+
+    @Test fun outboxRequiresConfirmationBeforeStoppingRetries() {
+        val item = app.dotshermes.device.SupportEntry("local", "I sent a location pin for the library.",
+            "The pin opens the wrong address.", null)
+        var removed: String? = null
+        rule.setContent {
+            DotsTheme(DotAppearance().palette, dark = true) {
+                SupportOutboxSheet(listOf(item), {}) { removed = it; true }
+            }
+        }
+        rule.onNodeWithText("Queued").assertIsDisplayed()
+        snapshot("outbox")
+        rule.onNodeWithText("Stop retries").performClick()
+        rule.onNodeWithText("Stop retries?").assertIsDisplayed()
+        rule.onNodeWithText("Cancel").performClick()
+        rule.runOnIdle { assertNull(removed) }
+        rule.onNodeWithText("Stop retries").performClick()
+        rule.onAllNodesWithText("Stop retries").onLast().performClick()
+        rule.runOnIdle { assertEquals(item.id, removed) }
+    }
+
     @Test fun unavailableMessageKeepsDraftWithoutOfferingToResend() {
         rule.setContent {
             DotsTheme(DotAppearance().palette) {

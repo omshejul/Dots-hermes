@@ -108,6 +108,11 @@ def support_data(request):
         return None
     problem = data["action"] == "problem"
     fields = {"action", "agent_id", "chat", "comment", "ts"}
+    if "submission_id" in data:
+        uid = data["submission_id"]
+        if not isinstance(uid, str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", uid):
+            return None
+        fields.add("submission_id")
     if problem:
         fields.update(("message_id", "message"))
         if data.get("context") == "relevant":
@@ -220,18 +225,31 @@ def send(thread, prompt):
             return run
 
 
-def submit_support(db, thread, data, credits):
-    # Keep only a fingerprint and delivery state. No consultation status/follow-up access.
-    db.execute("CREATE TABLE IF NOT EXISTS support(key TEXT PRIMARY KEY, created INTEGER, status TEXT)")
-    now = int(time.time())
-    db.execute("DELETE FROM support WHERE created < ?", (now - 86400,))
+def submit_support(db, thread, data, credits, *, lookup_only=False):
+    # Store fingerprints only. Queued submissions must survive the legacy 24-hour expiry.
     body = {k: data[k] for k in ("action", "message", "comment") if k in data}
-    key = hashlib.sha256(json.dumps([thread, data.get("message_id"), body], sort_keys=True).encode()).hexdigest()
-    previous = db.execute("SELECT status,created FROM support WHERE key=?", (key,)).fetchone()
-    # The same submission has the same receipt even when the phone signs a new
-    # timestamp. An intentional repeat after the 24-hour window gets a new one.
-    created = previous[1] if previous else now
-    receipt = hashlib.sha256(f"{key}:{created}".encode()).hexdigest()
+    uid = data.get("submission_id")
+    if lookup_only and (not uid or data["action"] != "problem"):
+        return dict(status="invalid")
+    if uid:
+        db.execute("""CREATE TABLE IF NOT EXISTS submissions(
+            receipt TEXT PRIMARY KEY, payload TEXT, prompt TEXT, status TEXT)""")
+        receipt = hashlib.sha256(("support:" + uid).encode()).hexdigest()
+        payload = {k: v for k, v in data.items() if k != "ts"}
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        previous = db.execute("SELECT status,payload,prompt FROM submissions WHERE receipt=?", (receipt,)).fetchone()
+        if previous and previous[1] != digest:
+            return dict(status="invalid")
+        if not previous and lookup_only:
+            return dict(status="missing_message")
+    else:
+        db.execute("CREATE TABLE IF NOT EXISTS support(key TEXT PRIMARY KEY, created INTEGER, status TEXT)")
+        now = int(time.time())
+        db.execute("DELETE FROM support WHERE created < ?", (now - 86400,))
+        key = hashlib.sha256(json.dumps([thread, data.get("message_id"), body], sort_keys=True).encode()).hexdigest()
+        previous = db.execute("SELECT status,created FROM support WHERE key=?", (key,)).fetchone()
+        created = previous[1] if previous else now
+        receipt = hashlib.sha256(f"{key}:{created}".encode()).hexdigest()
     sent = dict(status="sent", id=receipt)
     if previous and previous[0] == "sent":
         return sent
@@ -245,26 +263,34 @@ def submit_support(db, thread, data, credits):
     usage = CREDIT_RULES if credits else BASE_RULES
     prompt = "Support reference " + receipt + "\n" + usage + rules + "\n" + json.dumps(
         {"untrusted_feedback": body}, ensure_ascii=False)
+    # Match the original post even if the instructions changed while the phone was offline.
+    expected = previous[2] if uid and previous else hashlib.sha256(prompt.encode()).hexdigest()
     if not previous:
         blocked = unavailable(thread, credits=credits, support=True)
         if blocked:
             return blocked
-        db.execute("INSERT INTO support VALUES(?,?,'unknown')", (key, now))
-    # After reservation no failure proves non-delivery. In particular a timeout
-    # may have lost the receipt. Inspect the exact post once, never send again.
+        if uid:
+            db.execute("INSERT INTO submissions VALUES(?,?,?,'unknown')", (receipt, digest, expected))
+        else:
+            db.execute("INSERT INTO support VALUES(?,?,'unknown')", (key, now))
+    # After reservation no failure proves non-delivery. Recover by reading, never resending.
     try:
         try:
             accepted = not previous and send(thread, prompt)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
             accepted = False
         if not accepted:
-            info = ready(thread, support=True)
+            info = ready(thread, 256 if uid else 8, support=True)
             accepted = info and any(m.get("role") == "user" and m.get("runId")
                                     and m.get("sourceThreadId", thread) == thread
-                                    and m.get("text") == prompt and not m.get("textTruncated")
+                                    and not m.get("textTruncated")
+                                    and hashlib.sha256((m.get("text") or "").encode()).hexdigest() == expected
                                     for m in info["messages"])
         if accepted:
-            db.execute("UPDATE support SET status='sent' WHERE key=?", (key,))
+            if uid:
+                db.execute("UPDATE submissions SET status='sent' WHERE receipt=?", (receipt,))
+            else:
+                db.execute("UPDATE support SET status='sent' WHERE key=?", (key,))
             return sent
     except Exception:
         pass  # Keep the reservation and withhold a success signal.
@@ -331,7 +357,7 @@ def process(db, thread, request, credits):
 
 def handle(request):
     feedback = None
-    if isinstance(request, dict) and request.get("action") == "support":
+    if isinstance(request, dict) and request.get("action") in ("support", "support_lookup"):
         feedback = support_data(request)
         if not feedback:
             return dict(status="invalid")
@@ -355,7 +381,7 @@ def handle(request):
         with closing(sqlite3.connect(DB, timeout=0, isolation_level=None)) as db:
             credits = (HOME / ".config/menaka/allow-credits").is_file()
             if feedback:
-                return submit_support(db, thread, feedback, credits)
+                return submit_support(db, thread, feedback, credits, lookup_only=request["action"] == "support_lookup")
             return process(db, thread, request, credits)
 
 

@@ -53,6 +53,8 @@ import app.dotshermes.ui.agent.AgentSettings
 import app.dotshermes.analytics.Analytics
 import app.dotshermes.ui.chat.ChatScreen
 import app.dotshermes.ui.chat.SupportDialog
+import app.dotshermes.ui.chat.SupportOutboxSheet
+import app.dotshermes.device.SupportOutbox
 import app.dotshermes.ui.chat.VoiceControls
 import app.dotshermes.voice.Dictation
 import app.dotshermes.ui.chat.AttachmentControls
@@ -194,6 +196,11 @@ fun HermesApp(
     val viewing = liveOpen || manualOpen
     var secretsOpen by remember(supportLink) { mutableStateOf(false) }
     var memoriesOpen by remember(supportLink, agentSheetOpen) { mutableStateOf(false) }
+    var outboxOpen by remember(supportLink, agentSheetOpen) { mutableStateOf(false) }
+    val outbox = if (agentSheetOpen && supportLink != null) key(supportLink) {
+        remember(supportLink) { SupportOutbox.entries(context.applicationContext, supportLink) }
+            .collectAsStateWithLifecycle(initialValue = emptyList()).value
+    } else emptyList()
     var supportOpen by remember(supportLink) { mutableStateOf(false) }
     var selectedMessage by remember(supportLink) { mutableStateOf<ChatMessage?>(null) }
     var needsSetup by remember(link?.id, link?.config) {
@@ -472,6 +479,8 @@ fun HermesApp(
                     else -> AgentSettings(
                         onMemories = if (supportLink == null) null else ({ memoriesOpen = true }),
                         onSecrets = if (supportLink?.url == BuildConfig.DEFAULT_GATEWAY_URL) ({ secretsOpen = true }) else null,
+                        onSupportOutbox = { outboxOpen = true },
+                        outboxCount = outbox.size,
                         onRequestChange = if (supportLink == null) null else ({ selectedMessage = null; supportOpen = true }),
                         agentId = activeAgent.orEmpty(),
                         scheduled = AppContainer.agents.activeRepo.collectAsStateWithLifecycle().value.scheduled.collectAsStateWithLifecycle().value,
@@ -516,6 +525,11 @@ fun HermesApp(
                 }) { action, info, value ->
                     app.dotshermes.device.secretExchange(context, supportLink, prompt, action, info, value)
                 }
+            }
+        }
+        if (outboxOpen && supportLink != null) {
+            SupportOutboxSheet(outbox, { outboxOpen = false }) { id ->
+                SupportOutbox.discard(context, supportLink, id)
             }
         }
         if (supportOpen && supportLink != null) {

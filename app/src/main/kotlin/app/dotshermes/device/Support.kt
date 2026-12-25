@@ -15,7 +15,7 @@ import java.time.Instant
 
 internal const val COMMENT_LIMIT = 1000
 
-private const val REFERENCE_ONLY = "[Message preview omitted]"
+internal const val REFERENCE_ONLY = "[Message preview omitted]"
 internal fun supportPreview(content: MessageContent): String? = when (content) {
     is MessageContent.Text -> content.text.split('\n').filterNot { it.trimStart().startsWith(">") }
         .joinToString("\n").trim().let { text ->
@@ -89,14 +89,12 @@ internal suspend fun changeProgress(context: Context, agent: String, id: String)
 }
 
 internal suspend fun sendSupport(context: Context, link: AgentLink, message: ChatMessage?, comment: String): String {
-    if (!currentSupportLink(context, link)) return "offline"
+    if (AppContainer.agents.store.get(link.id) != link) return "unpaired"
     if (containsConnectionToken(link, comment)) return "connection_token"
     if (message != null && (message.remoteId.isNullOrBlank() || message.speaker != null ||
             supportPreview(message.content).isNullOrBlank())) return "missing_message"
     val raw = supportPayload(link, message, comment) ?: return "invalid"
-    val proof = PhoneSend.supportProof(context, link, raw) ?: return "unpaired"
-    if (!currentSupportLink(context, link)) return "offline"
-    val frame = JSONObject().put("type", "support").put("payload", raw).put("proof", proof)
-    // Dedicated, ref-matched one-shot request. Never enqueue as chat or retry on reconnect.
-    return QuickReply.request(link.id, frame, 35_000, expected = link.config)?.optString("status") ?: "unknown"
+    val id = SupportOutbox.save(context, link, raw) ?: return "save_failed"
+    if (!currentSupportLink(context, link)) return "queued"
+    return SupportOutbox.deliver(context, link, id)
 }

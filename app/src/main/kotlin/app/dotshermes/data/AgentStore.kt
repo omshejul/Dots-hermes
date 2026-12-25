@@ -65,6 +65,7 @@ class AgentStore(private val context: Context) {
         if (all.find { it.id == link.id }?.config != link.config) {
             app.dotshermes.places.Places(context).clearMonitors(link.id)
             app.dotshermes.device.DeviceAccess(context, link.id).clear()
+            app.dotshermes.device.SupportOutbox.clear(context, link.id)
         }
         if (all.any { it.id == link.id }) all.map { if (it.id == link.id) link else it } else all + link
     }
@@ -76,6 +77,7 @@ class AgentStore(private val context: Context) {
     fun remove(id: String) {
         app.dotshermes.places.Places(context).clearMonitors(id)
         app.dotshermes.device.DeviceAccess(context, id).clear()
+        app.dotshermes.device.SupportOutbox.clear(context, id)
         save { all -> all.filterNot { it.id == id } }
     }
 

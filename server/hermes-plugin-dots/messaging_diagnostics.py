@@ -122,6 +122,12 @@ async def support(adapter, frame, ws):
                 or data.get("agent_id") != adapter._agent_id or data.get("action") not in ("problem", "change")):
             raise ValueError
         fields = {"action", "agent_id", "chat", "comment", "ts"}
+        action = "support"
+        if "submission_id" in data:
+            uid = data["submission_id"]
+            if not isinstance(uid, str) or str(uuid.UUID(uid, version=4)) != uid:
+                raise ValueError
+            fields.add("submission_id")
         if data["action"] == "problem":
             fields.update(("message_id", "message"))
             if data.get("context") == "relevant":
@@ -129,17 +135,20 @@ async def support(adapter, frame, ws):
             selected = _selected(adapter._history, data.get("message_id"))
             reference_only = data.get("context") == "relevant" and data.get("message") == "[Message preview omitted]"
             if not selected or (not reference_only and data.get("message") != selected):
-                status = "missing_message"
-                raise ValueError
+                if "submission_id" not in data:
+                    status = "missing_message"
+                    raise ValueError
+                # A lost confirmation may outlive the original message. Never initiate a send here.
+                action = "support_lookup"
         elif not data.get("comment", "").strip():
             raise ValueError
         if (set(data) != fields or not isinstance(data["comment"], str) or len(data["comment"]) > 1000
                 or adapter._token in data["comment"] or adapter._token in data.get("message", "")):
             raise ValueError
         status = "unknown"  # Only the broker can confirm it stopped before dispatch.
-        result = await asyncio.to_thread(technical_request, dict(action="support", payload=raw, proof=proof))
+        result = await asyncio.to_thread(technical_request, dict(action=action, payload=raw, proof=proof))
         value = result.get("status")
-        if value in ("sent", "busy", "invalid", "skipped", "unavailable"):
+        if value in ("sent", "busy", "invalid", "skipped", "unavailable", "missing_message"):
             status = value
     except (ValueError, KeyError, AttributeError, TypeError, RecursionError):
         pass
@@ -234,7 +243,7 @@ def technical_request(args):
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         pass
     # Missing subprocess output does not establish whether the request was sent.
-    return {"status": "unknown" if args.get("action") == "support" else "unavailable"}
+    return {"status": "unknown" if args.get("action") in ("support", "support_lookup") else "unavailable"}
 
 
 if __name__ == "__main__":

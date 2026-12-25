@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import uuid
 from unittest.mock import patch
 
 import technical_repairs as broker
@@ -87,6 +88,49 @@ class TechnicalRepairs(unittest.TestCase):
         self.assertNotEqual(first["id"], second["id"])
         self.assertEqual(len(self.sent), 2)
         self.assertEqual(self.limits, [0, 0])
+
+    def test_queued_submission_id_is_signed_and_bound_to_one_payload_beyond_one_day(self):
+        for invalid in (None, "", 123, "not-a-uuid", str(uuid.uuid1())):
+            self.assertEqual(broker.handle(self.feedback(submission_id=invalid)), {"status": "invalid"})
+        uid = str(uuid.uuid4())
+        request = self.feedback(submission_id=uid)
+        tampered = dict(request, payload=request["payload"].replace(uid, str(uuid.uuid4())))
+        self.assertEqual(broker.handle(tampered), {"status": "invalid"})
+        self.assertEqual(broker.handle(dict(request, action="support_lookup")), {"status": "invalid"})
+        with patch.dict(self.info, pendingRequestCount=1):
+            self.assertEqual(broker.handle(request), {"status": "busy"})
+        self.assertFalse(self.sent)
+        first = broker.handle(request)
+        self.assertEqual(first["status"], "sent")
+        with patch.object(broker.time, "time", return_value=time.time() + 172800):
+            self.assertEqual(broker.handle(request), {"status": "invalid"})  # Must sign a fresh timestamp.
+            self.assertEqual(broker.handle(self.feedback(submission_id=uid)), first)
+            self.assertEqual(broker.handle(self.feedback(submission_id=uid, comment="Different")), {"status": "invalid"})
+            self.assertNotEqual(broker.handle(self.feedback(submission_id=str(uuid.uuid4())))["id"], first["id"])
+        self.assertEqual(len(self.sent), 2)
+        self.assertNotIn(uid, self.sent[0])
+        for raw in (uid.encode(), b"Larger text"):
+            self.assertNotIn(raw, broker.DB.read_bytes())
+
+    def test_queued_problem_lookup_recovers_a_lost_receipt_without_dispatch(self):
+        data = dict(submission_id=str(uuid.uuid4()), action="problem", message_id="selected",
+                    message="A synthetic place", context="relevant")
+        lookup = dict(self.feedback(**data), action="support_lookup")
+        self.assertEqual(broker.handle(lookup), {"status": "missing_message"})
+        self.run.assert_not_called()
+        with patch.object(broker, "send", return_value=None) as attempted:
+            self.assertEqual(broker.handle(self.feedback(**data)), {"status": "unknown"})
+            post = dict(role="user", text=attempted.call_args.args[1], runId="run-1")
+            with patch.object(broker.time, "time", return_value=time.time() + 172800), patch.object(
+                    broker, "BASE_RULES", "Updated instructions."):
+                lookup = dict(self.feedback(**data), action="support_lookup")
+                self.assertEqual(broker.handle(self.feedback(**data)), {"status": "unknown"})
+                self.messages.extend([post] + [dict(role="assistant", text="Other")] * 20)
+                recovered = broker.handle(lookup)
+                self.assertEqual(recovered["status"], "sent")
+                self.assertEqual(broker.handle(self.feedback(**data)), recovered)
+                self.assertEqual(broker.handle(lookup), recovered)
+            attempted.assert_called_once()
 
     def test_distinct_feed_receipt_after_dedupe_window(self):
         first = broker.handle(self.feedback())

@@ -39,7 +39,7 @@ internal fun SupportDialog(
     var comment by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
-    val finished = result == "sent" || result == "unknown" || result == "missing_message"
+    val finished = result == "queued" || result == "sent" || result == "unknown" || result == "missing_message"
     val allowed = !sending && (problem || comment.isNotBlank()) && comment.length <= COMMENT_LIMIT
     val muted = if (Ink.dark) Ink.Secondary else Color(0xFF606069)
     val accent = MaterialTheme.colorScheme.primary.readableAccent(Ink.dark)
@@ -94,7 +94,7 @@ internal fun SupportDialog(
                             else -> "Only your request goes to Menaka’s private support chat."
                         }
                         val access = if (problem) " Support may read the full message, related chat history and diagnostics." else ""
-                        Text("$shared$access Leave out passwords and codes.",
+                        Text(shared + access,
                             color = muted, style = MaterialTheme.typography.bodySmall)
                     }
                     result?.let {
@@ -122,7 +122,7 @@ internal fun SupportDialog(
                             result = try {
                                 when (val status = send(input)) {
                                     "sent", "busy", "offline", "unpaired", "invalid", "skipped", "unavailable",
-                                    "connection_token", "missing_message" -> status
+                                    "queued", "save_failed", "connection_token", "missing_message" -> status
                                     else -> "unknown"
                                 }
                             } catch (e: CancellationException) {
@@ -173,6 +173,7 @@ private fun ReportPreview(preview: String, accent: Color) {
 @Composable
 private fun SupportReceipt(problem: Boolean, status: String?, comment: String, accent: Color) {
     val sent = status == "sent"
+    val queued = status == "queued"
     val missing = status == "missing_message"
     val receipt = if (problem) "Problem report sent" else "Change request sent"
     Row(Modifier.semantics { liveRegion = LiveRegionMode.Polite; heading() },
@@ -183,25 +184,29 @@ private fun SupportReceipt(problem: Boolean, status: String?, comment: String, a
             else -> Icons.Rounded.Schedule
         }, null, Modifier.size(28.dp), tint = accent)
         Text(when {
+            queued -> if (problem) "Report queued" else "Request queued"
             sent -> receipt
             missing -> "Message unavailable"
             else -> "Couldn’t confirm delivery"
         }, style = MaterialTheme.typography.headlineSmall, color = Ink.Primary)
     }
     Text(when {
+        queued -> "Saved on this phone. We’ll retry automatically when support is reachable. " +
+            "You can check Settings → Support outbox."
         missing -> "Nothing was sent. " + (if (comment.isNotBlank()) "Copy your comment before closing. " else "") +
             "In your private chat, press and hold another message and choose “Report a problem”."
         !sent -> "Check your chat for “$receipt” before sending again. Your message may have gone through."
         problem -> "If a receipt appears in chat, tap it to see your report details."
         else -> "If a receipt appears in chat, tap it to check progress on your request."
     }, color = Ink.Primary, style = MaterialTheme.typography.bodyLarge)
-    if (!sent && comment.isNotBlank()) {
+    if (!sent && !queued && comment.isNotBlank()) {
         SelectionContainer { Text(comment, Modifier.fillMaxWidth().background(Ink.Surface, MaterialTheme.shapes.large)
             .padding(14.dp), color = Ink.Primary) }
     }
 }
 
 private fun supportError(status: String) = when (status) {
+    "save_failed" -> "Couldn’t save on this phone. Check your storage and try again."
     "busy" -> "Support is busy. Nothing was sent. Try again in a moment."
     "offline" -> "Reconnect to your private chat and try again."
     "unpaired" -> "Couldn’t verify this phone. Check your connection to Menaka and try again."

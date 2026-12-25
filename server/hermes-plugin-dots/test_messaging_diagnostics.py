@@ -266,6 +266,28 @@ class PrivateSupport(unittest.IsolatedAsyncioTestCase):
             self.assert_reply(status if status != "answered" else "unknown")
         self.adapter.reminders.confirmed.assert_not_awaited()
 
+    async def test_queued_native_one_shot_signed_id_and_missing_selection_lookup(self):
+        data = dict(self.data, submission_id=str(uuid.uuid4()), context="relevant")
+        for bad in (None, 1, "x", str(uuid.uuid1())):
+            await self.send(dict(data, submission_id=bad))
+            self.assert_reply("invalid")
+            self.request.assert_not_called()
+        for changes in (dict(native=False), dict(web="web"), dict(foreground=False)):
+            with patch.dict(self.client, changes):
+                await self.send(data)
+                self.request.assert_not_called()
+        for payload in (data, dict(action="change", agent_id="app", chat="owner", comment="Test", ts=123,
+                                   submission_id=str(uuid.uuid4()))):
+            await self.send(payload)
+            self.request.assert_called_once_with(dict(action="support", payload=json.dumps(payload), proof="a" * 64))
+            self.assert_reply("sent")
+        self.adapter._history.clear()
+        for status in ("sent", "unknown", "missing_message"):
+            self.request.return_value = dict(status=status)
+            await self.send(data)
+            self.request.assert_called_once_with(dict(action="support_lookup", payload=json.dumps(data), proof="a" * 64))
+            self.assert_reply(status)
+
     async def test_signed_reference_needs_private_selection_and_context(self):
         data = dict(self.data, context="relevant", message="[Message preview omitted]")
         with patch.dict(self.event, text="Drop a location pin. 📌"):
