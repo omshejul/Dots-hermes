@@ -118,3 +118,22 @@ test('Chromium mobile, live JPEG, controls, handback, viewport, and fixed-width 
     await send('stop')
   } finally { await chrome.close() }
 })
+
+test('work mobile tap uses one pointer click even when the extension rejects touch', async () => {
+  const clicks = []
+  const page = { once() {}, url: () => 'https://example.org/', mouse: {
+    click: async (x, y) => clicks.push([x, y])
+  }}
+  const cdp = { on() {}, async send(method) {
+    assert.equal(method, 'Page.getLayoutMetrics')
+    return {cssVisualViewport: {clientWidth: 412, clientHeight: 838}}
+  }}
+  const live = new LivePage(page, cdp, {viewport: {width:412, height:838}}, undefined, {touch:false})
+  const send = (action, epoch) => live.live({action, epoch, owner:'phone', expires:Date.now()+3500, x:.25, y:.5})
+  const held = await send('take', 0)
+  const result = await send('click', held.epoch)
+  assert.deepEqual(clicks, [[103,419]])
+  assert.equal(result.owner, 'phone')
+  assert.equal(result.desktop, false)
+  await send('stop', result.epoch)
+})

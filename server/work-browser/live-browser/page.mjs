@@ -16,7 +16,8 @@ function fresh(expires) {
 const fraction = n => Number.isFinite(n) && n >= 0 && n <= 1
 
 export class LivePage {
-  constructor(page, cdp, phone, invalidate = () => {}) {
+  constructor(page, cdp, phone, invalidate = () => {}, {touch = true} = {}) {
+    this.touch = touch
     this.page = page
     this.cdp = cdp
     this.phone = phone
@@ -171,7 +172,7 @@ export class LivePage {
     const point = { x: Math.min(x * view.clientWidth, view.clientWidth - 1),
       y: Math.min(y * view.clientHeight, view.clientHeight - 1) }
     if (action === 'click') {
-      if (this.desktop) return this.page.mouse.click(point.x, point.y)
+      if (this.desktop || !this.touch) return this.page.mouse.click(point.x, point.y)
       await this.cdp.send('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[point]})
       return this.cdp.send('Input.dispatchTouchEvent', {type:'touchEnd', touchPoints:[]})
     }
