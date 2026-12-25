@@ -179,7 +179,8 @@ class VoiceCallActivity : ComponentActivity() {
 
     private fun updateOverlay() {
         if (!guide.sharing || inCall || ending || !projection.isActive) return
-        if (!overlay.show(guide.hint, guide.captions)) {
+        projection.updateStatus(guide.visibility)
+        if (!overlay.show(guide.hint, guide.captions, guide.visibility)) {
             guide.error = "Use the sharing notification to return. Allow display over other apps for doodles."
         }
     }
@@ -211,6 +212,7 @@ class VoiceCallActivity : ComponentActivity() {
         if (::projection.isInitialized) {
             overlay.hide()
             projection.setInCall(true)
+            if (guide.sharing) projection.updateStatus("Screen sharing paused")
         }
     }
 

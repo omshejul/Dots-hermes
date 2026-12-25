@@ -34,6 +34,7 @@ internal class GuideOverlay(
     private val shown = mutableSetOf<View>()
     private var step: GuideHint? = null
     private var captions = true
+    private var status = ""
     private var expanded = false
     private var head: GuideHead? = null
     private var ink: View? = null
@@ -57,7 +58,7 @@ internal class GuideOverlay(
         if (view != null && shown.remove(view)) runCatching { wm.removeViewImmediate(view) }
     }
 
-    fun show(hint: GuideHint?, captions: Boolean): Boolean {
+    fun show(hint: GuideHint?, captions: Boolean, status: String = this.status): Boolean {
         if (!Settings.canDrawOverlays(activity)) {
             hide()
             return false
@@ -65,6 +66,7 @@ internal class GuideOverlay(
         if (step != hint || !captions) expanded = false
         step = hint
         this.captions = captions
+        this.status = status
         return try {
             position()
             true
@@ -115,6 +117,7 @@ internal class GuideOverlay(
             onRotation = { if (head === this) show(null, this@GuideOverlay.captions) }
             head = this
         }
+        portrait.contentDescription = "$status. Return to call with ${look.displayName}"
         val nextMask = Region()
         fun mark(rect: Rect) {
             nextMask.op(Rect(rect).apply { inset(-dp(4), -dp(4)) }, Region.Op.UNION)
@@ -124,8 +127,8 @@ internal class GuideOverlay(
         remove(label)
         label = null
         val above = target == null || area.bottom <= target.top
-        val cap = if (h != null && captions && space >= dp(104)) {
-            GuideCaption(context, h, expanded) {
+        val cap = if ((status.isNotEmpty() || h != null && captions) && space >= dp(104)) {
+            GuideCaption(context, h.takeIf { captions }, expanded, status) {
                 expanded = !expanded
                 show(step, this.captions)
             }.also {
@@ -160,7 +163,7 @@ internal class GuideOverlay(
             val y = top + (height - cap.measuredHeight) / 2
             val rect = Rect(right - cap.measuredWidth, y, right, y + cap.measuredHeight)
             mark(rect)
-            place(cap, rect)
+            place(cap, rect, drawing = h == null || !captions)
         }
         mask = nextMask
     }

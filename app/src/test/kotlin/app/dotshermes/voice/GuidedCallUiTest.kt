@@ -85,6 +85,7 @@ class GuidedCallUiTest {
         ui.runOnIdle { sharing() }
         ui.onNodeWithText("Tap Display & touch", substring = true).assertIsDisplayed()
         ui.onNodeWithText("How do I switch on dark mode?").assertIsDisplayed()
+        ui.onNodeWithText("Sharing paused", substring = true).assertIsDisplayed()
         render("in-chat")
         viewPortrait()
         assertEquals(0, end)

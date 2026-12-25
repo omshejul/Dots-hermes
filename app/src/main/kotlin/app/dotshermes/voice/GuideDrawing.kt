@@ -55,7 +55,7 @@ internal class GuideHead(context: Context, look: DotAppearance, side: Int) : Vie
 }
 
 internal class GuideCaption(
-    context: Context, hint: GuideHint, expanded: Boolean, toggle: () -> Unit,
+    context: Context, hint: GuideHint?, expanded: Boolean, status: String = "", toggle: () -> Unit,
 ) : ScrollView(context) {
     init {
         val d = resources.displayMetrics.density
@@ -74,6 +74,7 @@ internal class GuideCaption(
                     val x = (13 + i * 4) * d
                     canvas.drawLine(x, y - h * d, x, y + h * d, brush)
                 }
+                if (hint == null) return
                 val x = width - 18 * d
                 val rise = if (expanded) 2 * d else -2 * d
                 canvas.drawLine(x - 5 * d, y - rise, x, y + rise, brush)
@@ -82,13 +83,20 @@ internal class GuideCaption(
         }.apply {
             textSize = 16.5f
             setTextColor(Color.WHITE)
-            setPadding(dp(38), dp(10), dp(32), dp(10))
+            setPadding(dp(38), dp(10), dp(if (hint == null) 14 else 32), dp(10))
             minHeight = dp(51)
             gravity = Gravity.CENTER_VERTICAL
-            maxLines = if (expanded) Int.MAX_VALUE else 2
+            maxLines = if (expanded) Int.MAX_VALUE else if (status.isEmpty()) 2 else 3
             ellipsize = if (expanded) null else TextUtils.TruncateAt.END
-            text = SpannableStringBuilder(hint.title).apply {
-                setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            text = SpannableStringBuilder(status).apply label@{
+                val color = if (status == "Screen visible") 0xFF94F1C2.toInt() else 0xFFFFDF9A.toInt()
+                setSpan(ForegroundColorSpan(color), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (hint == null) return@label
+                if (isNotEmpty()) append("\n")
+                val titleStart = length
+                append(hint.title)
+                setSpan(StyleSpan(Typeface.BOLD), titleStart, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 if (expanded && hint.detail.isNotBlank()) {
                     append("\n")
                     val start = length
@@ -97,7 +105,7 @@ internal class GuideCaption(
                     setSpan(RelativeSizeSpan(.93f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
             }
-            setOnClickListener { toggle() }
+            if (hint != null) setOnClickListener { toggle() }
         }
         background = GradientDrawable().apply {
             setColor(0xFF103358.toInt())

@@ -50,6 +50,7 @@ internal fun screenSample(
 internal class FrameGate {
     private var reference: IntArray? = null
     private var readyAt = Long.MAX_VALUE
+    private var deadline = Long.MAX_VALUE
     private var next = 0L
 
     fun changed(sample: IntArray?, now: Long): Boolean {
@@ -59,20 +60,24 @@ internal class FrameGate {
             val differences = sample.indices.count {
                 sample[it] >= 0 && old[it] >= 0 && abs(sample[it] - old[it]) > 28
             }
-            if (differences < 8) {
+            // A cursor or small spinner must not continually cancel screen analysis.
+            if (differences < maxOf(8, sample.size / 100)) {
                 // Pixels newly revealed after moving our bubble now have a baseline.
                 for (i in old.indices) if (old[i] < 0) old[i] = sample[i]
                 return false
             }
         }
         reference = sample
-        readyAt = if (sample == null) Long.MAX_VALUE else maxOf(next, now + 400)
+        // Prefer a settled frame, but take the newest one after 1.2s of motion.
+        deadline = if (sample == null) Long.MAX_VALUE else minOf(deadline, now + 1200)
+        readyAt = if (sample == null) Long.MAX_VALUE else maxOf(next, minOf(deadline, now + 400))
         return true
     }
 
     fun due(now: Long): Boolean {
         if (now < readyAt) return false
         readyAt = Long.MAX_VALUE
+        deadline = Long.MAX_VALUE
         next = now + 2000
         return true
     }

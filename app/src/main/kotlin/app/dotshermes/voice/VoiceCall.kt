@@ -7,6 +7,7 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import app.dotshermes.data.AgentLink
 import kotlinx.coroutines.runBlocking
 import okhttp3.*
@@ -15,6 +16,7 @@ import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 
 internal fun callRequest(agent: AgentLink): Request = Request.Builder().url(agent.url.trim())
@@ -54,7 +56,10 @@ internal class VoiceCall(
     private var player: AudioTrack? = null
     private var echo: AcousticEchoCanceler? = null
     private var writer: Thread? = null
-    private val queue = ArrayBlockingQueue<Pair<Long, ByteString>>(128)
+    private data class Packet(val version: Long, val bytes: ByteString, val cue: JSONObject?)
+    private val queue = ArrayBlockingQueue<Packet>(128)
+    private var cue: JSONObject? = null // ordered socket callbacks only
+    private val feedback = CallFeedback(context)
     private val gate = Any()
     @Volatile private var epoch = 0L
     @Volatile private var closed = false
@@ -72,6 +77,7 @@ internal class VoiceCall(
             }
             manager.mode = AudioManager.MODE_IN_COMMUNICATION
             audio.prepare()
+            if (reminder.isNullOrBlank() && batch.isNullOrBlank()) feedback.connecting()
             socket = client.newWebSocket(callRequest(agent), this)
             main.postDelayed(timeout, 20_000)
         }.onFailure { fail() }
@@ -97,8 +103,13 @@ internal class VoiceCall(
                     openAudio(webSocket)
                 }.onFailure { fail() }
             }
-            "transcript", "guide", "guide_error" -> main.post { if (!closed) guide.receive(event) }
+            "guide", "guide_error" -> {
+                cue = event.takeIf { it.optString("type") == "guide" && it.optBoolean("speak", true) }
+                main.post { if (!closed) guide.awaitSpeech(event, main) }
+            }
+            "transcript", "screen_status" -> main.post { if (!closed) guide.receive(event) }
             "interrupt" -> synchronized(gate) {
+                cue = null
                 epoch++
                 queue.clear()
                 haptics.flush()
@@ -109,7 +120,7 @@ internal class VoiceCall(
     }
 
     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-        if (bytes.size > BYTES_PER_SECOND * 4 || bytes.size % 2 != 0 || !queue.offer(epoch to bytes)) fail()
+        if (bytes.size > BYTES_PER_SECOND * 4 || bytes.size % 2 != 0 || !queue.offer(Packet(epoch, bytes, cue))) fail()
     }
 
     @SuppressLint("MissingPermission")
@@ -135,18 +146,34 @@ internal class VoiceCall(
             val primed = track.write(silence, 0, silence.size, AudioTrack.WRITE_NON_BLOCKING)
             if (primed > 0) haptics.written(track, silence, 0, primed)
         }
+        feedback.connected()
         status(null)
         writer = thread(name = "Menaka playback") {
             runCatching {
                 runBlocking { audio.awaitInitialOutput() }
+                val timing = GuideTiming()
                 while (!closed) {
-                    val (version, packet) = queue.take()
+                    val (version, packet, marker) = queue.take()
                     val data = packet.toByteArray()
+                    var onset = timing.onset(marker, data, SystemClock.elapsedRealtime())
                     var offset = 0
                     while (!closed && version == epoch && offset < data.size) {
+                        if (marker != null && offset == onset) {
+                            onset = -1 // a nonblocking write may return zero
+                            val queued = synchronized(gate) {
+                                if (closed || version != epoch) null else haptics.bufferedMs(track)
+                            } ?: break
+                            val skip = CountDownLatch(1)
+                            main.postDelayed({
+                                if (closed || version != epoch || !guide.reveal(marker)) skip.countDown()
+                            }, (queued - 250L).coerceAtLeast(0))
+                            // Queued audio drains during this wait. Never hold the audio lock or UI thread.
+                            if (queued < 250) skip.await(250, TimeUnit.MILLISECONDS)
+                        }
+                        val end = if (onset > offset) onset else data.size
                         val n = synchronized(gate) {
                             if (version != epoch || closed) 0 else
-                                track.write(data, offset, data.size - offset, AudioTrack.WRITE_NON_BLOCKING).also { n ->
+                                track.write(data, offset, end - offset, AudioTrack.WRITE_NON_BLOCKING).also { n ->
                                     if (n > 0) runCatching { haptics.written(track, data, offset, n) }
                                 }
                         }
@@ -188,6 +215,7 @@ internal class VoiceCall(
     fun close() {
         if (closed) return
         closed = true
+        feedback.close()
         guide.close()
         main.removeCallbacks(timeout)
         socket?.cancel()
@@ -213,5 +241,26 @@ internal class VoiceCall(
 
     companion object {
         private val client = OkHttpClient.Builder().followRedirects(false).pingInterval(15, TimeUnit.SECONDS).build()
+    }
+}
+
+// Only audio received after a guide can release it. Ignore silence and speech already underway.
+internal class GuideTiming {
+    private var detector = PhraseDetector()
+    private var lastEnd = 0L
+    private var consumed: JSONObject? = null
+
+    fun onset(cue: JSONObject?, data: ByteArray, now: Long): Int {
+        if (now - lastEnd >= 120) detector = PhraseDetector()
+        lastEnd = now + data.size * 1000L / BYTES_PER_SECOND
+        var start = -1
+        for (i in 0 until data.size - 1 step 2) {
+            if (detector.sample((data[i].toInt() and 255) or (data[i + 1].toInt() shl 8)) &&
+                cue != null && cue !== consumed) {
+                consumed = cue
+                start = (i + 2 - BYTES_PER_SECOND / 100).coerceAtLeast(0)
+            }
+        }
+        return start
     }
 }

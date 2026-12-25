@@ -86,7 +86,7 @@ internal fun GuidedCallSurface(
                                 fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Icon(Icons.Rounded.Call, null, Modifier.size(15.dp), tint = Color(0xFF82DFAD))
-                                Text(status, fontSize = 15.sp, color = Color(0xFFD7E2F0), maxLines = 1)
+                                Text(if (guide.sharing) "Sharing paused · $status" else status, fontSize = 15.sp, color = Color(0xFFD7E2F0), maxLines = 1)
                             }
                         }
                         CallTranscript(guide, look, Modifier.weight(1f))
@@ -98,7 +98,7 @@ internal fun GuidedCallSurface(
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Icon(if (guide.sharing) Icons.Rounded.Cast else Icons.Rounded.Call, null,
                                         Modifier.size(16.dp), tint = Color.White.copy(.75f))
-                                    Text(if (guide.sharing) "Sharing screen" else "Audio call",
+                                    Text(if (guide.sharing) "Sharing paused" else "Audio call",
                                         color = Color.White.copy(.8f), fontSize = 15.sp)
                                 }
                                 Spacer(Modifier.height(14.dp))

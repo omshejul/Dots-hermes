@@ -20,10 +20,30 @@ import androidx.core.content.ContextCompat
 import app.dotshermes.R
 import java.util.UUID
 
+// A static app may never produce another image after a busy socket rejects a send.
+// Retain only that frame and drop it on every content or lifecycle transition.
+internal class FrameDelivery(private val main: Handler, private val send: (ByteArray) -> Boolean) {
+    private var pending: ByteArray? = null
+    private val retry = Runnable { pending?.let(::submit) }
+
+    fun submit(bytes: ByteArray) {
+        clear()
+        if (!send(bytes)) {
+            pending = bytes
+            main.postDelayed(retry, 1000)
+        }
+    }
+
+    fun clear() {
+        main.removeCallbacks(retry)
+        pending = null
+    }
+}
+
 /** All state transitions and callbacks run on the main thread. A new grant owns one display. */
 internal class ScreenProjection(
     private val activity: VoiceCallActivity,
-    private val onFrame: (ByteArray) -> Unit,
+    private val onFrame: (ByteArray) -> Boolean,
     private val onContentChanged: () -> Unit,
     private val onStopped: (String?) -> Unit,
     private val onStarted: () -> Unit = {},
@@ -67,9 +87,12 @@ internal class ScreenProjection(
 
     fun stop() { current?.finish(null) }
 
+    fun updateStatus(text: String) { current?.updateStatus(text) }
+
     private inner class Capture : MediaProjection.Callback(), DisplayManager.DisplayListener {
         val id = UUID.randomUUID().toString()
         private val main = Handler(Looper.getMainLooper())
+        private val delivery = FrameDelivery(main, onFrame)
         private val displays = activity.getSystemService(DisplayManager::class.java)
         private var service: ScreenShareService? = null
         private var projection: MediaProjection? = null
@@ -84,6 +107,15 @@ internal class ScreenProjection(
         fun attach(host: ScreenShareService) {
             service = host
             host.end = { finish(null) }
+        }
+
+        fun updateStatus(text: String) {
+            if (projection != null) service?.updateStatus(text)
+        }
+
+        private fun invalidate() {
+            delivery.clear()
+            onContentChanged()
         }
 
         fun start(data: Intent) {
@@ -158,7 +190,7 @@ internal class ScreenProjection(
                 pump?.close()
                 pump = null
                 bounds = null
-                onContentChanged()
+                invalidate()
                 if (current !== this) return
                 if (width <= 0 || height <= 0) {
                     output.surface = null
@@ -177,9 +209,9 @@ internal class ScreenProjection(
                 val frames = ScreenFrames(worker, reader, region, overlayMask) { from, bytes ->
                     main.post {
                         if (current === this && pump === from) {
-                            if (bytes == null) onContentChanged()
+                            if (bytes == null) invalidate()
                             else if (bytes.isEmpty()) finish(FAILED)
-                            else onFrame(bytes)
+                            else delivery.submit(bytes)
                         }
                     }
                 }
@@ -208,7 +240,7 @@ internal class ScreenProjection(
                 it.stopForeground(Service.STOP_FOREGROUND_REMOVE)
                 it.stopSelf()
             }
-            onContentChanged()
+            invalidate()
             onStopped(reason)
         }
     }
@@ -220,6 +252,7 @@ internal class ShareStart(val id: String, val begin: (ScreenShareService) -> Uni
 class ScreenShareService : Service() {
     companion object { internal var pending: ShareStart? = null }
     private var active: String? = null
+    private var sharingNotice: NotificationCompat.Builder? = null
     internal var end: (() -> Unit)? = null
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -246,6 +279,13 @@ class ScreenShareService : Service() {
         foreground(id, sharing = true)
     }
 
+    internal fun updateStatus(text: String) {
+        val notification = sharingNotice ?: return
+        runCatching {
+            getSystemService(NotificationManager::class.java).notify(710, notification.setContentTitle(text).build())
+        }
+    }
+
     private fun foreground(id: String, sharing: Boolean) {
         val channel = "screen-sharing"
         getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -256,12 +296,15 @@ class ScreenShareService : Service() {
             PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 0, Intent(this, ScreenShareService::class.java)
             .setAction("stop-${id}"), PendingIntent.FLAG_IMMUTABLE)
-        val notification = NotificationCompat.Builder(this, channel)
+        val builder = NotificationCompat.Builder(this, channel)
             .setSmallIcon(R.drawable.ic_stat_hermes).setContentTitle(
-                if (sharing) "Sharing your screen with Menaka" else "In a call with Menaka")
+                if (sharing) "Waiting for a visible screen" else "In a call with Menaka")
+            .setOnlyAlertOnce(true)
             .setContentText("Tap to return to your call").setContentIntent(open)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .setOngoing(true).addAction(0, if (sharing) "Stop sharing" else "Cancel sharing", stop).build()
+            .setOngoing(true).addAction(0, if (sharing) "Stop sharing" else "Cancel sharing", stop)
+        sharingNotice = builder.takeIf { sharing }
+        val notification = builder.build()
         if (Build.VERSION.SDK_INT >= 29) {
             val mic = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
             val screen = if (sharing) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0

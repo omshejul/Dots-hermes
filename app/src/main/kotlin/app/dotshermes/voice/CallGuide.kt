@@ -1,6 +1,7 @@
 package app.dotshermes.voice
 
 import android.graphics.RectF
+import android.os.Handler
 import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,6 +16,8 @@ internal data class GuideHint(val title: String, val detail: String, val target:
 // voice socket, never into Compose, the chat database, or an offline queue.
 internal class CallGuide {
     var available by mutableStateOf(false)
+    var visibility by mutableStateOf("Screen not visible")
+        private set
     var sharing by mutableStateOf(false)
     var captions by mutableStateOf(true)
     var messages by mutableStateOf(emptyList<CallLine>())
@@ -47,20 +50,47 @@ internal class CallGuide {
         return true
     }
 
-    fun frame(bytes: ByteArray) {
-        if (!sharing || !available || bytes.isEmpty() || bytes.size > 180 * 1024) return
+    fun frame(bytes: ByteArray): Boolean {
+        if (!sharing || !available || bytes.isEmpty() || bytes.size > 180 * 1024) return false
         val next = ++sequence
-        if (send(JSONObject().put("type", "screen").put("id", next)
-                .put("jpeg", Base64.encodeToString(bytes, Base64.NO_WRAP)).toString())) current = next
-        else error = "Screen sharing is waiting for a better connection."
+        val sent = send(JSONObject().put("type", "screen").put("id", next)
+            .put("jpeg", Base64.encodeToString(bytes, Base64.NO_WRAP)).toString())
+        current = if (sent) next else 0L
+        visibility = if (sent) "Sending screen…" else "Screen not sent"
+        redraw()
+        return sent
+    }
+
+    private var pending: JSONObject? = null
+
+    fun awaitSpeech(event: JSONObject, main: Handler) {
+        if (!available || !sharing || current == 0L || event.optLong("id", -1L) != current) return
+        pending = null
+        if (event.optString("type") == "guide_error" || !event.optBoolean("speak", true) || event.optString("title") == hint?.title) {
+            receive(event)
+            return
+        }
+        pending = event
+        // A silent or interrupted voice response must not hide the step indefinitely.
+        main.postDelayed({ reveal(event) }, 4000)
+    }
+
+    fun reveal(event: JSONObject): Boolean {
+        if (pending !== event) return false
+        pending = null
+        if (!available || !sharing || current == 0L || event.optLong("id", -1L) != current) return false
+        receive(event)
+        return true
     }
 
     fun clearFrame() {
+        pending = null
         if (current != 0L) {
             current = 0L
             send("""{"type":"screen_stop"}""")
         }
-        if (hint != null) {
+        if (hint != null || visibility != "Screen not visible") {
+            visibility = "Screen not visible"
             hint = null
             redraw()
         }
@@ -69,6 +99,16 @@ internal class CallGuide {
     fun receive(event: JSONObject) {
         if (!available) return
         when (event.optString("type")) {
+            "screen_status" -> {
+                if (!sharing || current == 0L || event.optLong("id", -1L) != current) return
+                visibility = when (event.optString("state")) {
+                    "received" -> "Reading screen…"
+                    "visible" -> "Screen visible"
+                    "waiting" -> "Screen received · Say what you need"
+                    else -> return
+                }
+                redraw()
+            }
             "transcript" -> {
                 val who = event.opt("speaker") as? String ?: return
                 if (who != "caller" && who != "Menaka") return
@@ -78,6 +118,7 @@ internal class CallGuide {
             "guide", "guide_error" -> {
                 if (!sharing || current == 0L || event.optLong("id", -1L) != current) return
                 if (event.optString("type") == "guide_error") {
+                    visibility = "Can’t read screen"
                     error = "I couldn’t read this screen."
                     hint = null
                 } else {
@@ -104,6 +145,7 @@ internal class CallGuide {
     }
 
     fun close() {
+        pending = null
         available = false
         sharing = false
         current = 0L

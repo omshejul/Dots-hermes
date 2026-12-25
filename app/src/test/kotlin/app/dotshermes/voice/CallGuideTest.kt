@@ -2,6 +2,10 @@ package app.dotshermes.voice
 
 import android.app.Application
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import org.robolectric.Shadows.shadowOf
+import java.time.Duration
 import android.graphics.RectF
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -21,6 +25,81 @@ class CallGuideTest {
 
     private fun hint(id: Int, target: String = "[0.25,0.0,0.75,0.5]") = JSONObject(
         """{"type":"guide","id":$id,"title":"Tap Display","detail":"Below Notifications","target":$target}""")
+
+    @Test fun screenStepWaitsForSpeechAndExpiresWithoutAudio() {
+        val main = Handler(Looper.getMainLooper())
+        guide.available = true
+        guide.sharing = true
+        guide.frame(byteArrayOf(1))
+        val step = hint(1)
+        guide.awaitSpeech(step, main)
+        shadowOf(main.looper).idleFor(Duration.ofSeconds(2))
+        assertNull(guide.hint)
+        assertTrue(guide.messages.isEmpty())
+        assertFalse(guide.reveal(hint(1)))
+        assertTrue(guide.reveal(step))
+        assertNotNull(guide.hint?.target)
+        assertTrue(guide.messages.single().instruction)
+        guide.clearFrame()
+        guide.frame(byteArrayOf(2))
+        guide.awaitSpeech(hint(2).put("title", "Tap Sound"), main)
+        shadowOf(main.looper).idleFor(Duration.ofSeconds(4))
+        assertEquals("Tap Sound", guide.hint?.title)
+        assertEquals(2, guide.messages.size)
+    }
+
+    @Test fun pendingStepsCannotSurviveScreenChangesOrHangup() {
+        val main = Handler(Looper.getMainLooper())
+        guide.available = true
+        guide.sharing = true
+        guide.frame(byteArrayOf(1))
+        val step = hint(1)
+        guide.awaitSpeech(step, main)
+        guide.clearFrame()
+        assertFalse(guide.reveal(step))
+        guide.frame(byteArrayOf(2))
+        guide.awaitSpeech(hint(2), main)
+        guide.close()
+        shadowOf(main.looper).idleFor(Duration.ofSeconds(5))
+        assertNull(guide.hint)
+        assertTrue(guide.messages.isEmpty())
+    }
+
+    @Test fun receiptIsNotVisibilityAndLateAcknowledgmentsAreIgnored() {
+        guide.available = true
+        guide.sharing = true
+        fun status(id: Int, state: String) = guide.receive(JSONObject().put("type", "screen_status")
+            .put("id", id).put("state", state))
+        assertTrue(guide.frame(byteArrayOf(1)))
+        assertEquals("Sending screen…", guide.visibility)
+        status(1, "received")
+        assertEquals("Reading screen…", guide.visibility)
+        status(1, "visible")
+        assertEquals("Screen visible", guide.visibility)
+        guide.clearFrame()
+        status(1, "visible")
+        assertEquals("Screen not visible", guide.visibility)
+        guide.frame(byteArrayOf(2))
+        status(2, "waiting")
+        status(1, "visible")
+        assertTrue(guide.visibility.contains("Say what you need"))
+        guide.awaitSpeech(hint(2).put("speak", false), Handler(Looper.getMainLooper()))
+        assertNotNull(guide.hint)
+        guide.receive(JSONObject("""{"type":"guide_error","id":2}"""))
+        assertEquals("Can’t read screen", guide.visibility)
+    }
+
+    @Test fun timingSkipsOngoingSpeechAndLocatesFirstNewPhraseOnce() {
+        val timing = GuideTiming()
+        val voice = ByteArray(BYTES_PER_SECOND / 10) { 10 }
+        val silence = ByteArray(BYTES_PER_SECOND / 5)
+        val step = hint(1)
+        assertEquals(-1, timing.onset(null, voice, 0))
+        assertEquals(-1, timing.onset(step, voice, 100))
+        assertEquals(silence.size, timing.onset(step, silence + voice, 200))
+        assertEquals(-1, timing.onset(step, voice, 2000))
+        assertEquals(0, timing.onset(hint(2), voice, 4000))
+    }
 
     @Test fun onlyNegotiatedAndActivelySharedFramesLeaveThePhone() {
         assertFalse(JSONObject(callStart(null)).has("guide"))

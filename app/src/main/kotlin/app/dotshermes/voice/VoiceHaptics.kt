@@ -39,6 +39,9 @@ internal class VoiceHaptics(private val context: Context) {
     private var attempted = false
     private var closed = false
 
+    fun bufferedMs(track: AudioTrack): Long =
+        (written - (track.playbackHeadPosition.toLong() and 0xffffffffL)).coerceAtLeast(0) * 1000 / SAMPLE_RATE
+
     // Only accepted playback frames count. The call's write lock also serializes flush.
     fun written(track: AudioTrack, data: ByteArray, offset: Int, size: Int) {
         for (i in offset until offset + size - 1 step 2) {

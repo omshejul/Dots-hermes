@@ -1,6 +1,8 @@
 package app.dotshermes.voice
 
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -8,6 +10,8 @@ import android.graphics.Color
 import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.Region
+import android.os.Handler
+import android.os.Looper
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,11 +21,49 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.nio.ByteBuffer
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreenProjectionTest {
+    @Test fun retryOnlyTheCurrentFrameWhenTheSocketDrains() {
+        val main = Handler(Looper.getMainLooper())
+        val sent = mutableListOf<Int>()
+        var busy = true
+        val delivery = FrameDelivery(main) { sent.add(it.first().toInt()); !busy }
+        delivery.submit(byteArrayOf(1))
+        delivery.clear()
+        shadowOf(main.looper).idleFor(Duration.ofSeconds(2))
+        assertEquals(listOf(1), sent)
+        delivery.submit(byteArrayOf(2))
+        delivery.submit(byteArrayOf(3))
+        busy = false
+        shadowOf(main.looper).idleFor(Duration.ofSeconds(3))
+        assertEquals(listOf(1, 2, 3, 3), sent)
+    }
+
+    @Test fun animationCannotStarveCaptureAndBlankCancelsTheDeadline() {
+        fun poll(count: Int): List<Int> {
+            val gate = FrameGate()
+            return (0..20).filter { tick ->
+                val now = tick * 240L
+                val sample = IntArray(64 * 88) { if (it < count && tick % 2 == 0) 255 else 0 }
+                gate.changed(sample, now)
+                gate.due(now)
+            }
+        }
+        assertEquals(listOf(2), poll(12)) // A blinking cursor should leave guidance alone.
+        assertEquals(listOf(5, 14), poll(1800)) // Latest image, still rate limited.
+        val gate = FrameGate()
+        repeat(5) { n -> gate.changed(IntArray(128) { n * 40 }, n * 240L) }
+        assertTrue(gate.changed(null, 1200))
+        assertFalse(gate.due(1400))
+        assertTrue(gate.changed(IntArray(128), 1500))
+        assertFalse(gate.due(1600))
+        assertTrue(gate.due(1900))
+    }
+
     @Test fun getLatestStableFrameOnlyAndDismissOldTargetImmediately() {
         val gate = FrameGate()
         val initial = IntArray(128) { if (it < 64) 0 else 200 }
@@ -111,7 +153,9 @@ class ScreenProjectionTest {
             service.share("new")
             assertEquals(android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
                 android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION, service.foregroundServiceType)
-            val notification = shadowOf(service).lastForegroundNotification
+            service.updateStatus("Menaka can see this screen")
+            val notification = shadowOf(service.getSystemService(NotificationManager::class.java)).getNotification(710)
+            assertEquals("Menaka can see this screen", notification.extras.getString(Notification.EXTRA_TITLE))
             val open = shadowOf(notification.contentIntent).savedIntent
             assertEquals(VoiceCallActivity::class.java.name, open.component?.className)
             assertTrue(open.flags and Intent.FLAG_ACTIVITY_REORDER_TO_FRONT != 0)
