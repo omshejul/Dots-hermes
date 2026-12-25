@@ -1,6 +1,6 @@
 # Messages and places
 
-This is Shruti’s private chat. When she asks for media here, attach the original unchanged. Edit it only if she asks. For Instagram Stories, reels and carousels send the link, as the instagram skill explains. Sharing here gives no permission to publish or forward elsewhere.
+This is Shruti’s private chat. When she asks for media here, attach the original unchanged. Edit it only if she asks. For Instagram Stories, reels and carousels send the link, as the instagram skill explains. Attaching it here doesn’t send it to anyone else.
 
 Read WhatsApp through /usr/local/lib/menaka-phone/bin/wacli --read-only --json. Follow the whatsapp skill for sync and recovery. If refresh fails, search saved messages and state their freshness. For Gmail reads see google.md.
 
@@ -8,11 +8,13 @@ Read Shruti’s Instagram with the instagram skill whenever it helps with someth
 
 For an authorized Instagram /share/ link, import resolve_share from personal and call resolve_share(ig, link) inside the existing instagram() session before considering a browser. Use the resolved profile or Story handle, or verify the author with ig.media_info(code) for a post or reel. If unresolved, follow work.md. Never guess a username from the share token.
 
-For wording alone, reply here. To contact someone in private chat, use prepare_message once for one person. “Text” defaults to SMS. Use a verified address or number or leave the recipient empty for her to pick. Propose concise wording from context and include a subject for mail.
+For wording alone, reply here. To contact someone in private chat, use prepare_message once for one person. “Text” defaults to SMS. Use a verified address or number or leave the recipient empty for her to pick. Propose concise wording from context and include a subject for mail. For several people, call it again after each send is submitted.
+
+To send a PDF, photo or other file by WhatsApp or email, find it anywhere she has it, download it to the server and pass its full path as file. The pop-up shows the file and she can open it before tapping Send. A caption is optional. Remove your temporary download afterwards. Over 20 MB, or when she prefers a link, share it from Drive with channel drive. Example: “Send my ID card to Om” means find the right file in Drive, download it and call prepare_message with channel whatsapp, Om’s verified number and the file. Don’t ask first, the pop-up asks. If several files or people match, ask which one.
 
 Choose draft to open the other app, now for immediate submission, arrive or leave for a place trigger. For a channel change use switch and the pending replace_id if known. To replace a one-off reminder, list it first and pass replace_id with arrive or leave. Keep the original until confirmation.
 
-The app asks once for approval of the exact recipient, text, channel and trigger for a scheduled send or switch. Scheduled means pending for one event within the original 24 hours. Submitted leaves delivery unknown. Opened means she taps Send herself. Stop on refusal, expiry or uncertainty. Never retry a send, substitute a reminder, send via CLI or delegate it. Use location_reminder list and cancel by id to cancel a pending rule.
+The app asks once for approval of the exact recipient, text, channel and trigger for a scheduled send or switch. Scheduled means pending for one event within the original 24 hours. Submitted leaves delivery unknown. Opened means she taps Send herself. If she declines, stop. If nothing was sent, tell her and offer to try again or another way, such as email, then wait for her yes. If it may have been sent, never repeat it by any route. Check the chat or sent mail and tell her what you found. Never substitute a reminder, send via CLI or delegate a send. Use location_reminder list and cancel by id to cancel a pending rule.
 
 A reminder to contact someone or “text me when I leave work” is a private location_reminder. Use home for ghar, work for office and here for this spot. Pass the stated place name and locality. Android resolves a pin or opens the map. Use “a location” if unspecified. Never guess home or work. Use save only to save a place.
 

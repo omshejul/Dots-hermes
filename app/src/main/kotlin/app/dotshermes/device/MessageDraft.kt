@@ -16,29 +16,55 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
-internal enum class Channel(val label: String) { whatsapp("WhatsApp"), sms("SMS"), email("Email") }
+internal enum class Channel(val label: String) { whatsapp("WhatsApp"), sms("SMS"), email("Email"), drive("Google Drive") }
+
+/** What she approves: an exact copy already in chat ([sha256]), or a Drive file and the access it gives ([role]). */
+internal data class DraftFile(val id: String, val name: String, val mime: String = "", val size: Long = 0,
+                              val sha256: String = "", val role: String = "", val account: String = "") {
+    fun json(): JSONObject = if (role.isEmpty()) JSONObject().put("id", id).put("name", name).put("mime", mime)
+        .put("size", size).put("sha256", sha256)
+    else JSONObject().put("id", id).put("name", name).put("role", role).put("account", account)
+
+    companion object {
+        fun parse(json: JSONObject, channel: Channel): DraftFile? {
+            val file = DraftFile(json.optString("id"), json.optString("name"), json.optString("mime"),
+                json.optLong("size"), json.optString("sha256"), json.optString("role"), json.optString("account"))
+            val valid = file.name.isNotBlank() && file.name.length <= 255 && !unsafe.containsMatchIn(file.name) &&
+                if (channel == Channel.drive) file.role in setOf("reader", "commenter", "writer") &&
+                    file.id.matches(Regex("[A-Za-z0-9_-]{10,200}"))
+                else channel != Channel.sms && file.role.isEmpty() && file.size > 0 &&
+                    file.id.matches(Regex("[a-f0-9]{32}")) && file.sha256.matches(Regex("[a-f0-9]{64}"))
+            return file.takeIf { valid }
+        }
+    }
+}
+
+private val unsafe = Regex("[\\p{Cc}&&[^\\n\\t]]|[\\u202a-\\u202e\\u2066-\\u2069]")
 
 internal data class MessageDraft(val channel: Channel, val recipient: String, val body: String, val subject: String,
-                                val delivery: String = "draft", val place: String = "", val replaceId: String = "") {
+                                val delivery: String = "draft", val place: String = "", val replaceId: String = "",
+                                val file: DraftFile? = null) {
     val scheduled get() = delivery == "arrive" || delivery == "leave"
     val sendsSms get() = channel == Channel.sms && delivery != "draft"
 
     companion object {
-        private val unsafe = Regex("[\\p{Cc}&&[^\\n\\t]]|[\\u202a-\\u202e\\u2066-\\u2069]")
         fun parse(args: JSONObject): MessageDraft? {
             val channel = Channel.entries.find { it.name == args.opt("channel") } ?: return null
             val recipient = args.opt("recipient") as? String ?: return null
             val subject = args.opt("subject") as? String ?: return null
             val body = args.opt("body") as? String ?: return null
             val switching = args.optString("delivery") == "switch" && channel != Channel.email
-            if ((!switching && body.isBlank()) || body.toByteArray().size > 6000 || subject.length > 180 ||
+            val file = args.optJSONObject("file")?.let { DraftFile.parse(it, channel) ?: return null }
+            if ((channel == Channel.drive && (file == null || body.isNotEmpty())) ||
+                (file != null && args.optString("delivery") != "now")) return null
+            if ((!switching && body.isBlank() && file == null) || body.toByteArray().size > 6000 || subject.length > 180 ||
                 (subject.isNotEmpty() && channel != Channel.email) || recipient.length > 254 ||
                 subject.any { it.isISOControl() } || recipient.any { it.isISOControl() } ||
                 unsafe.containsMatchIn(body + subject + recipient)) return null
             val delivery = args.optString("delivery", "draft")
             val place = placeKey(args.optString("place"))
             val replaceId = args.optString("replace_id")
-            val draft = MessageDraft(channel, recipient, body, subject, delivery, place, replaceId)
+            val draft = MessageDraft(channel, recipient, body, subject, delivery, place, replaceId, file)
             if (switching) return draft
             if (delivery !in setOf("now", "draft", "arrive", "leave") || draft.scheduled != place.isNotEmpty() ||
                 place.length > 40 || unsafe.containsMatchIn(place) || place.any { it.isISOControl() } ||
@@ -51,7 +77,8 @@ internal data class MessageDraft(val channel: Channel, val recipient: String, va
     // One plain address. Never interpret a recipient as a URI, command, list or extra header.
     fun address(input: String, country: String): String? {
         val value = input.trim()
-        if (channel == Channel.email) {
+        if (channel == Channel.drive && value == "anyone") return value
+        if (channel == Channel.email || channel == Channel.drive) {
             return value.takeIf { it.length <= 254 && it.matches(
                 Regex("[A-Za-z0-9_+.-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+")) }
         }
@@ -63,11 +90,11 @@ internal data class MessageDraft(val channel: Channel, val recipient: String, va
         return PhoneNumberUtils.formatNumberToE164(number, country.uppercase())
     }
 
-    fun picker() = Intent(Intent.ACTION_PICK).setType(if (channel == Channel.email) Email.CONTENT_TYPE else Phone.CONTENT_TYPE)
+    fun picker() = Intent(Intent.ACTION_PICK).setType(if (channel == Channel.email || channel == Channel.drive) Email.CONTENT_TYPE else Phone.CONTENT_TYPE)
 
     fun readContact(context: Context, uri: Uri): String? {
         if (uri.scheme != "content" || uri.authority != ContactsContract.AUTHORITY) return null
-        val column = if (channel == Channel.email) Email.ADDRESS else Phone.NUMBER
+        val column = if (channel == Channel.email || channel == Channel.drive) Email.ADDRESS else Phone.NUMBER
         return context.contentResolver.query(uri, arrayOf(column), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         }
@@ -84,6 +111,7 @@ internal data class MessageDraft(val channel: Channel, val recipient: String, va
                 .putExtra("sms_body", body)
             Channel.email -> Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + Uri.encode(to, "@") +
                 "?subject=" + Uri.encode(subject) + "&body=" + Uri.encode(body)))
+            Channel.drive -> error("Drive sharing has no composer")
         }
     }
 }
@@ -95,13 +123,15 @@ internal fun Context.simCountry(): String = runCatching {
 internal class DraftReview(
     val agent: String, val draft: MessageDraft, private val current: () -> Boolean,
 ) {
-    private val deadline = SystemClock.elapsedRealtime() + 70_000
+    // Opening and reading a file takes longer than reading a message.
+    private val time = if (draft.file != null) 150_000L else 70_000L
+    private val deadline = SystemClock.elapsedRealtime() + time
     private val result = CompletableDeferred<JSONObject>()
 
     suspend fun ask(): JSONObject {
         if (!pending.compareAndSet(null, this)) return issue("busy")
         return try {
-            withTimeoutOrNull(70_000) { result.await() } ?: issue("expired")
+            withTimeoutOrNull(time) { result.await() } ?: issue("expired")
         } finally {
             pending.compareAndSet(this, null)
             result.cancel()

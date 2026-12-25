@@ -985,7 +985,7 @@ class GatewayChatRepository(
             val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken)).put("revision", revision)
             if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                 hello.put("browser_live", true).put("secret_input", true)
-                hello.put("places", true).put("profile_reminders", true).put("device_info", true).put("drafts", true).put("one_time", true).put("chat_consent", true)
+                hello.put("places", true).put("profile_reminders", true).put("device_info", true).put("drafts", true).put("draft_files", true).put("one_time", true).put("chat_consent", true)
                 hello.put("routines", sharingRoutines()).put("timing", sharingTiming())
             }
             if (lastSeq > 0) {
@@ -1137,7 +1137,10 @@ class GatewayChatRepository(
         scope.launch(Dispatchers.Main.immediate) {
             if (!current()) return@launch reply(issue("expired"))
             if (!draft.scheduled && draft.delivery != "switch") {
-                reply(DraftReview(localAgent, draft, ::current).resolve(context.applicationContext))
+                val result = DraftReview(localAgent, draft, ::current).resolve(context.applicationContext)
+                // After one approved send, the same request may ask for the next person or file.
+                if (result.optString("status") == "submitted" && lastDraftTurn == turn) lastDraftTurn = null
+                reply(result)
                 return@launch
             }
             val outcome = runCatching {

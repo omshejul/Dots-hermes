@@ -15,7 +15,7 @@ from mcp.types import ImageContent, TextContent, ToolAnnotations
 from conversation_search import search
 from map_links import read_maps_link
 from messaging_diagnostics import technical_request
-from place_bridge import BROWSERS, SPECIALISTS, call_request, call_status, work_request, work_unconfirmed
+from place_bridge import BROWSERS, SPECIALISTS, UNCERTAIN, call_request, call_status, work_request, work_unconfirmed
 from reminders import command, checkin
 from initiative import valid_ticket
 
@@ -226,9 +226,10 @@ def request_secret(owner_turn: str, name: str) -> dict:
 
 
 @app.tool()
-def prepare_message(channel: Literal["whatsapp", "sms", "email"], body: str = "",
+def prepare_message(channel: Literal["whatsapp", "sms", "email", "drive"], body: str = "",
                     recipient: str = "", subject: str = "", delivery: Literal["now","arrive","leave","draft","switch"] = "now",
-                    place: str = "", replace_id: str = "") -> dict:
+                    place: str = "", replace_id: str = "", file: str = "",
+                    role: Literal["reader", "commenter", "writer"] = "reader", account: str = "") -> dict:
     """Request Shruti's approval on her phone for one exact message, only on her current private request.
     Use a verified international phone number or email, or omit recipient for the contact picker. Include an email subject.
     For "WhatsApp Om when I get home", propose a short arrival text, delivery=arrive, place=home.
@@ -236,7 +237,17 @@ def prepare_message(channel: Literal["whatsapp", "sms", "email"], body: str = ""
     message, recipient and trigger. Only pass replace_id if known. Never cancel or recreate a pending send.
     To replace a one-off private reminder use arrive/leave and its replace_id. Include the place and locality.
     Menaka asks in chat for scheduled sends. Do not ask twice. Use draft only to open the external composer.
-    Never substitute a reminder, retry or use another route if approval fails or expires."""
+    To send a PDF, photo or other file by WhatsApp or email, pass its full server path in file, up to 20 MB.
+    Download it first if it is in Drive, Gmail or WhatsApp. body is then an optional caption. She can open the
+    file before approving, so don't attach it separately. Files go out now, never scheduled.
+    To share a Google Drive file, use channel=drive with the Drive file ID in file, recipient as one email
+    or "anyone" for anyone with the link, and role. Pass account if the file isn't in her default account.
+    For several people or files, call again after each one is submitted. Follow the returned instruction.
+    If she declines, stop. Never repeat a send that may have gone out."""
+    if channel == "drive":
+        return _share_drive(file.strip(), recipient.strip(), role, account.strip(), delivery, body or subject or place or replace_id)
+    if file and (channel == "sms" or delivery != "now"):
+        return {"error": "Files go by WhatsApp or email with delivery=now."}
     if replace_id and delivery in ("now", "arrive", "leave") and (not place.strip() or not body.strip()):
         delivery = "switch"
     if delivery == "switch":
@@ -249,12 +260,30 @@ def prepare_message(channel: Literal["whatsapp", "sms", "email"], body: str = ""
         return {"error": "Include a place for an arrival or departure only."}
     if channel == "email" and delivery != "draft" and not subject.strip():
         return {"error": "Include a subject for email approval."}
-    if channel not in ("whatsapp", "sms", "email") or not body.strip() or len(body.encode()) > 6000:
+    if channel not in ("whatsapp", "sms", "email") or not (body.strip() or file) or len(body.encode()) > 6000:
         return {"error": "Choose one channel and a nonempty message up to 6000 UTF-8 bytes."}
     if len(recipient) > 254 or len(subject) > 180 or (subject and channel != "email"):
         return {"error": "Use one address and an optional email subject up to 180 characters."}
     return _request(dict(tool="prepare_message", channel=channel, recipient=recipient.strip(),
-                         subject=subject, body=body, delivery=delivery, place=place.strip(), replace_id=replace_id))
+                         subject=subject, body=body, delivery=delivery, place=place.strip(), replace_id=replace_id, file=file))
+
+
+def _share_drive(file, recipient, role, account, delivery, extra):
+    if (not re.fullmatch("[A-Za-z0-9_-]{10,200}", file) or role not in ("reader", "commenter", "writer") or
+            delivery != "now" or extra):
+        return {"error": "Pass a Drive file ID, recipient and role with delivery=now and no message."}
+    account = account or os.environ.get("MENAKA_GOOGLE_ACCOUNT", "")
+    try:
+        found = subprocess.run([str(_READER / "gog"), "--account", account, "--no-input", "--json", "drive", "get", file],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        item = json.loads(found.stdout)
+        item = item.get("file", item)
+        name, link = item["name"], item.get("webViewLink", "")
+    except (OSError, ValueError, KeyError, AttributeError, subprocess.TimeoutExpired):
+        return {"error": "Nothing shared. That file was not found in this account. Check the ID and account."}
+    result = _request(dict(tool="prepare_message", channel="drive", recipient=recipient, subject="", body="",
+                           delivery="now", file=dict(id=file, name=name[:240], role=role, account=account)))
+    return dict(result, link=link) if result.get("status") == "submitted" else result
 
 
 @app.tool(structured_output=False)
@@ -435,7 +464,7 @@ def _request(args, data=b""):
     device = args.get("tool") == "get_device_info"
     try:
         with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(97 if args.get("tool") in ("prepare_message", "request_secret", "instagram_get_media") else 85 if device else 50)
+            client.settimeout(222 if args.get("file") else 97 if args.get("tool") in ("prepare_message", "request_secret", "instagram_get_media") else 85 if device else 50)
             client.connect(str(HOME / ".hermes/menaka-places.sock"))
             client.sendall(json.dumps(args, ensure_ascii=False).encode() + b"\n")
             if data:
@@ -449,7 +478,7 @@ def _request(args, data=b""):
         if args.get("tool") == "delegate_work":
             return work_unconfirmed()
         if args.get("tool") == "prepare_message":
-            return {"error": "Phone unavailable or timed out. No send confirmed. Do not retry."}
+            return {"status": "not_confirmed", "reason": "timeout", "instruction": UNCERTAIN}
         if device:
             return {"error": "Phone unavailable. No current device data."}
         return {"status": "unconfirmed", "instruction": "Check current status before retrying."}

@@ -152,4 +152,55 @@ class DraftReviewTest {
             assertFalse(input.has("status"))
         } finally { review.cancel() }
     }
+
+    private val pdf = JSONObject().put("id", "b".repeat(32)).put("name", "ID card.pdf").put("mime", "application/pdf")
+        .put("size", 2048).put("sha256", "a".repeat(64))
+
+    private fun fileArgs() = JSONObject().put("channel", "whatsapp").put("recipient", number).put("subject", "")
+        .put("body", "").put("delivery", "now").put("file", JSONObject(pdf.toString()))
+
+    @Test fun fileRequestsNeedAnExactFileAndAnImmediateSend() {
+        assertEquals(pdf.toString(), MessageDraft.parse(fileArgs())!!.file!!.json().toString())
+        assertNull(MessageDraft.parse(fileArgs().put("delivery", "arrive").put("place", "home")))
+        assertNull(MessageDraft.parse(fileArgs().put("channel", "sms")))
+        for ((key, bad) in listOf("id" to "../a", "sha256" to "", "name" to "a\u202efdp.exe", "size" to 0))
+            assertNull(MessageDraft.parse(fileArgs().put("file", JSONObject(pdf.toString()).put(key, bad))))
+        val share = fileArgs().put("channel", "drive").put("recipient", "anyone")
+        assertNull(MessageDraft.parse(share))
+        share.put("file", JSONObject().put("id", "drive_file-123").put("name", "Plan").put("role", "writer"))
+        val draft = MessageDraft.parse(share)!!
+        assertEquals("anyone", draft.address("anyone", "IN"))
+        assertNull(draft.address("everyone", "IN"))
+        assertNull(sms.address("anyone", "IN"))
+        assertNull(MessageDraft.parse(share.put("body", "Hi")))
+    }
+
+    @Test fun fileCanBeCheckedBeforeItIsSent() {
+        val review = DraftReview("agent", MessageDraft.parse(fileArgs())!!) { true }
+        val job = CoroutineScope(Dispatchers.Unconfined).async { review.ask() }
+        val loaded = mutableListOf<String>()
+        try {
+            rule.setContent { DotsTheme(DotPalettes.Sky, dark = true) { DraftPrompt(review, { loaded += it; null }) } }
+            rule.onNodeWithText("ID card.pdf").assertIsDisplayed().performClick()
+            rule.waitForIdle()
+            assertEquals(listOf("b".repeat(32)), loaded)
+            rule.onNodeWithText("Couldn’t open this file. Cancel if you’re unsure.").assertExists()
+            assertFalse(job.isCompleted)
+            rule.onNodeWithText("Send now").performClick()
+            assertEquals("approved", runBlocking { job.await().getString("status") })
+        } finally { review.cancel() }
+    }
+
+    @Test fun driveSharingShowsWhoGetsWhichAccess() {
+        val file = DraftFile("drive_file-123", "Plan", role = "writer")
+        val review = DraftReview("agent", MessageDraft(Channel.drive, "anyone", "", "", "now", file = file)) { true }
+        val job = CoroutineScope(Dispatchers.Unconfined).async { review.ask() }
+        try {
+            rule.setContent { DotsTheme(DotPalettes.Sky, dark = false) { DraftPrompt(review) } }
+            rule.onNodeWithText("To anyone with the link").assertIsDisplayed()
+            rule.onNodeWithText("Can edit").assertExists()
+            rule.onNodeWithText("Share now").performClick()
+            assertEquals("approved", runBlocking { job.await().getString("status") })
+        } finally { review.cancel() }
+    }
 }

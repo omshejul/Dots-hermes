@@ -339,7 +339,7 @@ fun HermesApp(
                 (connection as? ConnectionState.Connected)?.online == true && !demo && !addingAgent &&
                 !agentSheetOpen && !activityOpen && !screenOpen && !viewing && !showSetup && !showUpdate &&
                 screenshot == null && remotePlace == null && !webPairOpen && !webSessionsOpen) {
-                key(request) { app.dotshermes.device.DraftPrompt(request) }
+                key(request) { app.dotshermes.device.DraftPrompt(request, viewModel::attachmentFile, viewModel::openAttachment) }
             } else LaunchedEffect(request) { request.cancel() }
         }
         screenshot?.let { request ->

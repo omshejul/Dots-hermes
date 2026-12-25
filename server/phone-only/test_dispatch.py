@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 from subprocess import TimeoutExpired
@@ -101,6 +102,74 @@ class DispatchTest(TestCase):
             dispatch.command(dict(email, recipient="one@a.com,two@a.com"))
         with self.assertRaises(ValueError):
             dispatch.command(dict(email, subject="hi\nBcc:other@a.com"))
+
+    def approve_file(self, **fields):
+        self.uid = str(uuid4())
+        file = dict(id="b"*32, name="ID, front.pdf", mime="application/pdf", size=4,
+                    sha256=hashlib.sha256(b"%PDF").hexdigest())
+        return self.call(**dict(self.phone, delivery="now", place="", body="", file=file, **fields))["status"]
+
+    def test_sends_only_the_exact_file_she_approved(self):
+        files = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(dispatch, "FILES", files))
+        stored = files / ("b"*32 + ".pdf")
+        stored.write_bytes(b"%PDF")
+        seen = []
+
+        def run(argv, **_):
+            path, = [a.split("=", 1)[1] for a in argv if a.startswith(("--file=", "--attach="))]
+            self.assertNotIn(",", path)
+            seen.append((argv, path, Path(path).read_bytes()))
+            return SimpleNamespace(returncode=0, stdout=b'{"success":true,"messageId":"1"}')
+        self.cli.side_effect = run
+        self.assertEqual("submitted", self.approve_file())
+        self.assertEqual("submitted", self.approve_file(channel="email", recipient="a@example.org", subject="ID"))
+        self.assertEqual("closed", self.call(**dict(self.phone, delivery="now", place=""))["status"])
+        (whatsapp, path, data), (email, _, _) = seen
+        self.assertEqual(b"%PDF", data)
+        self.assertFalse(Path(path).exists())
+        self.assertIn("--filename=ID, front.pdf", whatsapp)
+        self.assertEqual("file", whatsapp[whatsapp.index("send") + 1])
+        self.assertIn("--body=", email)
+        # A changed, missing or linked file never leaves the server.
+        stored.write_bytes(b"other")
+        self.assertEqual("rejected", self.approve_file())
+        stored.unlink()
+        self.assertEqual("rejected", self.approve_file())
+        (files / "real").write_bytes(b"%PDF")
+        stored.symlink_to(files / "real")
+        self.assertEqual("rejected", self.approve_file())
+        self.assertEqual("rejected", self.approve_file(channel="sms", sim=1))
+        self.assertEqual(2, len(seen))
+
+    def test_drive_share_is_exact_and_signed(self):
+        file = dict(id="drive_file-123", name="Plan", role="reader", account="")
+        share = dict(self.phone, delivery="now", place="", body="", channel="drive", file=file)
+        self.cli.return_value = SimpleNamespace(returncode=0, stdout=b'{"permissionId":"1"}')
+        self.assertEqual("submitted", self.call(**dict(share, recipient="anyone"))["status"])
+        argv = self.cli.call_args.args[0]
+        self.assertEqual(["--to=anyone", "--role=reader", "--", "drive_file-123"], argv[-4:])
+        self.assertIn("owner@example.org", argv)
+        self.assertIn("--email=a@example.org", dispatch.command(dict(share, recipient="a@example.org")))
+        for bad in (dict(recipient="everyone"), dict(recipient="a@b.org,c@d.org"), dict(body="Hi"),
+                    dict(file=dict(file, role="owner")), dict(file=dict(file, id="--to=anyone"))):
+            with self.assertRaises(ValueError):
+                dispatch.command(dict(share, recipient="anyone") | bad)
+
+    def test_only_errors_before_sending_count_as_failed(self):
+        now = dict(self.phone, delivery="now", place="")
+        for output, expected in ((b'{"success":false,"error":"not authenticated; run `wacli auth`"}', "failed"),
+                                 (b'{"error":"timed out waiting for store lock after 15s: locked"}', "failed"),
+                                 (b'{"error":{"class":"auth_required"}}\nNo auth', "failed"),
+                                 (b'{"error":"connection closed"}', "unknown"), (b"", "unknown")):
+            self.uid = str(uuid4())
+            self.cli.return_value = SimpleNamespace(returncode=1, stdout=b"", stderr=output)
+            self.assertEqual(expected, self.call(**now)["status"])
+            self.assertEqual("closed", self.call(**now)["status"])
+        self.uid = str(uuid4())
+        self.cli.return_value = SimpleNamespace(returncode=1, stdout=b'{"error":"not authenticated"}', stderr=b"")
+        self.call(**dict(self.phone, delivery="leave"))
+        self.assertEqual("unknown", self.event("leave"))
 
     def test_no_group_or_second_channel(self):
         for recipient in ("123@g.us", "123@lid", "+12025550101,123", "Om", "-help"):

@@ -113,6 +113,7 @@ internal object PhoneSend {
         val request = JSONObject().put("action", "approve").put("id", id)
             .put("channel", draft.channel.name).put("recipient", draft.recipient).put("subject", draft.subject)
             .put("body", draft.body).put("sim", sim).put("delivery", draft.delivery).put("place", draft.place)
+            .put("file", draft.file?.json())
         if (target != null) {
             places.accessProblem()?.let { return issue(it) }
             if (places.target(draft, target.point) != target) return issue("stale")

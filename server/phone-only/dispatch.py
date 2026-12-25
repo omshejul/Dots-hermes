@@ -1,4 +1,5 @@
 """Own one-shot approvals and authenticate events from the paired phone."""
+import hashlib
 import hmac
 import json
 import re
@@ -8,9 +9,12 @@ import sys
 import time
 from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 HOME = Path.home()
 PRIVATE = HOME / ".local/state/wacli/.menaka"
+FILES = HOME / ".hermes/platforms/dots/files"
+EMAIL = r"[a-zA-Z0-9_+.-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+"
 DAY = 86_400_000
 
 
@@ -28,21 +32,62 @@ def challenge(digest, proof, validate=False):
         response.raise_for_status()
 
 
-def command(data):
+def attachment(file, folder):
+    """Copy the exact file she approved, under its real name, so nothing can change it while it is sent."""
+    if not re.fullmatch("[a-f0-9]{32}", file["id"]):
+        raise ValueError
+    stored, = FILES.glob(file["id"] + "*")
+    if stored.is_symlink():
+        raise ValueError
+    data = stored.read_bytes()
+    if hashlib.sha256(data).hexdigest() != file["sha256"]:
+        raise ValueError
+    # gog splits attachment paths on commas.
+    path = Path(folder) / (re.sub(r"[/\\,\x00-\x1f\x7f]", "_", file["name"]).lstrip(".") or "file")
+    path.write_bytes(data)
+    return path
+
+
+def drive_command(data):
+    file, to = data["file"], data["recipient"]
+    account = file.get("account") or (PRIVATE / "account").read_text().strip()
+    if (data["body"] or data["subject"] or not re.fullmatch("[A-Za-z0-9_-]{10,200}", file["id"]) or
+            file["role"] not in ("reader", "commenter", "writer") or not re.fullmatch(EMAIL, account)):
+        raise ValueError
+    if to == "anyone":
+        target = ["--to=anyone"]
+    elif len(to) <= 254 and re.fullmatch(EMAIL, to):
+        target = ["--to=user", "--email=" + to, "--notify"]
+    else:
+        raise ValueError
+    return [str(HOME / ".local/bin/gog"), "--account", account, "--no-input", "--json", "drive", "share",
+            *target, "--role=" + file["role"], "--", file["id"]]
+
+
+def command(data, path="file"):
     channel, to, body, subject = (data[k] for k in ("channel", "recipient", "body", "subject"))
-    if (not body.strip() or len(body.encode()) > 6000 or len(subject) > 180 or
+    file = data.get("file")
+    if channel == "drive":
+        return drive_command(data)
+    if ((not body.strip() and not file) or len(body.encode()) > 6000 or len(subject) > 180 or
             re.search(r"[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]", body + subject)):
         raise ValueError
     if channel == "whatsapp" and not subject and re.fullmatch(r"\+[1-9][0-9]{6,14}", to):
         # Use an exact WhatsApp JID so the CLI cannot fall back to fuzzy contact matching.
-        return [str(HOME / ".local/bin/wacli"), "--json", "--lock-wait", "15s", "send", "text",
-                "--to", to[1:] + "@s.whatsapp.net", "--no-preview", "--message=" + body]
+        send = [str(HOME / ".local/bin/wacli"), "--json", "--lock-wait", "15s", "send"]
+        jid = ["--to", to[1:] + "@s.whatsapp.net"]
+        if file:
+            # WhatsApp drops captions on audio, so send captioned audio as a document.
+            kind = "document" if body and file["mime"].startswith("audio/") else "auto"
+            return [*send, "file", *jid, f"--file={path}", "--filename=" + file["name"],
+                    "--mime=" + file["mime"], "--caption=" + body, "--as=" + kind]
+        return [*send, "text", *jid, "--no-preview", "--message=" + body]
     if (channel == "email" and subject.strip() and not re.search(r"[\r\n\t]", subject) and
-            len(to) <= 254 and re.fullmatch(r"[a-zA-Z0-9_+.-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+", to)):
+            len(to) <= 254 and re.fullmatch(EMAIL, to)):
         account = (PRIVATE / "account").read_text().strip()
         if account:
             return [str(HOME / ".local/bin/gog"), "--account", account, "--no-input", "--json", "gmail", "send",
-                    "--to=" + to, "--subject=" + subject, "--body=" + body]
+                    "--to=" + to, "--subject=" + subject, "--body=" + body, *([f"--attach={path}"] if file else [])]
     raise ValueError
 
 
@@ -102,6 +147,8 @@ def process(db, data, now):
         delivery = data["delivery"]
         if delivery not in ("now", "arrive", "leave") or (delivery == "now") != (data["place"] == ""):
             return dict(status="rejected")
+        if data.get("file") and (delivery != "now" or data["channel"] == "sms"):
+            return dict(status="rejected")
         if data["channel"] == "sms":
             if (type(data.get("sim")) is not int or not 0 <= data["sim"] < 2147483647 or
                     not re.fullmatch(r"\+[1-9][0-9]{6,14}", data["recipient"]) or data["subject"] or
@@ -144,7 +191,18 @@ def process(db, data, now):
     db.commit()
     if data["channel"] == "sms":
         return dict(status="sms", recipient=data["recipient"], body=data["body"], sim=data["sim"])
-    return dict(status=submit(command(data)), channel=data["channel"])
+    if data.get("file") and data["channel"] != "drive":
+        with TemporaryDirectory(dir=PRIVATE) as folder:
+            try:
+                path = attachment(data["file"], folder)
+            except (ValueError, OSError):
+                return dict(status="rejected")
+            status = submit(command(data, path))
+    else:
+        status = submit(command(data))
+    if status == "failed" and data["delivery"] != "now":
+        status = "unknown"  # Arrival and departure events on the phone only know this outcome.
+    return dict(status=status, channel=data["channel"])
 
 
 def submit(cmd):
@@ -154,11 +212,26 @@ def submit(cmd):
             response = json.loads(result.stdout)
             if "wacli" in cmd[0] and response.get("success") is True:
                 return "submitted"
-            if "gog" in cmd[0] and (response.get("messageId") or response.get("id")):
+            if "gog" in cmd[0] and any(response.get(k) for k in ("messageId", "id", "permissionId")):
                 return "submitted"
+        elif never_sent(result.stdout) or never_sent(result.stderr):
+            return "failed"
+    except (FileNotFoundError, PermissionError):
+        return "failed"
     except (ValueError, OSError, AttributeError, subprocess.TimeoutExpired):
         pass
     return "unknown"
+
+
+def never_sent(output):
+    """Only errors raised before anything leaves the server. Everything else stays unknown."""
+    try:
+        error = json.JSONDecoder().raw_decode(output.decode().strip())[0]["error"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+    if isinstance(error, dict):
+        return error.get("class") == "auth_required"
+    return isinstance(error, str) and error.startswith(("not authenticated", "timed out waiting for store lock"))
 
 
 # Private input uses the phone's existing pinned identity, with its own proof

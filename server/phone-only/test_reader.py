@@ -43,6 +43,7 @@ class ReaderTest(unittest.TestCase):
     def test_google_command_filter(self):
         argv = command("gog", ["--readonly", "gmail", "messages", "search", "from:me"])
         self.assertIn("--gmail-no-send", argv)
+        self.assertIn("--disable-commands=drive.share", argv)
         allow = argv[2].split("=")[1].split(",")
         self.assertIn("gmail.messages.search", allow)
         self.assertIn("calendar", allow)
@@ -59,8 +60,6 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual([("Task completed", "Bring keys")], list(reader.google_outcome(args+["tasks","done"],out)))
         self.assertEqual([("Calendar event created","Meeting\n2030-01-01")], list(reader.google_outcome(
             args+["calendar","create"], '{"event":{"status":"confirmed","summary":"Meeting","id":"evt","start":{"date":"2030-01-01"}}}')))
-        self.assertEqual([("Document shared","Google Drive · Can view")], list(reader.google_outcome(
-            args+["drive","share"], '{"permissionId":"id","permission":{"id":"id","role":"reader"},"link":"secret"}')))
 
     def test_google_capture_writes_no_tokens_or_notes_and_leaves_existing_cli_intact(self):
         import sqlite3

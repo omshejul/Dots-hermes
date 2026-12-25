@@ -24,6 +24,14 @@ def instagram_turn(role, callback):
         del _instagram_turns[token]
 
 
+MAX_SEND_BYTES = 20 * 1024 * 1024
+# The phone or server stopped before anything left. Every other outcome may have been delivered.
+UNSENT = {"failed", "rejected", "expired", "busy", "invalid", "invalid_draft", "invalid_turn", "no_current_request",
+          "check_sms_access_and_default_sim", "composer_unavailable"}
+NOT_SENT = ("Nothing was sent. Tell her briefly. You may offer to try again or another way, such as email. "
+            "Wait for her yes.")
+UNCERTAIN = ("This may have been sent. Never send it again by any route. You may read the destination chat, sent mail "
+             "or Drive permissions to check. Tell her what you found.")
 GUIDANCE = {
     "missing_place": "Offer to save the named place in Menaka before trying a new request.",
     "location_permission": "Ask her to allow precise location all the time for Menaka.",
@@ -572,8 +580,19 @@ class PlaceBridge:
             if (self.adapter._turns.get("owner") != turn or time.monotonic() >= until or ws.closed
                     or client.get("web") is not None or not client.get("drafts") or not client.get("foreground")):
                 return {"error": "No active private phone request. Do not retry."}
+            if (args.get("file") or args.get("channel") == "drive") and not client.get("draft_files"):
+                return {"error": "Nothing sent. Shruti needs the latest Menaka app to send files. Ask her to update it."}
             self.draft_turn = None
-            args = self._recover_switch(args, turn)
+            file = args.get("file")
+            if file and args.get("channel") != "drive":
+                file = await self.attach(file)
+                if self.adapter._turns.get("owner") != turn:
+                    return {"error": "Nothing sent. She sent a newer message. Read it first."}
+                if "error" in file:
+                    self.draft_turn = ws, turn, until  # The phone was never asked, so a corrected path may try again.
+                    return file
+            if not file:
+                args = self._recover_switch(args, turn)
             delivery = args.get("delivery", "draft")
             scheduled = delivery in ("arrive", "leave", "switch")
             if scheduled and not client.get("chat_consent"):
@@ -583,6 +602,8 @@ class PlaceBridge:
             args = {k: args.get(k, "") for k in ("channel", "recipient", "subject", "body", "place", "replace_id")}
             args["delivery"] = delivery
             args["turn"] = turn
+            if file:
+                args["file"] = file
         else:
             # Allow brief reconnects only before dispatch. Never replay a phone request.
             turn = getattr(self.adapter, "_turns", {}).get("owner")
@@ -617,7 +638,7 @@ class PlaceBridge:
         try:
             await self.adapter._push({"type": kind + "_request", "ref": ref, "args": args}, ws)
             if draft:
-                result = await asyncio.wait_for(future, 93)
+                result = await asyncio.wait_for(future, 216 if file else 93)
                 if scheduled:
                     if result.get("error") == "switch_protocol_mismatch":
                         report_fault("switch_protocol_mismatch")
@@ -638,18 +659,26 @@ class PlaceBridge:
                     return {"status": "not_confirmed", "reason": reason, "instruction": GUIDANCE.get(reason,
                             "Could not confirm the schedule. Stop. Do not retry, send or substitute a reminder.")}
                 if delivery == "now" and result.get("status") == "submitted":
+                    # Each approved send may be followed by another, such as the same file to a second person.
+                    if self.adapter._turns.get("owner") == turn and self.draft_turn is None and not ws.closed:
+                        self.draft_turn = (ws, turn, time.monotonic() + 180)
+                    drive = args["channel"] == "drive"
                     if hasattr(self.adapter, "reminders"):
                         channel = {"sms":"SMS", "whatsapp":"WhatsApp", "email":"Email"}.get(args["channel"], "Message")
-                        await self.adapter.reminders.confirmed(channel + " submitted",
-                            "You approved this message once. Recipient delivery is unconfirmed.")
-                    return {"status": "submitted", "instruction": "Submitted once. Recipient delivery unknown."}
+                        await self.adapter.reminders.confirmed(*(("Drive file shared", file["name"]) if drive else
+                            (channel + " submitted", "You approved this message once. Recipient delivery is unconfirmed.")))
+                    return {"status": "submitted", "instruction":
+                            "Shared once. Give her the link if she needs it." if drive else
+                            "Submitted once. Recipient delivery unknown. Never send the same thing again."}
                 if delivery == "draft" and result.get("status") == "opened":
                     return {"status": "opened", "instruction": "Draft opened. Only Shruti can send it in the app. Delivery unknown."}
-                if delivery == "now" and result.get("status") in ("unknown", "rejected") and hasattr(self.adapter, "reminders"):
+                reason = result.get("error", result.get("status", "unknown"))
+                if delivery == "now" and reason in ("unknown", "unconfirmed") and hasattr(self.adapter, "reminders"):
                     await self.adapter.reminders.confirmed("Send unconfirmed",
                         "Check the conversation before trying again. Delivery could not be confirmed.")
-                return {"status": "not_confirmed", "reason": result.get("error", result.get("status", "unknown")),
-                        "instruction": "No send confirmed. Stop here. Do not retry or switch tools."}
+                return {"status": "not_confirmed", "reason": reason, "instruction":
+                        "She closed it without approving. Nothing was sent. Stop and respect that." if reason == "cancelled" else
+                        NOT_SENT if reason in UNSENT else UNCERTAIN}
             if device:
                 result = await asyncio.wait_for(future, 80 if "screen" in args["sections"] else 22)
                 if routines:
@@ -680,7 +709,7 @@ class PlaceBridge:
             return result
         except asyncio.TimeoutError:
             if draft:
-                return {"error": "No confirmation before timeout. Check the destination or Reminders. Do not retry."}
+                return {"status": "not_confirmed", "reason": "timeout", "instruction": UNCERTAIN}
             if device:
                 return {"error": "Phone request expired. No current device data."}
             return {"status": "unconfirmed", "instruction": "Check Places on the phone. Do not claim success or repeat."}
@@ -688,6 +717,24 @@ class PlaceBridge:
             self.pending.pop(ref, None)
             if self.review and self.review["ref"] == ref:
                 self.review = None
+
+    async def attach(self, path):
+        """Show the file in chat, so the approval opens and sends that same stored copy."""
+        path = Path(path)
+        try:
+            if not path.is_absolute() or not path.is_file() or not (size := path.stat().st_size):
+                return {"error": "Nothing sent. Pass the full path of an existing, nonempty file."}
+            if size > MAX_SEND_BYTES:
+                return {"error": "Nothing sent. Files go up to 20 MB. Offer to share a larger one from Google Drive."}
+            sent = await self.adapter._send_file(str(path), "")
+            event = self.adapter._history.get(sent.message_id) if sent.success else None
+            stored = event and self.adapter._stored_path(event)
+            if stored:
+                digest = hashlib.sha256(await asyncio.to_thread(stored.read_bytes)).hexdigest()
+                return dict(id=event["id"], name=event["name"], mime=event["mime"], size=event["size"], sha256=digest)
+        except OSError:
+            pass
+        return {"error": "Nothing sent. The file could not be read or attached."}
 
     async def phone_proof(self, frame, ws):
         # Only relay authenticated phone requests and their bound server responses.

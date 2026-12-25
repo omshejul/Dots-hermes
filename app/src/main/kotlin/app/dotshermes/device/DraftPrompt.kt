@@ -11,18 +11,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.dotshermes.R
+import app.dotshermes.attach.formatSize
+import app.dotshermes.ui.chat.AttachmentViewer
+import app.dotshermes.ui.chat.FileTypeIcon
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
-internal fun DraftPrompt(request: DraftReview) {
+internal fun DraftPrompt(request: DraftReview, load: suspend (String) -> File? = { null },
+                         external: (File, String) -> Unit = { _, _ -> }) {
     val context = LocalContext.current
     val draft = request.draft
     var smsAllowed by remember { mutableStateOf(!draft.sendsSms || context.smsAllowed()) }
@@ -67,13 +73,21 @@ internal fun DraftPrompt(request: DraftReview) {
         }
         return
     }
+    val file = draft.file
+    val drive = draft.channel == Channel.drive
+    var loading by remember { mutableStateOf(false) }
+    var unavailable by remember { mutableStateOf(false) }
+    var opened by remember { mutableStateOf<File?>(null) }
+    if (file != null) opened?.let {
+        AttachmentViewer(it, file.name, file.mime, { external(it, file.mime) }) { opened = null }
+    }
     AlertDialog(
         onDismissRequest = request::cancel,
-        title = { Text(stringResource(R.string.draft_review, draft.channel.label)) },
+        title = { Text(if (drive) "Share from Google Drive" else stringResource(R.string.draft_review, draft.channel.label)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (address != null) {
-                    Text(stringResource(R.string.draft_to, address), style = MaterialTheme.typography.titleSmall,
+                    Text(stringResource(R.string.draft_to, if (address == "anyone") "anyone with the link" else address), style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.secondary)
                 } else {
                     OutlinedButton(enabled = !picking, onClick = {
@@ -89,11 +103,45 @@ internal fun DraftPrompt(request: DraftReview) {
                         color = MaterialTheme.colorScheme.error)
                 }
                 if (draft.subject.isNotEmpty()) Text(draft.subject, style = MaterialTheme.typography.titleMedium)
-                Text(draft.body, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                if (file != null) {
+                    OutlinedCard(onClick = {
+                        if (!loading) scope.launch {
+                            loading = true
+                            opened = runCatching { load(file.id) }.getOrNull()
+                            unavailable = opened == null
+                            loading = false
+                        }
+                    }, enabled = !drive, modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.outlinedCardColors(
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            disabledContentColor = MaterialTheme.colorScheme.onSurface)) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            FileTypeIcon(file.name, file.mime)
+                            Column(Modifier.weight(1f)) {
+                                Text(file.name, style = MaterialTheme.typography.bodyLarge)
+                                Text(when {
+                                    drive -> when (file.role) {
+                                        "writer" -> "Can edit"
+                                        "commenter" -> "Can comment"
+                                        else -> "Can view"
+                                    }
+                                    loading -> "Opening…"
+                                    else -> formatSize(context, file.size) + " · Tap to check"
+                                }, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    if (unavailable) Text("Couldn’t open this file. Cancel if you’re unsure.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                if (draft.body.isNotEmpty()) Text(draft.body, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
                 val hint = when {
                     draft.delivery == "draft" -> stringResource(R.string.draft_send_hint)
                     denied -> "SMS access is unavailable. You can still ask for a draft."
                     !smsAllowed -> "Allow SMS access first. You’ll still approve each message separately."
+                    drive -> "This shares just this file now."
+                    file != null -> "This sends just this file now."
                     else -> "This sends just this message now."
                 }
                 Text(hint, style = MaterialTheme.typography.bodySmall)
@@ -112,6 +160,7 @@ internal fun DraftPrompt(request: DraftReview) {
             }) { Text(when {
                 draft.delivery == "draft" -> stringResource(R.string.draft_open)
                 !smsAllowed -> "Allow SMS"
+                drive -> "Share now"
                 else -> "Send now"
             }) }
         },

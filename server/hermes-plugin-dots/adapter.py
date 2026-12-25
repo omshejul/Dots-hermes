@@ -1580,6 +1580,7 @@ class DotsAdapter(BasePlatformAdapter):
             self._clients[ws]["secret_input"] = frame.get("secret_input") is True
             self._clients[ws]["chat_consent"] = frame.get("chat_consent") is True and self._clients[ws].get("web") is None
             self._clients[ws]["one_time"] = frame.get("one_time") is True and self._clients[ws].get("web") is None
+            self._clients[ws]["draft_files"] = frame.get("draft_files") is True and self._clients[ws].get("web") is None
             self._clients[ws]["drafts"] = frame.get("drafts") is True and self._clients[ws].get("web") is None
             self._clients[ws]["profile_reminders"] = frame.get("profile_reminders") is True and self._clients[ws].get("web") is None
             self._clients[ws]["places"] = frame.get("places") is True

@@ -8,7 +8,7 @@ import sys
 
 HOME = Path.home()
 SOCKET = HOME / ".hermes/menaka-reader.sock"
-DENIED = "Use prepare_message for one explicit phone approval. Direct CLI sends are disabled."
+DENIED = "Use prepare_message for messages, files and Drive sharing. Direct CLI sends are disabled."
 GOOGLE = ("calendar,contacts,docs,drive,people,sheets,slides,tasks,time,"
           "gmail.messages.search,gmail.search,gmail.get,gmail.thread.get,gmail.attachment,"
           "gmail.url,gmail.history,gmail.labels.list,gmail.labels.get,gmail.drafts.list,gmail.drafts.get")
@@ -22,7 +22,8 @@ def command(tool, args):
                              "--client", "--access-token", "--home")) for a in args):
             raise ValueError
         # gog checks canonical names after parsing, including aliases and nested commands.
-        return [HOME / ".local/bin/gog", "--gmail-no-send", "--enable-commands=" + GOOGLE, *args]
+        return [HOME / ".local/bin/gog", "--gmail-no-send", "--enable-commands=" + GOOGLE,
+                "--disable-commands=drive.share", *args]
     if tool != "wacli" or any(a.startswith(("--read-only=", "--store", "--account")) for a in args):
         raise ValueError
     # Permit only a known command prefix to acquire the WhatsApp write lock. No user
@@ -58,18 +59,11 @@ def google_outcome(args, output):
         ("tasks","add"): "Task added", ("tasks","update"): "Task updated",
         ("tasks","done"): "Task completed", ("tasks","undo"): "Task reopened",
         ("calendar","create"): "Calendar event created", ("calendar","update"): "Calendar event updated",
-        ("drive","share"): "Document shared",
     }
     if op not in labels or any(x in ("-n", "--dry-run") or x.startswith("--dry-run=") for x in args):
         return
     result = json.loads(output)
     if not isinstance(result, dict) or result.get("error") or result.get("dry_run"):
-        return
-    if op[0] == "drive":
-        perm = result.get("permission") or {}
-        if result.get("permissionId") and perm.get("id") == result["permissionId"]:
-            access = {"reader":"view", "commenter":"comment", "writer":"edit"}.get(perm.get("role"))
-            yield labels[op], "Google Drive" + (f" · Can {access}" if access else "")
         return
     if op[0] == "calendar":
         event = result.get("event") or {}

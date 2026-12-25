@@ -1,6 +1,6 @@
 # Google
 
-Use /usr/local/lib/menaka-phone/bin/gog --account "$GOG_ACCOUNT" --no-input --json so approvals and history work. Add --readonly for reads. Use the configured AR account for writes, Tasks and Calendar. For confirmed plans, you may also search the other Gmail accounts listed in ~/Work/work-compass/state.json read-only. Stop if account identity is uncertain. Use command --help when needed.
+Use /usr/local/lib/menaka-phone/bin/gog --account "$GOG_ACCOUNT" --no-input --json so approvals and history work. Add --readonly for reads. Use the configured AR account for writes, Tasks and Calendar. Search her other connected accounts (auth list on ~/.local/bin/gog) too whenever something isn’t found in the first one. All of them are hers. Use command --help when needed.
 
 For a specific Gmail message in private chat, use a short labelled HTTPS link. If the header is missing from an authorized read, use gmail get MESSAGE_ID --format=metadata --headers=Message-ID on that same message. With the verified mailbox and original Message-ID header, strip the surrounding angle brackets and URL-encode each value separately. Example: [Open email](https://mail.google.com/mail/u/fiction%40example.org/#search/rfc822msgid%3Anote%2B1%40example.org). Gmail may show one search result to tap. Never substitute a Gmail API message or thread ID for the header. If unavailable, keep the exact original conversation link. Never send intent links or guess an account.
 
@@ -10,4 +10,4 @@ Use tasks add @default --title ... --notes ... and --due YYYY-MM-DD for requeste
 
 Before scheduling, check calendar events primary --from ... --to ... --all-pages. Use calendar create primary --summary ... --from ... --to ... --visibility=private --send-updates=none --no-reminders. Default to 30 minutes in IST (+05:30) unless specified. For all-day events use --all-day with exclusive end. Verify with calendar get primary ID.
 
-Check returned IDs, names and times. If a write times out, read back before retrying. Report partial success clearly. Never invite others or delete data without permission. For sending mail follow messaging.md.
+Check returned IDs, names and times. If a write times out, read back before retrying. Report partial success clearly. Never invite others or delete data without permission. For sending mail, sending files and sharing from Drive follow messaging.md. Download a Drive file with drive download FILE_ID --out PATH.
