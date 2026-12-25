@@ -47,7 +47,7 @@ async function getBrowser(guest) {
   if (!workRelay.connected) {
     requireThat(existsSync('extension.paired'), 503)
     execFileSync('/usr/bin/open', ['-gn', '/Applications/Google Chrome.app', '--args',
-      '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
+      '--user-data-dir=' + profile, '--profile-directory=Default', '--no-first-run', '--no-default-browser-check',
       '--disable-sync', 'chrome://newtab/'], { timeout: 8000 })
   }
   const browser = await workRelay.connect(chromium)

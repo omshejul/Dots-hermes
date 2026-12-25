@@ -36,7 +36,7 @@ end if
 if choice is "Open Browser" or choice is "Set Up" then
     set destination to "chrome://newtab/"
     if choice is "Set Up" then set destination to "https://chromewebstore.google.com/detail/openclaw/kcdjddhmeafeomebliikmbpblkmkfoig"
-    do shell script "/usr/bin/open -n '/Applications/Google Chrome.app' --args " & profileArg & " --no-first-run --no-default-browser-check --disable-sync " & quoted form of destination
+    do shell script "/usr/bin/open -n '/Applications/Google Chrome.app' --args " & profileArg & " --profile-directory=Default --no-first-run --no-default-browser-check --disable-sync " & quoted form of destination
 else if choice is "Resume Menaka" then
     do shell script "/bin/rm -f " & flag
 end if
