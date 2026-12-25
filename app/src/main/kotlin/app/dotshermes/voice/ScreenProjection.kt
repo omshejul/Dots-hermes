@@ -20,30 +20,10 @@ import androidx.core.content.ContextCompat
 import app.dotshermes.R
 import java.util.UUID
 
-// A static app may never produce another image after a busy socket rejects a send.
-// Retain only that frame and drop it on every content or lifecycle transition.
-internal class FrameDelivery(private val main: Handler, private val send: (ByteArray) -> Boolean) {
-    private var pending: ByteArray? = null
-    private val retry = Runnable { pending?.let(::submit) }
-
-    fun submit(bytes: ByteArray) {
-        clear()
-        if (!send(bytes)) {
-            pending = bytes
-            main.postDelayed(retry, 1000)
-        }
-    }
-
-    fun clear() {
-        main.removeCallbacks(retry)
-        pending = null
-    }
-}
-
 /** All state transitions and callbacks run on the main thread. A new grant owns one display. */
 internal class ScreenProjection(
     private val activity: VoiceCallActivity,
-    private val onFrame: (ByteArray) -> Boolean,
+    private val onFrame: (ByteArray) -> Unit,
     private val onContentChanged: (CaptureState) -> Unit,
     private val onStopped: (String?) -> Unit,
     private val onStarted: () -> Unit = {},
@@ -92,7 +72,6 @@ internal class ScreenProjection(
     private inner class Capture : MediaProjection.Callback(), DisplayManager.DisplayListener {
         val id = UUID.randomUUID().toString()
         private val main = Handler(Looper.getMainLooper())
-        private val delivery = FrameDelivery(main, onFrame)
         private val displays = activity.getSystemService(DisplayManager::class.java)
         private var service: ScreenShareService? = null
         private var projection: MediaProjection? = null
@@ -111,11 +90,6 @@ internal class ScreenProjection(
 
         fun updateStatus(text: String) {
             if (projection != null) service?.updateStatus(text)
-        }
-
-        private fun invalidate(state: CaptureState = CaptureState.Waiting) {
-            delivery.clear()
-            onContentChanged(state)
         }
 
         fun start(data: Intent) {
@@ -190,7 +164,7 @@ internal class ScreenProjection(
                 pump?.close()
                 pump = null
                 bounds = null
-                invalidate(when {
+                onContentChanged(when {
                     inCall -> CaptureState.Paused
                     !visible -> CaptureState.Hidden
                     else -> CaptureState.Waiting
@@ -211,12 +185,12 @@ internal class ScreenProjection(
                 val reader = ImageReader.newInstance(size.x, size.y, PixelFormat.RGBA_8888, 3)
                 // Never reuse an image across a pause, resize, stop, or change in visibility.
                 val frames = ScreenFrames(worker, reader, region, overlayMask, { from, state ->
-                    main.post { if (current === this && pump === from) invalidate(state) }
+                    main.post { if (current === this && pump === from) onContentChanged(state) }
                 }) { from, bytes ->
                     main.post {
                         if (current === this && pump === from) {
                             if (bytes.isEmpty()) finish(FAILED)
-                            else delivery.submit(bytes)
+                            else onFrame(bytes)
                         }
                     }
                 }
@@ -245,7 +219,7 @@ internal class ScreenProjection(
                 it.stopForeground(Service.STOP_FOREGROUND_REMOVE)
                 it.stopSelf()
             }
-            invalidate()
+            onContentChanged(CaptureState.Waiting)
             onStopped(reason)
         }
     }

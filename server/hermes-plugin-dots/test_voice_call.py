@@ -87,6 +87,19 @@ class LiveVoice(IsolatedAsyncioTestCase):
         self.assertEqual(sent[-1]["type"], "session.close")
         self.assertEqual(self.call.notes, [["caller", "Move it to Friday"], ["backend", "Set for Friday"]])
 
+    async def test_idle_reads_rely_on_heartbeats_and_close_is_bounded(self):
+        self.gateway()
+        call = Call()
+        self.api.close.side_effect = asyncio.Event().wait
+        self.audio.put_nowait(SimpleNamespace(type=WSMsgType.CLOSE))
+        await asyncio.wait_for(voice_call.live_call(self.phone, self.request, call), 2)
+        self.phone.receive.assert_awaited_once_with()
+        self.assertEqual(self.api.receive_json.await_count, 2)
+        self.api.receive_json.assert_awaited_with()
+        self.assertEqual(call.trace.counts["api_close_failed"], 1)
+        self.phone.close.assert_awaited_once()
+        self.assertFalse(voice_call._lock.locked())
+
     async def test_bad_pcm(self):
         for data in (b"", b"x", bytes(24002)):
             self.block(data)
@@ -451,6 +464,21 @@ class CallScreenGuide(IsolatedAsyncioTestCase):
         self.assertIn("How can I change the theme?", sent[1]["content"])
         self.assertEqual(sent[2]["type"], "session.input_audio.append")
         self.request.assert_not_called()
+
+    async def test_rejected_frames_leave_audio_live(self):
+        self.control("screen", id=0, jpeg=self.jpeg)
+        self.control("screen", id=1, jpeg=None)
+        self.control("screen", id=1, jpeg="!")
+        self.control("screen", id=1, jpeg="YWJj")
+        for _ in range(2):
+            self.frames.put_nowait(SimpleNamespace(type=WSMsgType.BINARY, data=b"AB"))
+        self.close()
+        await self.stream()
+        for code in ("screen_id_rejected", "screen_size_rejected", "screen_base64_rejected",
+                     "screen_jpeg_rejected", "first_pcm"):
+            self.assertEqual(self.call.trace.counts[code], 1)
+        self.assertEqual(sum(c.args[0]["type"] == "session.input_audio.append"
+                             for c in self.api.send_json.await_args_list), 2)
 
     async def test_only_caller_goal_and_latest_frame_drive_tool_free_guidance(self):
         self.control("screen", id=1, jpeg=self.jpeg)

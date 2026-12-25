@@ -31,13 +31,21 @@ class ScreenProjectionTest {
         val main = Handler(Looper.getMainLooper())
         val sent = mutableListOf<Int>()
         var busy = true
-        val delivery = FrameDelivery(main) { sent.add(it.first().toInt()); !busy }
-        delivery.submit(byteArrayOf(1))
-        delivery.clear()
+        val delivery = CallGuide().apply {
+            available = true
+            sharing = true
+            send = { payload ->
+                val event = org.json.JSONObject(payload)
+                if (event.has("jpeg")) sent.add(android.util.Base64.decode(event.getString("jpeg"), 0).first().toInt())
+                !busy
+            }
+        }
+        delivery.frame(byteArrayOf(1))
+        delivery.clearFrame()
         shadowOf(main.looper).idleFor(Duration.ofSeconds(2))
         assertEquals(listOf(1), sent)
-        delivery.submit(byteArrayOf(2))
-        delivery.submit(byteArrayOf(3))
+        delivery.frame(byteArrayOf(2))
+        delivery.frame(byteArrayOf(3))
         busy = false
         shadowOf(main.looper).idleFor(Duration.ofSeconds(3))
         assertEquals(listOf(1, 2, 3, 3), sent)
@@ -109,6 +117,13 @@ class ScreenProjectionTest {
         assertTrue(hidden.changed(sample(), 660))
     }
 
+    @Test fun noisyScreenFitsUploadBudget() {
+        val bytes = ByteArray(1024 * 1024 * 4)
+        java.util.Random(42).nextBytes(bytes)
+        val jpeg = encodeScreen(ByteBuffer.wrap(bytes), 1024, 1024, 4096)
+        assertTrue(jpeg.size in 1..MAX_SCREEN_BYTES)
+    }
+
     @Test fun encodePaddedRowsWithoutStretchingOrLeakingExtraPixels() {
         assertEquals(Point(512, 1024), projectionSize(1080, 2160))
         assertEquals(Point(1024, 512), projectionSize(2160, 1080))
@@ -123,7 +138,7 @@ class ScreenProjectionTest {
         }
         input.rewind()
         val jpeg = encodeScreen(input, width, height, stride)
-        assertTrue(jpeg.size in 1..180 * 1024)
+        assertTrue(jpeg.size in 1..MAX_SCREEN_BYTES)
         val image = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
         assertEquals(width, image.width)
         assertEquals(height, image.height)

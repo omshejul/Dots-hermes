@@ -191,8 +191,9 @@ internal class VoiceCall(
                 while (!closed) {
                     val startedMuted = muted
                     val n = mic.read(data, 0, data.size)
-                    // Budget for one bounded base64 screen frame on the same ordered socket.
-                    check(n > 0 && ws.queueSize() < BYTES_PER_SECOND * 2 + 246_000)
+                    check(n > 0)
+                    // Drop stale speech under backpressure. Socket failure still ends the call.
+                    if (ws.queueSize() >= MAX_SCREEN_BYTES * 4 / 3 + BYTES_PER_SECOND) continue
                     // A read spanning Unmute may still contain speech from before the tap.
                     if (startedMuted || muted) data.fill(0)
                     if (!closed) check(ws.send(data.toByteString(0, n)))

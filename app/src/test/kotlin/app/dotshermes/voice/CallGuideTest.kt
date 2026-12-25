@@ -99,7 +99,7 @@ class CallGuideTest {
         guide.sharing = true
         fun status(id: Int, state: String) = guide.receive(JSONObject().put("type", "screen_status")
             .put("id", id).put("state", state))
-        assertTrue(guide.frame(byteArrayOf(1)))
+        guide.frame(byteArrayOf(1))
         assertEquals("Sending screen…", guide.visibility)
         status(1, "received")
         assertEquals("Reading screen…", guide.visibility)
@@ -116,6 +116,23 @@ class CallGuideTest {
         assertNotNull(guide.hint)
         guide.receive(JSONObject("""{"type":"guide_error","id":2}"""))
         assertEquals("Can’t read screen", guide.visibility)
+    }
+
+    @Test fun stalledUploadExpiresButLateReceiptCanRecover() {
+        guide.available = true
+        guide.sharing = true
+        guide.frame(byteArrayOf(1))
+        val clock = shadowOf(Looper.getMainLooper())
+        clock.idleFor(Duration.ofSeconds(6))
+        assertEquals("Screen delivery unconfirmed", guide.visibility)
+        assertEquals(1, sent.count { it.getString("type") == "screen" })
+        guide.receive(JSONObject("""{"type":"screen_status","id":1,"state":"visible"}"""))
+        clock.idleFor(Duration.ofSeconds(6))
+        assertEquals("Screen visible", guide.visibility)
+        guide.frame(byteArrayOf(2))
+        guide.clearFrame(CaptureState.Hidden)
+        clock.idleFor(Duration.ofSeconds(6))
+        assertEquals("Open the shared app", guide.visibility)
     }
 
     @Test fun timingSkipsOngoingSpeechAndLocatesFirstNewPhraseOnce() {
@@ -139,7 +156,7 @@ class CallGuideTest {
         guide.available = true
         guide.frame(jpeg)
         guide.sharing = true
-        guide.frame(ByteArray(180 * 1024 + 1))
+        guide.frame(ByteArray(MAX_SCREEN_BYTES + 1))
         guide.frame(jpeg)
         assertEquals("screen", sent.single().getString("type"))
         guide.receive(hint(1))

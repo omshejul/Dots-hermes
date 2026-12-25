@@ -2,6 +2,7 @@ package app.dotshermes.voice
 
 import android.graphics.RectF
 import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +37,7 @@ internal class CallGuide {
     var send: (String) -> Boolean = { false }
     var redraw: () -> Unit = {}
     var mapTarget: (RectF) -> RectF? = { null }
+    private val delivery = Handler(Looper.getMainLooper())
     private var sequence = 0L
     private var current = 0L
     private var hasRemoteFrame = false
@@ -59,17 +61,28 @@ internal class CallGuide {
         return true
     }
 
-    fun frame(bytes: ByteArray): Boolean {
-        if (!sharing || !available || bytes.isEmpty() || bytes.size > 180 * 1024) return false
+    fun frame(bytes: ByteArray) {
+        if (!sharing || !available || bytes.size !in 1..MAX_SCREEN_BYTES) return
+        delivery.removeCallbacksAndMessages(null)
         val next = ++sequence
-        val sent = send(JSONObject().put("type", "screen").put("id", next)
-            .put("jpeg", Base64.encodeToString(bytes, Base64.NO_WRAP)).toString())
-        if (!sent && visibility != "Retrying screen upload…") report("retry")
-        if (sent) hasRemoteFrame = true
-        current = if (sent) next else 0L
-        visibility = if (sent) "Sending screen…" else "Retrying screen upload…"
+        val jpeg = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        // Base64 needs no JSON escaping. Retry only if the socket refused to queue it.
+        if (send("""{"type":"screen","id":$next,"jpeg":"$jpeg"}""")) {
+            hasRemoteFrame = true
+            current = next
+            visibility = "Sending screen…"
+            delivery.postDelayed({
+                visibility = "Screen delivery unconfirmed"
+                report("no_receipt")
+                redraw()
+            }, 5000)
+        } else {
+            current = 0L
+            if (visibility != "Retrying screen upload…") report("retry")
+            visibility = "Retrying screen upload…"
+            delivery.postDelayed({ frame(bytes) }, 1000)
+        }
         redraw()
-        return sent
     }
 
     private fun report(state: String) {
@@ -100,6 +113,7 @@ internal class CallGuide {
     }
 
     fun clearFrame(state: CaptureState = CaptureState.Waiting) {
+        delivery.removeCallbacksAndMessages(null)
         pending = null
         // Retire the target immediately. Keep the last snapshot available to vision
         // during motion, but revoke it on blank content and all lifecycle changes.
@@ -130,6 +144,7 @@ internal class CallGuide {
                     "waiting" -> "Screen received · Say what you need"
                     else -> return
                 }
+                delivery.removeCallbacksAndMessages(null)
                 redraw()
             }
             "transcript" -> {
@@ -140,6 +155,7 @@ internal class CallGuide {
             }
             "guide", "guide_error" -> {
                 if (!sharing || current == 0L || event.optLong("id", -1L) != current) return
+                delivery.removeCallbacksAndMessages(null)
                 if (event.optString("type") == "guide_error") {
                     visibility = "Can’t read screen"
                     error = "I couldn’t read this screen."
@@ -168,6 +184,7 @@ internal class CallGuide {
     }
 
     fun close() {
+        delivery.removeCallbacksAndMessages(null)
         pending = null
         available = false
         hasRemoteFrame = false

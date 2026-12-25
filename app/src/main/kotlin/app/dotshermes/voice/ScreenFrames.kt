@@ -13,6 +13,8 @@ import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+internal const val MAX_SCREEN_BYTES = 64 * 1024
+
 internal fun projectionSize(width: Int, height: Int): Point {
     val scale = minOf(1.0, 1024.0 / maxOf(width, height))
     return Point(maxOf(1, (width * scale).roundToInt()), maxOf(1, (height * scale).roundToInt()))
@@ -156,11 +158,11 @@ internal fun encodeScreen(buffer: ByteBuffer, width: Int, height: Int, stride: I
         fun jpeg(image: Bitmap, quality: Int): ByteArray? {
             bytes.reset()
             return if (image.compress(Bitmap.CompressFormat.JPEG, quality, bytes) &&
-                bytes.size() in 1..180 * 1024) bytes.toByteArray() else null
+                bytes.size() in 1..MAX_SCREEN_BYTES) bytes.toByteArray() else null
         }
-        for (quality in listOf(83, 62, 42)) jpeg(bitmap, quality)?.let { return it }
+        for (quality in listOf(76, 55, 38)) jpeg(bitmap, quality)?.let { return it }
         val half = Bitmap.createScaledBitmap(bitmap, maxOf(1, width / 2), maxOf(1, height / 2), true)
-        return try { jpeg(half, 62) ?: jpeg(half, 35) ?: ByteArray(0) } finally { half.recycle() }
+        return try { jpeg(half, 62) ?: jpeg(half, 24) ?: ByteArray(0) } finally { half.recycle() }
     } finally {
         bitmap.recycle()
     }

@@ -106,7 +106,7 @@ class CallTrace:
         self.recent.append((int((monotonic() - self.start) * 1000), code))
 
     def capture(self, state):
-        if state in ("started", "Blank", "Hidden", "Paused", "Waiting", "retry", "speech", "fallback"):
+        if state in ("started", "Blank", "Hidden", "Paused", "Waiting", "retry", "no_receipt", "speech", "fallback"):
             self.mark(state)
 
     def save(self, folder):
@@ -163,12 +163,19 @@ class _Guide:
     async def screen(self, msg):
         key, data = msg.get("id"), msg.get("jpeg")
         if type(key) is not int or not self.last_id < key <= 2**63 - 1:
+            self.trace.mark("screen_id_rejected")
             return
         if not isinstance(data, str) or len(data) > 245760:
-            raise ValueError("Invalid screen size")
-        raw = base64.b64decode(data, validate=True)
+            self.trace.mark("screen_size_rejected")
+            return
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except ValueError:
+            self.trace.mark("screen_base64_rejected")
+            return
         if not raw.startswith(b"\xff\xd8\xff") or not raw.endswith(b"\xff\xd9"):
-            raise ValueError("Invalid JPEG")
+            self.trace.mark("screen_jpeg_rejected")
+            return
         # Replace only the pending snapshot. A slower read must survive ordinary motion.
         self.last_id = key
         self.moving = False
@@ -321,6 +328,15 @@ Return exactly SKIP if there is no substantive topic.""",
         return "There wasn’t enough to summarize." if not self.notes else "No summary is available for this call."
 
 
+async def _finish(action, trace, code):
+    # A dead peer must not hold the call lock or mask the original failure.
+    try:
+        async with asyncio.timeout(1):
+            await action
+    except Exception:
+        trace.mark(code)
+
+
 async def _stream(phone, api, request, reminder, style="warm", *, call, guide_client=None):
     import aiohttp
 
@@ -370,7 +386,8 @@ async def _stream(phone, api, request, reminder, style="warm", *, call, guide_cl
         received = 0
         start = asyncio.get_running_loop().time()
         while True:
-            msg = await phone.receive(timeout=12)
+            # Both sockets have heartbeats. Silence is valid even while sharing.
+            msg = await phone.receive()
             if guide and msg.type == aiohttp.WSMsgType.TEXT:
                 try:
                     frame = json.loads(msg.data)
@@ -402,12 +419,16 @@ async def _stream(phone, api, request, reminder, style="warm", *, call, guide_cl
                     continue
                 continue
             if msg.type != aiohttp.WSMsgType.BINARY:
+                call.trace.mark("phone_error" if msg.type == aiohttp.WSMsgType.ERROR else "phone_closed")
                 return
             size = len(msg.data)
             received += size
             if (not 0 < size <= 24000 or size % 2
                     or received > 48000 * (asyncio.get_running_loop().time() - start + 3)):
+                call.trace.mark("invalid_pcm")
                 raise ValueError("Invalid PCM")
+            if received == size:
+                call.trace.mark("first_pcm")
             await send("input_audio.append", audio=base64.b64encode(msg.data).decode("ascii"))
             if connected is None:
                 # Only a working microphone can win the race with decline or missed-call expiry.
@@ -433,7 +454,7 @@ async def _stream(phone, api, request, reminder, style="warm", *, call, guide_cl
         nonlocal work, transcript
         seen = set()
         while True:
-            event = await api.receive_json(timeout=30)
+            event = await api.receive_json()
             kind = event.get("type")
             if kind == "session.output_audio.delta":
                 data = base64.b64decode(event["delta"], validate=True)
@@ -470,14 +491,17 @@ async def _stream(phone, api, request, reminder, style="warm", *, call, guide_cl
                     await send("commentary.append", delegation_id=key, content="Please repeat the request.")
                 transcript = ""
             elif kind in ("error", "session.closed"):
+                call.trace.mark("api_error" if kind == "error" else "api_closed")
                 raise ValueError("Session ended")
 
-    jobs = [asyncio.create_task(fn()) for fn in (upload, receive)]
+    jobs = {asyncio.create_task(upload()): "upload_error", asyncio.create_task(receive()): "receive_error"}
     if guide:
-        jobs.append(asyncio.create_task(guide.run()))
+        jobs[asyncio.create_task(guide.run())] = "guide_failure"
     try:
         done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
+            if task.exception():
+                call.trace.mark(jobs[task])
             task.result()
     finally:
         if connected is not None:
@@ -486,18 +510,20 @@ async def _stream(phone, api, request, reminder, style="warm", *, call, guide_cl
         if guide:
             guide.reset()
         if work:
-            jobs.append(work)
+            jobs[work] = "delegate_error"
         for job in jobs:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
         if not api.closed:
-            await send("close")
+            await _finish(send("close"), call.trace, "session_close_failed")
 
 
 async def live_call(phone, request, call):
     import aiohttp
     from .dictation import _headers
 
+    stage = "start"
+    lifetime = asyncio.timeout(1800)
     try:
         start = await phone.receive_json(timeout=10)
         build = start.get("build")
@@ -512,15 +538,20 @@ async def live_call(phone, request, call):
             reminder = call.reminders.pending_call(call.batch)
             if not reminder:
                 raise ValueError("Call no longer ringing")
-        async with _lock, asyncio.timeout(1800), aiohttp.ClientSession() as client:
+        stage = "connect"
+        async with _lock, lifetime, aiohttp.ClientSession() as client:
             async with asyncio.timeout(12):
                 api = await client.ws_connect(URL, headers=_headers(), heartbeat=20)
-            async with api:
+            stage = "session"
+            try:
                 await _stream(phone, api, request, reminder, start.get("style"), call=call,
                               guide_client=client if start.get("guide") is True else None)
-    except Exception:
-        call.trace.mark("call_error")
+            finally:
+                await _finish(api.close(), call.trace, "api_close_failed")
+    except Exception as error:
+        call.trace.mark("call_limit" if lifetime.expired() else
+                        stage + ("_timeout" if isinstance(error, TimeoutError) else "_error"))
         if not phone.closed:
-            await phone.send_json({"type": "error"})
+            await _finish(phone.send_json({"type": "error"}), call.trace, "error_send_failed")
     finally:
-        await phone.close()
+        await _finish(phone.close(), call.trace, "phone_close_failed")
