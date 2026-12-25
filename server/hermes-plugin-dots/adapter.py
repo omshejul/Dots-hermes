@@ -92,9 +92,40 @@ USAGE_MAX_WINDOW_MS = 40 * 24 * 3600 * 1000
 _MEDIA_MESSAGE_TYPES = {"image": MessageType.PHOTO, "video": MessageType.VIDEO, "audio": MessageType.AUDIO,
                         "document": MessageType.DOCUMENT}
 VOICE_TYPES = {"audio/mp4": ".m4a", "audio/aac": ".aac", "audio/ogg": ".ogg", "audio/webm": ".webm"}
-# Hermes echoes each STT result as ``🎙️ "…"`` (gateway.voice.transcript_echo_short, same in every
-# locale). The app shows it under the voice bubble instead of as a separate message.
-_TRANSCRIPT_ECHO = re.compile(r'^\s*🎙️\s*"(?P<text>.*)"\s*$', re.DOTALL)
+# Hermes splits new messages at MAX_MESSAGE_LENGTH. Stream edits and direct sends
+# can exceed it. Keep a bounded row for Android replay and flag any missing tail.
+def _chat_body(text):
+    if len(text) <= 64000:
+        return text
+    notice = "[Incomplete reply. The end exceeded the chat limit.]\n\n"
+    return notice + text[:64000 - len(notice)]
+
+
+def _install_voice_captions(runner):
+    """Only Hermes' transcription callback knows that this is a transcript."""
+    echo = getattr(runner, "_echo_stt_transcripts", None)
+    if not echo or getattr(echo, "_dots", False) is True:
+        return
+
+    async def route(adapter, source, transcripts, **kwargs):
+        if (isinstance(adapter, DotsAdapter) and adapter._agent_name == "Menaka"
+                and getattr(source, "is_bot", False) is not True and len(transcripts) == 1):
+            key = getattr(source, "message_id", None)
+            note = adapter._history.get(key) if key else None
+            if (note and note.get("kind") == "voice" and note.get("role") == "user"
+                    and note.get("chat") == source.chat_id and not note.get("transcript")):
+                text = transcripts[0]
+                adapter._history.update(key, transcript=text)
+                try:
+                    await adapter._push(dict(type="transcript", id=key, text=text))
+                except Exception:
+                    logger.warning("Could not push stored voice caption")
+                return 1
+        return await echo(adapter, source, transcripts, **kwargs)
+
+    route._dots = True
+    runner._echo_stt_transcripts = route
+
 
 # Tool name -> (kind, English label, French label). ``kind`` picks the icon in the app; the detail line
 # comes from Hermes' own preview builder. Tools absent here fall back to ("tool", their humanised name).
@@ -1230,7 +1261,6 @@ class DotsAdapter(BasePlatformAdapter):
         self._web_tokens = _WebTokens(home / "web_tokens.json")
         self._voice_dir = home / "voice"
         self._voice_dir.mkdir(parents=True, exist_ok=True)
-        self._voice_turns: set[str] = set()  # user voice-message ids whose STT echo is still due
         self._call_replies: dict[str, tuple[asyncio.Future, str]] = {}
         self._files_dir = home / "files"
         self._files_dir.mkdir(parents=True, exist_ok=True)
@@ -1275,6 +1305,7 @@ class DotsAdapter(BasePlatformAdapter):
             _show_owner_values(run)
             runner = run._gateway_runner_ref()
             install(runner)
+            _install_voice_captions(runner)
             if not is_reconnect:
                 try:
                     _refresh_owner_guide(runner, get_hermes_home())
@@ -2313,7 +2344,6 @@ class DotsAdapter(BasePlatformAdapter):
         })
         await self._ack(self._history.receipt(client_id), ws)
         await self._push_others(event, ws)
-        self._voice_turns.add(event_id)
         if chat == OWNER and hasattr(self, "places"):
             self.places.owner_turn(ws, event_id)
         await self.handle_message(MessageEvent(
@@ -2707,17 +2737,6 @@ class DotsAdapter(BasePlatformAdapter):
         await self.handle_message(MessageEvent(text="/stop", message_type=MessageType.TEXT, source=self._source(chat),
                                                message_id=uuid.uuid4().hex, timestamp=datetime.now(tz=UTC)))
 
-    async def _attach_transcript(self, chat: str, content: str) -> bool:
-        """Turn Hermes' STT echo into the voice bubble's caption; True when it was one."""
-        match = _TRANSCRIPT_ECHO.match(content or "")
-        turn = self._turns.get(chat)
-        if not match or turn not in self._voice_turns:
-            return False
-        text = match.group("text").strip()
-        self._history.update(turn, transcript=text)
-        await self._push({"type": "transcript", "id": turn, "text": text})
-        return True
-
     async def _on_user_reaction(self, frame: dict[str, Any], ws: "web.WebSocketResponse") -> None:
         message_id, emoji, client = frame.get("message_id"), frame.get("emoji"), frame.get("client_id")
         event = self._history.get(message_id) if isinstance(message_id, str) and message_id else None
@@ -2946,7 +2965,6 @@ class DotsAdapter(BasePlatformAdapter):
         waiter = self._room_waiters.get(event.message_id or "")
         if waiter is not None and not waiter.done():
             waiter.set_result(None)
-        self._voice_turns.discard(event.message_id or "")
         if chat == OWNER and self._work_turn and self._work_turn != event.message_id:
             return  # Completion of a superseded turn must not clear its successor's activity.
         if self._room_parts(chat):
@@ -3044,7 +3062,7 @@ class DotsAdapter(BasePlatformAdapter):
         # ``agent``: one phone may be paired with several gateways (one per Hermes profile); the app
         # routes the notification, its reply and its approval buttons to this one.
         data = {"kind": kind, "id": event_id, "agent": self._agent_id, "chat": room[1] if room else chat, "title": title,
-                "body": body[:PUSH_BODY_LIMIT], "ts": str(_now_ms())}
+                "body": body if len(body) <= PUSH_BODY_LIMIT else body[:PUSH_BODY_LIMIT - 1] + "…", "ts": str(_now_ms())}
         if kind == "reminder" and event_id.startswith("alarm-"):
             alarm = self._history.get(event_id)
             if alarm:
@@ -3058,13 +3076,13 @@ class DotsAdapter(BasePlatformAdapter):
             # Keep the complete choices even if a long Unicode preview needs trimming.
             excess = len(json.dumps(data, ensure_ascii=False).encode()) - 3900
             if excess > 0:
-                data["body"] = data["body"].encode()[:-excess].decode("utf-8", "ignore")
+                data["body"] = data["body"].encode()[:-(excess + 3)].decode("utf-8", "ignore") + "…"
         if kind == "message":
             event = self._history.get(event_id)
             markup = _CARD_MARKUP.search(body)
             if markup:
                 data["body"] = _card_caption(body, markup.start(), self._t("card"))
-                if _notification_card(event, chat) and event["text"] == body[:MAX_MESSAGE_LENGTH]:
+                if _notification_card(event, chat) and event["text"] == body:
                     data["html_card"] = "true"
             if event:
                 data["seq"] = str(event["seq"])
@@ -3072,7 +3090,8 @@ class DotsAdapter(BasePlatformAdapter):
                     data["personal_check"] = "true"
                     data["ts"] = str(event["ts"])
             # FCM limits payload bytes, not characters (e.g. Marathi and emoji).
-            data["body"] = data["body"].encode("utf-8")[:3000].decode("utf-8", "ignore")
+            if len(encoded := data["body"].encode("utf-8")) > 3000:
+                data["body"] = encoded[:2997].decode("utf-8", "ignore") + "…"
         asyncio.ensure_future(self._push_sender.send(data))
 
     _FAIL_EMOJI = "⚠️"
@@ -3159,17 +3178,16 @@ class DotsAdapter(BasePlatformAdapter):
             await self.reminders.flush_actions()
         if chat == OWNER and turn and self._capture_call_reply(turn, "" if streaming else content):
             return SendResult(success=True, message_id=turn)
-        if not independent and await self._attach_transcript(chat, content):
-            return SendResult(success=True, message_id=self._turns.get(chat))
         if chat == OWNER and self._agent_name == "Menaka" and not independent:
             from .initiative import render_card
             content = render_card(content, MAX_MESSAGE_LENGTH, streaming=streaming)
+        content = _chat_body(content)
         question = self._history.get(turn) if turn and chat == OWNER else None
         check_in = (metadata or {}).get("personal_check") is True
         preview = "New check-in from Menaka" if check_in else _push_body(content, (question or {}).get("text") or "")
         event = self._history.add({
             "type": "message", "id": uuid.uuid4().hex, "role": "agent", "turn": turn, "chat": chat,
-            "text": content[:MAX_MESSAGE_LENGTH], "ts": _now_ms(), "final": True,
+            "text": content, "ts": _now_ms(), "final": True,
             **({"expression": expression} if expression else {}),
             # Android skips socket/replay previews for reminder events. Only FCM carries a generic preview.
             **({"personal_check": True} if check_in else {}),
@@ -3192,7 +3210,7 @@ class DotsAdapter(BasePlatformAdapter):
             body = render_card(body, MAX_MESSAGE_LENGTH, streaming=not finalize)
         if not body and content:
             body = (self._history.get(message_id) or {}).get("text", "")
-        fields = dict(text=body[:MAX_MESSAGE_LENGTH], final=finalize, expression=expression)
+        fields = dict(text=_chat_body(body), final=finalize, expression=expression)
         if self._history.update(message_id, **fields) is None:
             return SendResult(success=False, error="Unknown message")
         # A room speaker's last edit is not the end of the debate: its room keeps "typing" until the next one.

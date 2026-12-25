@@ -527,12 +527,24 @@ Booking reference | K7QX2M
         result, = self.results()
         self.assertEqual(result["text"], answer)
 
-    async def test_links_are_omitted_without_losing_the_answer(self):
+    async def test_public_links_and_ordinary_names_survive(self):
         await self.request_work()
         await d.return_one(self.r)
-        await self.finish("See [Schedule](https://example.invalid). Saturday is free. https://example.invalid")
+        answer = "Luna at T3. See [Schedule](https://example.invalid/hours). https://example.invalid"
+        await self.finish(answer)
         result, = self.results()
-        self.assertEqual(result["text"], "See Schedule. Saturday is free.")
+        self.assertEqual(result["text"], answer)
+        self.a._notify.assert_called_once_with("message", result["id"], "Menaka has an update")
+
+    async def test_private_and_signed_links_are_explicitly_withheld(self):
+        await self.request_work()
+        await d.return_one(self.r)
+        links = ["https://example.invalid/?token=test", "https://localhost.local/path",
+                 "https://127.0.0.1/x", "http://example.invalid", "https://app.t3.codes/threads/example",
+                 "https://example.invalid/invite/me", "https://user@example.invalid"]
+        await self.finish("These are options. " + " ".join(links))
+        result, = self.results()
+        self.assertEqual(result["text"], "These are options. " + " ".join(["[link withheld]"] * len(links)))
 
     async def test_unusable_answer_is_never_relayed_or_retried_forever(self):
         await self.request_work()

@@ -74,7 +74,7 @@ internal fun ReminderChat(
     val prompt = remember(item) { if (item.group) null else parseCheckin(item.checkin) }
     var draft by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var failed by rememberSaveable { mutableStateOf(false) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
     var sheet by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val tick = rememberChatTick()
@@ -85,17 +85,19 @@ internal fun ReminderChat(
         if (busy) return
         tick()
         busy = true
-        failed = false
+        error = null
         scope.launch {
             if (runCatching { save() }.getOrDefault(false)) action("close")
             else {
                 busy = false
-                failed = true
+                error = "Couldn’t save. Try again."
             }
         }
     }
     fun send(text: String) {
-        if (text.isNotBlank()) submit { reply(text.trim()) }
+        if (item.quotedReply(text).length > app.dotshermes.attach.SHARE_TEXT_LIMIT) {
+            error = "Reply and reminder exceed 16,000 characters. Shorten the reply."
+        } else if (text.isNotBlank()) submit { reply(text.trim()) }
     }
     BackHandler(enabled = busy) {}
     val accent = LocalDotPalette.current.deep.readableAccent(Ink.dark)
@@ -171,10 +173,9 @@ internal fun ReminderChat(
                     action(tap)
                 }
             } else {
-                if (failed) Text("Couldn’t save. Try again.", Modifier.padding(bottom = 8.dp),
-                    color = MaterialTheme.colorScheme.error)
+                error?.let { Text(it, Modifier.padding(bottom = 8.dp), color = MaterialTheme.colorScheme.error) }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    OutlinedTextField(draft, { draft = it; failed = false },
+                    OutlinedTextField(draft, { draft = it; error = null },
                         Modifier.weight(1f).focusRequester(focus), enabled = !busy, maxLines = 3,
                         placeholder = { Text("Reply to ${look.displayName}", color = muted) },
                         shape = RoundedCornerShape(28.dp),

@@ -13,6 +13,9 @@ async def album(adapter, frame, origin=None):
     from gateway.platforms.base import cache_media_bytes
     from gateway.platforms.event import MessageEvent, MessageType
 
+    raw_caption = frame.get("caption", "")
+    if not isinstance(raw_caption, str) or len(raw_caption) > 16000:
+        raise ValueError("Invalid album caption")
     parts = frame["photos"]
     if not 2 <= len(parts) <= 10:
         raise ValueError("Invalid album size")
@@ -55,7 +58,7 @@ async def album(adapter, frame, origin=None):
 
     def words():
         # Checked last. What it quotes may be forgotten while the photos are prepared.
-        prepared[0][1]["text"] = history.unquoted(frame, str(frame.get("caption", ""))[:16000].strip())
+        prepared[0][1]["text"] = history.unquoted(frame, raw_caption.strip())
         return prepared[0][1]["text"]
 
     if origin is None:

@@ -1,6 +1,5 @@
 package app.dotshermes.ui.chat
 
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,7 +45,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -96,7 +94,7 @@ private fun Blocks(blocks: List<MdBlock>, colors: MdColors, body: TextStyle, mes
                         if (item.checked == null) {
                             Text(if (item.marker == "•" && item.depth > 0) "◦" else item.marker, style = body,
                                 modifier = Modifier.widthIn(min = 20.dp).padding(end = 5.dp))
-                        } else TaskCheckbox(item, colors, messageId)
+                        } else TaskCheckbox(item, colors)
                         Box(Modifier.weight(1f, fill = false).padding(top = if (item.checked == null) 0.dp else 12.dp)) {
                             Blocks(item.blocks, colors, body, messageId)
                         }
@@ -126,20 +124,18 @@ private fun Blocks(blocks: List<MdBlock>, colors: MdColors, body: TextStyle, mes
     }
 }
 
+internal val LocalTaskChange = androidx.compose.runtime.compositionLocalOf<((Int) -> Unit)?> { null }
+
 @Composable
-private fun TaskCheckbox(item: MdBlock.ListItem, colors: MdColors, messageId: String) {
+private fun TaskCheckbox(item: MdBlock.ListItem, colors: MdColors) {
     val tick = rememberChatTick()
-    val context = LocalContext.current
-    val prefs = remember(context) { context.getSharedPreferences("chat-checklists", Context.MODE_PRIVATE) }
-    // A source offset disambiguates repeated labels and stays stable while the reply grows.
-    val key = "$messageId/${item.offset}"
-    var checked by remember(key, item.checked) { mutableStateOf(prefs.getBoolean(key, item.checked == true)) }
+    val change = LocalTaskChange.current
     val label = remember(item) { item.blocks.preview().text.take(120).ifBlank { "Task" } }
     Checkbox(
-        checked, onCheckedChange = {
-            checked = it
+        checked = item.checked == true, enabled = change != null,
+        onCheckedChange = {
+            change?.invoke(item.offset)
             tick()
-            prefs.edit().putBoolean(key, it).apply()
         },
         colors = CheckboxDefaults.colors(checkedColor = colors.link, uncheckedColor = colors.ink.copy(alpha = .7f)),
         modifier = Modifier.semantics { contentDescription = label },

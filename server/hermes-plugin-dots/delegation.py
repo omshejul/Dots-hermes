@@ -813,6 +813,24 @@ def _current_place_phones(home, session, message):
         return set()
 
 
+def _public_sources(text):
+    # Preserve simple HTTPS citations. Never turn a signed or private link into
+    # a different clickable destination by dropping a query or path segment.
+    def source(match):
+        url = match[0].rstrip(".,;:!)")
+        if (not re.fullmatch(r"https://(?:[a-z0-9-]+\.)+[a-z]{2,63}(?:/[a-z0-9._~/-]*)?", url, re.I)
+                or not safe_page(url)
+                or re.search(r"/(?:auth|session|reset|token|invite|login|private)(?:/|$)", url, re.I)):
+            return "[link withheld]" + match[0][len(url):]
+        host = urlsplit(url).hostname
+        if host.endswith((".local", ".localhost", ".internal", ".home.arpa", ".onion", ".lan", ".home",
+                          ".t3.codes")) or host == "t3.codes":
+            return "[link withheld]" + match[0][len(url):]
+        return match[0]
+
+    return re.sub(r"(?i)(?:https?://|www\.)[^\s<>]+", source, text)
+
+
 def _without_phone_rows(text, verified=()):
     """Keep only standalone numbers paired with their exact Maps listing."""
     card = re.search(r"(?im)^ {0,3}~~~menaka-index\b[^\n]*\n(.+?)\n {0,3}~~~[ \t]*$", text, re.S)
@@ -874,18 +892,17 @@ class WorkReturn:
         if text in ("[SKIP]", "SKIP", "[SILENT]"):
             self.finish(r, "skipped")
             return
-        # Keep the answer and source names without turning links into phone previews.
-        text = re.sub(r"(?i)\[([^\]\n]+)\]\(https?://[^)\s]+\)", r"\1", text)
-        text = re.sub(r"(?i)(?:https?://|www\.)\S+", "", text).strip()
+        text = _public_sources(text)
         # Check the whole card without phone rows. Only an exact name and number
         # from this private turn's Maps tool may put a contact row back.
         original = text
         if len(text) <= 4000:
             text = _without_phone_rows(text)
         # The answer goes only to the owner's private chat, so her own details may stay.
-        if (not text or len(text) > 4000 or "://" in text
+        if (not text or len(text) > 4000 or "://" in text.replace("https://", "")
                 or not printable(text) or re.search(
-                    r"\b(?:T3|GPT[- ]?6|Luna|MCP|sub-?agents?|delegate_work|background worker)\b|\[(?:WORKING|SKIP)\]",
+                    r"\b(?:(?:T3|Luna|GPT[- ]?6|MCP) (?:backend|thread|session|server|tool|model|worker)|"
+                    r"sub-?agents?|delegate_work|background worker)\b|\[(?:WORKING|SKIP)\]",
                     text, re.I)):
             text = "I can’t share those details safely in chat."
             expression = None
@@ -987,7 +1004,8 @@ owner_turn. After it reports presented, return [SKIP]. No external actions, new 
 or progress updates. Use the matching three-tilde card in plans.md whenever it helps her scan or
 share details. Choose Compact Index for everyday lists and Postcard for special occasions. Respect
 her requested format. Short answers and specific gaps can be plain text. Cite sources by name.
-Omit links, private contact details, codes and internal details. For public place recommendations,
+Keep public HTTPS citations. Omit private links, private contact details, codes and internal details.
+For public place recommendations,
 verify business numbers with Google Maps search_places in this turn using only relevant public details.
 In a menaka-index card, use the exact listing name as the row label. Put its public number exactly as
 listed in a separate Call | number row immediately below, if available.

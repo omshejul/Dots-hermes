@@ -60,6 +60,7 @@ data class MessageTarget(
     val message: ChatMessage, val text: String, val bounds: Rect,
     val shareCard: CardShare? = null, val expandCard: (() -> Unit)? = null,
     val link: String? = null,
+    val checklist: String? = null,
 ) {
     val lift = Animatable(0f)
 }
@@ -77,7 +78,7 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
     val clipboard = LocalClipboardManager.current
     val palette = LocalDotPalette.current
     val outgoing = target.message.sender == Sender.User
-    val original = (target.message.content as? MessageContent.Text)?.text
+    val original = target.checklist ?: (target.message.content as? MessageContent.Text)?.text
     val scope = rememberCoroutineScope()
     val progress = target.lift
     var closing by remember { mutableStateOf(false) }

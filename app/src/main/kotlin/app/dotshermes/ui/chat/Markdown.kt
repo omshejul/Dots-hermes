@@ -129,6 +129,21 @@ fun parseMarkdown(
     isFinal: Boolean = true,
 ): List<MdBlock> = DocumentReader(text, colors, isFinal).read()
 
+// Only offsets supplied by the Markdown task parser may toggle a marker.
+internal fun checklistText(source: String, toggles: Set<Int>): String {
+    if (toggles.isEmpty()) return source
+    val text = StringBuilder(source)
+    for (offset in toggles) {
+        if (offset !in source.indices) continue
+        val match = taskPrefix.matchAt(source, offset) ?: continue
+        val index = match.range.last - 1
+        text[index] = if (source[index] == ' ') 'x' else ' '
+    }
+    return text.toString()
+}
+
+private val taskPrefix = Regex("""[ \t]*(?:[-+*]|[0-9]{1,9}[.)])[ \t]+\[[ xX]\]""")
+private val orderedMarker = Regex("""[ \t]*([0-9]{1,9}[.)])""")
 private val detailStart = Regex("""<details(?:\s+(open))?\s*>""", RegexOption.IGNORE_CASE)
 
 private class DocumentReader(val source: String, val colors: MdColors?, val isFinal: Boolean) {
@@ -229,8 +244,9 @@ private class DocumentReader(val source: String, val colors: MdColors?, val isFi
                     val start = (node as? OrderedList)?.markerStartNumber
                     node.children().forEachIndexed { index, item ->
                         val checked = (item.firstChild as? TaskListItemMarker)?.isChecked
-                        val marker = if (start == null) "•" else "${start + index}."
                         val offset = item.sourceSpans.firstOrNull()?.inputIndex ?: index
+                        val marker = if (start == null) "•" else
+                            orderedMarker.matchAt(source, offset)?.groupValues?.get(1) ?: "${start + index}."
                         val content = blocks(item.children(), depth + 1)
                         val first = content.takeWhile { it !is MdBlock.Bullets }
                         items.add(MdBlock.ListItem(depth, marker, first, checked, offset))

@@ -114,11 +114,13 @@ class ReminderReceiver : BroadcastReceiver() {
 
 // A reply is a private chat message, including when another room is selected.
 // Keep the quote for Menaka even if a location event is still syncing.
+internal fun quotePrompt(prompt: String, text: String): String =
+    prompt.lineSequence().joinToString("\n") { "> $it" } + "\n\n" + text.trim()
+
 internal fun DueReminder.quotedReply(text: String): String {
-    val title = body.lineSequence().first().take(240).trimEnd { it.isHighSurrogate() }
     val question = parseCheckin(checkin)?.first
-    val quote = if (question == null || title.contains(question, true)) title else "$title $question"
-    return "> ${quote.replace('\n', ' ')}\n\n${text.trim()}"
+    val quote = if (question == null || body.contains(question, true)) body else "$body\n$question"
+    return quotePrompt(quote, text)
 }
 
 internal suspend fun DueReminder.reply(text: String): Boolean {

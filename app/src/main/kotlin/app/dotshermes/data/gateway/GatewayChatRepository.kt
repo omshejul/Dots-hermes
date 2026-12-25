@@ -519,6 +519,8 @@ class GatewayChatRepository(
                 check(privateTo == null || privateTo == owner)
                 check(chat == MAIN_CHAT || _dots.value.any { it.id == chat })
                 check(body !is MessageContent.Text || body.text.isNotBlank())
+                // The room may have changed while an import was being prepared.
+                check(room.isEmpty() || body is MessageContent.Text)
                 if (dismissPreview) previews.dismiss(message.id)
                 checkNotNull(local).enqueue(chat, message, room, album)
             } catch (e: Exception) {

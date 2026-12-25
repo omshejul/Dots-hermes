@@ -148,6 +148,7 @@ internal fun MessageRow(
     previews: app.dotshermes.data.gateway.LinkPreviews? = null,
     avoidJump: Boolean = false,
     onOpenReminder: (() -> Unit)? = null,
+    onChecklist: ((String) -> Unit)? = null,
 ) {
     val message = row.message
     val fromUser = message.sender == Sender.User
@@ -263,7 +264,7 @@ internal fun MessageRow(
             speakerLook?.let { SpeakerHeader(it) }
             when (val content = message.content) {
                 is MessageContent.Text -> TextBubble(headerHeightPx, message, content.text, time, fromUser,
-                    row.groupedWithPrev, row.groupedWithNext, onReact, onMenu, footer, excerpt, previews, avoidJump, onOpenReminder)
+                    row.groupedWithPrev, row.groupedWithNext, onReact, onMenu, footer, excerpt, previews, avoidJump, onOpenReminder, onChecklist)
                 is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Action -> Unit // Has its own row, without message gestures.
@@ -361,6 +362,7 @@ private fun TextBubble(
     previews: app.dotshermes.data.gateway.LinkPreviews?,
     avoidJump: Boolean,
     onOpenReminder: (() -> Unit)?,
+    onChecklist: ((String) -> Unit)?,
 ) {
     val palette = LocalDotPalette.current
 
@@ -383,13 +385,31 @@ private fun TextBubble(
     val ink = if (fromUser) palette.onBase else Ink.Primary
     val literal = message.remoteId?.startsWith("review-") == true
     val reminder = remember(text, fromUser, literal) { if (fromUser && !literal) reminderAttachment(text) else null }
-    val body = when {
+    val source = when {
         reminder != null -> text.substringAfter("\n\n")
         // The card heading replaces the standard prefix only on screen. Copy and reply keep the original.
         kind == ReminderKind.Reminder -> text.removePrefix("Reminder: ").ifBlank { text }
         else -> text
     }
     val isFinal = (message.content as MessageContent.Text).isFinal
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val tasks = remember(message.reference, source, isFinal, fromUser, literal) {
+        if (fromUser || literal || !isFinal || '[' !in source) null
+        else context.getSharedPreferences("chat-checklists", 0)
+    }
+    // Store only toggled positions. A replacement message must not inherit old ticks.
+    val key = remember(message.reference, source) { "${message.reference}/${source.hashCode()}" }
+    var toggles by remember(key, tasks) {
+        mutableStateOf(tasks?.getStringSet(key, null).orEmpty().mapNotNull { it.toIntOrNull() }.toSet())
+    }
+    val body = remember(source, toggles) { checklistText(source, toggles) }
+    val toggle: ((Int) -> Unit)? = if (tasks == null) null else { offset ->
+        toggles = if (offset in toggles) toggles - offset else toggles + offset
+        val editor = tasks.edit()
+        if (toggles.isEmpty()) editor.remove(key)
+        else editor.putStringSet(key, toggles.map { it.toString() }.toSet())
+        editor.apply()
+    }
     val accent = if (kind == null) palette.deep else palette.deep.readableAccent(Ink.dark, palette.light.toArgb())
     val colors = MdColors(ink, if (fromUser) ink else accent)
     val blocks = remember(body, colors, literal, fromUser, isFinal) {
@@ -409,7 +429,8 @@ private fun TextBubble(
         // Never share HTML source when the renderer is unavailable.
         val image = if (html) suspend { checkNotNull(shareCard).invoke() } else null
         val expand = if (html && shareCard != null) ({ fullScreen.value = true }) else null
-        onMenu(MessageTarget(message, text, bounds, image, expand, link))
+        val shown = if (body == source) text else text.removeSuffix(source) + body
+        onMenu(MessageTarget(message, shown, bounds, image, expand, link, shown.takeIf { it != text }))
     }
     fun openMenu() = openTarget(null)
 
@@ -474,7 +495,7 @@ private fun TextBubble(
                             maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                CompositionLocalProvider(LocalLinkMenu provides ::openTarget) {
+                CompositionLocalProvider(LocalLinkMenu provides ::openTarget, LocalTaskChange provides toggle) {
                     when {
                         fromUser && caption.isEmpty() -> Unit
                         literal -> Text(body, style = MaterialTheme.typography.bodyLarge, color = ink)
@@ -495,6 +516,10 @@ private fun TextBubble(
                     Text(if (expanded) "Show less" else "Read more",
                         style = MaterialTheme.typography.labelLarge, color = if (fromUser) ink else accent,
                         modifier = Modifier.clickable { pending = !expanded; expanded = !expanded }.padding(top = 10.dp, bottom = 4.dp, end = 12.dp))
+                }
+                if (body != source && onChecklist != null) {
+                    Text("Review checklist update", style = MaterialTheme.typography.labelLarge, color = accent,
+                        modifier = Modifier.clickable { onChecklist(body) }.padding(vertical = 10.dp))
                 }
                 if (html && shareCard != null) HtmlFooter(footer, avoidJump) { fullScreen.value = true }
             }

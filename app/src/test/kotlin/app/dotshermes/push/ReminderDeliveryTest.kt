@@ -83,6 +83,13 @@ class ReminderDeliveryTest {
         assertEquals(500000L, frame.getLong("until"))
         assertEquals("Remind me in 5 minutes.", frame.getString("label"))
         assertEquals(frame.toString(), data.reminderFrame(due.id).toString())
-        assertEquals("> Call the office Can you call now?\n\nNot yet", due.quotedReply("Not yet"))
+    }
+
+    @Test fun replyQuotesEveryLineAndIncludesTheQuestionOnlyOnce() {
+        val instructions = "A".repeat(300) + " Wait until noon."
+        val full = due.copy(body = "Call the office\n\n$instructions")
+        val expected = "> Call the office\n> \n> $instructions\n> Can you call now?\n\nNot yet"
+        assertEquals(expected, full.quotedReply("Not yet"))
+        assertEquals(expected, full.copy(body = full.body + "\nCan you call now?").quotedReply("Not yet"))
     }
 }

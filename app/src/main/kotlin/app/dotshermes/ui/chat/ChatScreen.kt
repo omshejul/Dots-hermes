@@ -150,6 +150,13 @@ import app.dotshermes.data.model.SubDot
 import app.dotshermes.ui.dot.DotSpecies
 import app.dotshermes.ui.theme.DotPalettes
 
+internal fun composerBlockReason(length: Int, pendingSpeech: Boolean, groupAttachment: Boolean): String? = when {
+    groupAttachment -> "Group rooms only accept text. Close the room to send attachments."
+    pendingSpeech -> "Finish or discard the current dictation before sending."
+    length > app.dotshermes.attach.SHARE_TEXT_LIMIT -> "Message and quote exceed 16,000 characters. Shorten the message or cancel the reply."
+    else -> null
+}
+
 fun AgentActivity.toMood(): DotMood = when (this) {
     AgentActivity.Idle -> DotMood.Idle
     AgentActivity.Thinking, is AgentActivity.Working -> DotMood.Thinking
@@ -270,7 +277,7 @@ fun ChatScreen(
     var reminderQuote by key(agent, activeChat) { rememberSaveable { mutableStateOf<String?>(null) } }
     val source = replyId?.let { id -> byReference[id] ?: messages.find { it.id == id } }
     val replyTo = source?.remoteId ?: source?.id?.takeIf { connection?.demo == true }
-    val reply = remember(source, reminderQuote) { source?.quote() ?: reminderQuote }
+    val reply = remember(source, reminderQuote) { source?.summary() ?: reminderQuote }
     fun clearReply() { replyId = null; reminderQuote = null }
     // Never convert a reply into a direct answer when history is cleared or still loading.
     fun missingSource(): Boolean {
@@ -281,7 +288,7 @@ fun ChatScreen(
             else "Original message unavailable. Cancel the reply to send separately.", Toast.LENGTH_SHORT).show()
         return true
     }
-    fun withReply(body: String) = reply?.let { it.prependIndent("> ") + "\n\n" + body } ?: body
+    fun withReply(body: String) = reply?.let { it.lineSequence().joinToString("\n") { line -> "> $line" } + "\n\n" + body } ?: body
     var draft by rememberSaveable(agent, activeChat) {
         mutableStateOf(if (activeChat == MAIN_CHAT) prefs.getString("draft-$agent", "").orEmpty() else "")
     }
@@ -400,9 +407,19 @@ fun ChatScreen(
     val newestToolsKey = state.rows.firstOrNull { it is ChatRow.Tools }?.key
 
     var committing by remember(agent, activeChat) { mutableStateOf(false) }
+    fun readyToSend(body: String, attachment: Boolean): Boolean {
+        if (committing || uploading || selecting || nav.browser != null || missingSource()) return false
+        // The worker may have saved a transcript one frame before the editor consumes it.
+        val pending = activeChat == MAIN_CHAT && (phase != DictationPhase.Idle ||
+            prefs.contains("audio-$agent") || prefs.contains("text-$agent"))
+        val reason = composerBlockReason(body.length, pending, attachment && state.room.isNotEmpty())
+        if (reason != null) Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
+        return reason == null
+    }
     fun attach(uri: Uri) {
-        if (committing || missingSource()) return
         val caption = withReply(draft)
+        if (!readyToSend(caption, attachment = true)) return
+        photo = null
         val quoted = replyId
         val task = reminderQuote
         attachmentsOpen = false
@@ -423,7 +440,6 @@ fun ChatScreen(
 
     fun sendPhoto(file: java.io.File) {
         if (photo != file) return
-        photo = null
         attach(context.cameraUri(file))
     }
 
@@ -471,12 +487,8 @@ fun ChatScreen(
     JumpToMessage(nav, timeline.rows, listState, headerHeightPx, cursor, more, online, onLoadOlder)
 
     fun submit(text: String) {
-        if (committing || uploading || selecting || nav.browser != null || missingSource()) return
         val outgoing = withReply(text)
-        if (outgoing.length > 16000) {
-            Toast.makeText(context, "Please send this in shorter parts. Your draft is still here.", Toast.LENGTH_LONG).show()
-            return
-        }
+        if (!readyToSend(outgoing, attachment = false)) return
         attention.clear()
         committing = true
         val typed = draft
@@ -488,7 +500,7 @@ fun ChatScreen(
             if (ok) {
                 sentReply()
                 if (replyId == quoteId && reminderQuote == widgetQuote) clearReply()
-                if (draft == typed) draft = ""
+                if (text == typed && draft == typed) draft = ""
                 attachmentsOpen = false
             }
         }
@@ -661,6 +673,15 @@ fun ChatScreen(
                                     replySource = byReference[row.message.replyTo],
                                     agentName = state.agentName,
                                     onReply = ::beginReply,
+                                    onChecklist = { updated ->
+                                        if (draft.isNotEmpty() || replyId != null || reminderQuote != null ||
+                                            phase != DictationPhase.Idle || committing || uploading || state.room.isNotEmpty()) {
+                                            Toast.makeText(context, "Finish your draft or close the room first.", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            draft = "My checklist update:\n" + updated.prependIndent("> ")
+                                            inputFocus.requestFocus()
+                                        }
+                                    },
                                     timeReveal = timeReveal,
                                     speakerLook = if (row.showSpeaker) lookFor(row.message) else null,
                                     onReact = { emoji -> reactTo(row.message, emoji) },
@@ -822,8 +843,9 @@ fun ChatScreen(
             expanded = attachmentsOpen,
             onExpandedChange = { attachmentsOpen = it },
             zenSettings = if (appearance.zenMode) onOpenAgent else null,
-            onOpenRoom = if (state.roomCandidates.isNotEmpty() && reply?.contains('\n') != true) ({ roomSheetOpen = true }) else null,
-            onSend = ::submit,
+            onOpenRoom = if (state.roomCandidates.isNotEmpty() && reminderQuote == null) ({ roomSheetOpen = true }) else null,
+            onSend = if (draft.isEmpty() && phase == DictationPhase.Idle) ::submit else null,
+            allowAttachment = { readyToSend(withReply(draft), attachment = true) },
             onAttach = ::attach,
             onBrowser = onOpenBrowser?.takeUnless { phase == DictationPhase.Recording || phase == DictationPhase.Finishing }?.let {
                 { focusManager.clearFocus(); it() }
@@ -831,8 +853,8 @@ fun ChatScreen(
             onCamera = takePhoto.takeUnless { phase == DictationPhase.Recording || phase == DictationPhase.Finishing },
             onAlbum = { uris ->
                 val id = agent
-                if (id != null && !uploading && activeChat == MAIN_CHAT && !missingSource()) {
-                    val caption = withReply(draft)
+                val caption = withReply(draft)
+                if (id != null && activeChat == MAIN_CHAT && readyToSend(caption, attachment = true)) {
                     val quoted = replyId
                     val task = reminderQuote
                     attachmentsOpen = false
@@ -1128,7 +1150,7 @@ private fun Composer(
             val gap = 8.dp
             val recording = phase == DictationPhase.Recording || phase == DictationPhase.Finishing
             val canRecord = canDictate && phase == DictationPhase.Idle
-            val canSend = !recording && (caption || draft.isNotBlank())
+            val canSend = phase == DictationPhase.Idle && (caption || draft.isNotBlank())
             val actionSpace = ComposerButtonSize + gap
             val reveal by animateFloatAsState(if (canSend) 1f else 0f, tween(210), label = "send")
             // Lay out speech at the final draft width. Only the mic and field edge move as Send appears.
@@ -1163,6 +1185,7 @@ private fun Composer(
                             SideEffect { edit = value }
                             BasicTextField(
                                 value = value,
+                                readOnly = phase == DictationPhase.Queued || phase == DictationPhase.Failed,
                                 onValueChange = { edit = it; onDraftChange(it.text) },
                                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink.Primary),
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),

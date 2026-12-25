@@ -381,6 +381,15 @@ async def _stream(phone, api, request, reminder, style="warm", *, call, guide_cl
 
     transcript = ""
 
+    def remember(delta, *, typed=False):
+        nonlocal transcript
+        if transcript is None or (guide and guide.frame):
+            return
+        if typed:
+            delta = ("" if not transcript or transcript.endswith("\n") else "\n") + delta + "\n"
+        # A suffix can reverse the caller's intent. Reject the whole request on overflow.
+        transcript = transcript + delta if len(transcript) + len(delta) <= 16000 else None
+
     async def upload():
         nonlocal connected, transcript
         received = 0
@@ -396,13 +405,14 @@ async def _stream(phone, api, request, reminder, style="warm", *, call, guide_cl
                         text = frame.get("text")
                         if not isinstance(text, str) or not text.strip() or len(text) > 1200:
                             continue
-                        transcript = text
+                        remember(text, typed=True)
                         call.note("caller", "\n" + text + "\n")
                         guide.caller("\n" + text + "\n")
                         await _typed(send, text)
                     elif kind == "screen":
-                        transcript = ""
                         await guide.screen(frame)
+                        if guide.frame:
+                            transcript = ""
                     elif kind == "screen_changing":
                         await guide.changing(frame.get("id"))
                     elif kind == "capture_state":
@@ -410,8 +420,8 @@ async def _stream(phone, api, request, reminder, style="warm", *, call, guide_cl
                     elif kind == "screen_stop":
                         call.trace.mark("stop")
                         call.trace.capture(frame.get("state"))
-                        transcript = ""
                         if guide.frame:
+                            transcript = ""
                             guide.reset()
                             await send("thinking.append", delegation_id=None,
                                        content="No current screen. Discard previous hints and wait silently.")
@@ -466,7 +476,7 @@ async def _stream(phone, api, request, reminder, style="warm", *, call, guide_cl
                 caller = kind == "session.input_transcript.delta"
                 speaker, delta = "caller" if caller else "Menaka", event["delta"]
                 if caller:
-                    transcript = (transcript + delta)[-3000:]
+                    remember(delta)
                     if guide:
                         guide.caller(delta)
                 call.note(speaker, delta)
@@ -477,19 +487,23 @@ async def _stream(phone, api, request, reminder, style="warm", *, call, guide_cl
                 if key in seen:
                     continue
                 seen.add(key)
+                # The phone can submit another message while we await a reply below.
+                pending, transcript = transcript, ""
                 if guide and guide.frame:
                     await send("thinking.append", delegation_id=key, content="Screen guidance is read-only. Wait for the hint.")
-                    transcript = ""
                     continue
                 if work and work.done():
                     work.result()
                 if work and not work.done():
                     await send("commentary.append", delegation_id=key, content="Still checking. Please ask again shortly.")
-                elif transcript.strip():
-                    work = asyncio.create_task(delegate(key, transcript.strip()))
+                elif pending is None:
+                    call.trace.mark("request_too_long")
+                    await send("commentary.append", delegation_id=key,
+                               content="The request was too long. Nothing was submitted. Please repeat it more briefly.")
+                elif pending.strip():
+                    work = asyncio.create_task(delegate(key, pending.strip()))
                 else:
                     await send("commentary.append", delegation_id=key, content="Please repeat the request.")
-                transcript = ""
             elif kind in ("error", "session.closed"):
                 call.trace.mark("api_error" if kind == "error" else "api_closed")
                 raise ValueError("Session ended")

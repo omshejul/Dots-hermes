@@ -54,11 +54,12 @@ internal fun ComposerMenu(
     onExpandedChange: (Boolean) -> Unit,
     zenSettings: (() -> Unit)?,
     onOpenRoom: (() -> Unit)?,
-    onSend: (String) -> Unit,
+    onSend: ((String) -> Unit)?,
     onAttach: (Uri) -> Unit,
     onAlbum: (List<Uri>) -> Unit,
     onCamera: (() -> Unit)?,
     onBrowser: (() -> Unit)? = null,
+    allowAttachment: () -> Boolean = { true },
 ) {
     val tick = rememberChatTick()
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
@@ -135,22 +136,24 @@ internal fun ComposerMenu(
                             Text(text, color = Ink.Primary, fontSize = 19.sp, lineHeight = 24.sp, letterSpacing = (-.25).sp)
                         }
                     }
-                    if (onCamera != null) Action(Icons.Outlined.PhotoCamera, stringResource(R.string.attach_camera), onCamera)
+                    if (onCamera != null) Action(Icons.Outlined.PhotoCamera, stringResource(R.string.attach_camera)) {
+                        if (allowAttachment()) onCamera()
+                    }
                     Action(Icons.Outlined.Photo, "Photos") {
-                        photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        if (allowAttachment()) photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                     Action(Icons.Outlined.Videocam, "Video") {
-                        video.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        if (allowAttachment()) video.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                     }
                     Action(Icons.Outlined.AttachFile, if (zenSettings != null) "Files" else stringResource(R.string.attach_file)) {
-                        files.launch(arrayOf("*/*"))
+                        if (allowAttachment()) files.launch(arrayOf("*/*"))
                     }
                     if (onBrowser != null) Action(Icons.Outlined.Language, stringResource(R.string.activity_browser), onBrowser)
                     if (zenSettings != null) {
                         Action(Icons.Outlined.Settings, "Settings", zenSettings)
                     } else {
                         if (onOpenRoom != null) Action(Icons.Outlined.Groups, stringResource(R.string.room_chip), onOpenRoom)
-                        for (text in stringArrayResource(R.array.chat_suggestions)) {
+                        if (onSend != null) for (text in stringArrayResource(R.array.chat_suggestions)) {
                             Action(Icons.Outlined.ChatBubbleOutline, text) { onSend(text) }
                         }
                     }

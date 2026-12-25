@@ -80,7 +80,7 @@ class NotificationCard(IsolatedAsyncioTestCase):
         body = "See you at 4 <3\nList<String>\n3 < 4\n<https://example.com>\n" + "🍇" * 1100
         push = await self.push(self.add(text=body))
         self.assertNotIn("html_card", push)
-        self.assertEqual(push["body"], body.encode()[:3000].decode("utf-8", "ignore"))
+        self.assertEqual(push["body"], body.encode()[:2997].decode("utf-8", "ignore") + "…")
 
     async def test_wrong_socket_identity_mismatch_and_cleared_history_are_rejected(self):
         event = self.add()

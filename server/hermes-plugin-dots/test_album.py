@@ -11,6 +11,10 @@ from .album import album
 
 
 class Albums(IsolatedAsyncioTestCase):
+    async def test_reject_oversized_caption_before_saving_photos(self):
+        with self.assertRaisesRegex(ValueError, "caption"):
+            await album(None, {"photos": ["", ""], "caption": "x" * 16000 + " Do not publish"})
+
     async def test_album(self):
         from gateway.config import Platform
         from gateway.session import SessionSource

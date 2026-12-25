@@ -41,6 +41,11 @@ class WidgetTasks(IsolatedAsyncioTestCase):
             self.assertEqual(widget_tasks.sync(None, b["key"]), [a])
         self.assertEqual(self.writes, [("b", "x")])
 
+    def test_widget_reply_keeps_the_end_of_a_long_title(self):
+        title = "A" * 512 + " after Friday"
+        self.rows["a"][0]["title"] = title
+        self.assertEqual(widget_tasks.sync(None)[0]["title"], title)
+
     def test_stale_and_invalid_taps(self):
         old = widget_tasks.sync(None)[0]
         self.rows["a"][0]["etag"] = "changed"

@@ -249,6 +249,25 @@ class ChatNavigationUiTest {
         assertEquals(listOf(HapticFeedbackConstants.CONFIRM), signals)
     }
 
+    @Test fun replyIncludesConditionsBeyondThePreview() {
+        val first = "Details ".repeat(32)
+        messages = listOf(note(1, "$first\n\nDo not publish."))
+        open()
+        ui.onNode(hasText("Details", substring = true)).performTouchInput { swipeRight() }
+        ui.onNode(hasSetTextAction()).performTextInput("Understood")
+        click("Send")
+        ui.runOnIdle { assertEquals("> $first\n> \n> Do not publish.\n\nUnderstood", sent?.first) }
+    }
+
+    @Test fun checklistReviewIsAnExplicitDraft() {
+        messages = listOf(note(1, "- [ ] Pack lunch"))
+        open()
+        click("Pack lunch")
+        ui.onNodeWithText("Review checklist update").performClick()
+        ui.onNode(hasSetTextAction()).assertTextEquals("My checklist update:\n> - [x] Pack lunch")
+        assertNull(sent)
+    }
+
     @Test fun checklistOnlyTicksWhenTheUserChangesIt() {
         messages = listOf(note(1, "- [ ] Pack lunch"))
         open()

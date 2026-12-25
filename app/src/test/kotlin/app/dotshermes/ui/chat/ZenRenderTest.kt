@@ -1249,11 +1249,13 @@ class ZenRenderTest {
             Dictation.change()
         }
         rule.onNodeWithText("Transcription pending").assertIsDisplayed()
+        send.assertDoesNotExist()
         capture("queued")
         rule.runOnIdle { Dictation.complete(app, agent, file, null) }
         rule.onNodeWithText("Retry").assertIsDisplayed()
         Assert.assertTrue(file.exists())
-        editor.assertTextEquals("Remind me to")
+        send.assertDoesNotExist()
+        rule.onNodeWithText("Remind me to").assertIsDisplayed()
         capture("saved")
         rule.runOnIdle {
             val final = "pick up the birthday cake on my way home."

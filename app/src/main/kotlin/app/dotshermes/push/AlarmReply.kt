@@ -50,7 +50,9 @@ internal fun Ring.prompt(): Pair<String,List<String>> = parseCheckin(checkin)
     val gold = Color(0xffffe3ab)
     val ink = Color(0xff261e40)
     val edge = Color(0x42ffffff)
-    val canSend = draft.text.isNotBlank() && !busy
+    val text = quotePrompt(question, draft.text)
+    val tooLong = text.length > app.dotshermes.attach.SHARE_TEXT_LIMIT
+    val canSend = draft.text.isNotBlank() && !busy && !tooLong
     BackHandler { if (!busy) close() }
     Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
         Horizon(false,phase)
@@ -86,7 +88,8 @@ internal fun Ring.prompt(): Pair<String,List<String>> = parseCheckin(checkin)
                     }
                 }
             }
-            if (failed) Text("Couldn’t confirm delivery. Check chat or retry.",color=gold,modifier=Modifier.padding(bottom=8.dp))
+            if (tooLong) Text("Reply and question exceed 16,000 characters. Shorten the reply.", color=gold)
+            else if (failed) Text("Couldn’t confirm delivery. Check chat or retry.",color=gold,modifier=Modifier.padding(bottom=8.dp))
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 BasicTextField(draft,{ draft=it; failed=false },enabled=!busy,maxLines=4,
                     modifier=Modifier.weight(1f).background(Color(0xfa292441),RoundedCornerShape(26.dp))
@@ -101,7 +104,6 @@ internal fun Ring.prompt(): Pair<String,List<String>> = parseCheckin(checkin)
                         if (busy) return@IconButton
                         tick()
                         busy=true
-                        val text = "> " + question.replace("\n"," ") + "\n\n" + draft.text.trim()
                         val id = UUID.nameUUIDFromBytes("${r.agent}/${r.id}/${r.at}/$text".toByteArray()).toString()
                         scope.launch {
                             failed = !runCatching { QuickReply.sendToOwner(r.agent,text,id) }.getOrDefault(false)

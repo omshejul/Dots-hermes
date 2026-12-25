@@ -82,7 +82,7 @@ internal fun DraftLinkCard(previews: LinkPreviews, link: PreviewLink, auto: Bool
 
 @Composable
 internal fun messagePreviewLinks(previews: LinkPreviews?, message: ChatMessage, body: String): List<PreviewLink> {
-    if (previews == null || !message.isFinal) return emptyList()
+    if (previews == null || message.workResult || !message.isFinal) return emptyList()
     val mine = message.sender == Sender.User
     if (mine && previews.dismissed(message.clientId ?: message.id)) return emptyList()
     return remember(body, mine) {

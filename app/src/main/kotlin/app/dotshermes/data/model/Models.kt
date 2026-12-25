@@ -106,6 +106,7 @@ data class ChatMessage(
     val reminderKind: ReminderKind? = null,
     /** Only for an explicit tap. Empty means a plain reminder, null means it cannot reopen. */
     val reminderCheckin: String? = null,
+    val workResult: Boolean = false,
 ) {
     val isFinal: Boolean get() = (content as? MessageContent.Text)?.isFinal ?: true
 }

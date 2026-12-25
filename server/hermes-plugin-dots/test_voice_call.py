@@ -465,6 +465,49 @@ class CallScreenGuide(IsolatedAsyncioTestCase):
         self.assertEqual(sent[2]["type"], "session.input_audio.append")
         self.request.assert_not_called()
 
+    async def stream_until_reply(self, key):
+        async def sent(frame):
+            if frame.get("delegation_id") == key:
+                self.close()
+
+        self.request.return_value = "Done."
+        self.api.send_json.side_effect = sent
+        await self.stream()
+
+    async def test_delegation_keeps_typed_messages_and_long_spoken_constraints_in_order(self):
+        self.control("say", text="Draft only.")
+        self.control("say", text="For the school newsletter.")
+        self.control("screen", id=1, jpeg="broken")
+        details = "More details. " * 250
+        for delta in ("No names. ", details, "Use a short title."):
+            self.events.put_nowait(dict(type="session.input_transcript.delta", delta=delta))
+        self.events.put_nowait(dict(type="session.delegation.created", delegation={"id": "draft"}))
+
+        await self.stream_until_reply("draft")
+        self.request.assert_awaited_once_with(
+            "Draft only.\nFor the school newsletter.\nNo names. " + details + "Use a short title.", "")
+
+    async def test_overflow_rejects_the_whole_request_and_allows_a_fresh_one(self):
+        for key, text in (("long", "Do not send. " + "a" * 16000), ("fresh", "Read my calendar.")):
+            self.events.put_nowait(dict(type="session.input_transcript.delta", delta=text))
+            self.events.put_nowait(dict(type="session.delegation.created", delegation={"id": key}))
+
+        await self.stream_until_reply("fresh")
+        self.request.assert_awaited_once_with("Read my calendar.", "")
+        self.assertEqual(self.call.trace.counts["request_too_long"], 1)
+        self.assertTrue(any("Nothing was submitted" in c.args[0].get("content", "")
+                            for c in self.api.send_json.await_args_list))
+
+    async def test_screen_context_is_not_replayed_after_stop(self):
+        self.control("screen", id=1, jpeg=self.jpeg)
+        self.control("say", text="Private screen question")
+        self.control("screen_stop")
+        self.control("say", text="Read the weather.")
+        self.events.put_nowait(dict(type="session.delegation.created", delegation={"id": "weather"}))
+
+        await self.stream_until_reply("weather")
+        self.request.assert_awaited_once_with("Read the weather.", "")
+
     async def test_rejected_frames_leave_audio_live(self):
         self.control("screen", id=0, jpeg=self.jpeg)
         self.control("screen", id=1, jpeg=None)

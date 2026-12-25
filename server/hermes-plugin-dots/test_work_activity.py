@@ -37,6 +37,43 @@ class WorkActivity(IsolatedAsyncioTestCase):
     def updates(self):
         return [m for m in self.hist.page("owner", None, 80)[0] if m.get("work_update")]
 
+    async def test_only_transcriber_can_caption_the_original_recording(self):
+        original = AsyncMock(return_value=0)
+        runner = NS(_echo_stt_transcripts=original)
+        adapter._install_voice_captions(runner)
+        adapter._install_voice_captions(runner)
+        self.hist.add(dict(type="message", role="user", kind="voice", id="note", chat="owner", text=""))
+        source = NS(chat_id="owner", message_id="note")
+        self.a._turns["owner"] = "newer"
+        echo = runner._echo_stt_transcripts
+        self.assertEqual(await echo(self.a, source, ["Tell me what to say"]), 1)
+        self.a._push.assert_awaited_once_with(dict(type="transcript", id="note", text="Tell me what to say"))
+        self.a._turns["owner"] = "note"
+        literal = '🎙️ "Welcome everyone"'
+        result = await self.a.send("owner", literal)
+        self.assertEqual(self.hist.get(result.message_id)["text"], literal)
+        self.assertEqual(self.hist.get(result.message_id)["role"], "agent")
+        original.assert_not_awaited()
+        self.assertEqual(await echo(self.a, source, ["New caption"]), 0)
+        self.assertEqual(await echo(object(), source, ["Another platform"]), 0)
+        self.assertEqual(self.hist.get("note")["transcript"], "Tell me what to say")
+
+    async def test_long_reply_preserves_tail_and_signals_overflow(self):
+        body = "word " * 3300 + "Do not submit."
+        result = await self.a.send("owner", body)
+        key = result.message_id
+        self.assertEqual(self.hist.get(key)["text"], body)
+        self.assertEqual(self.a._push.await_args.args[0]["text"], body)
+        for text in (body + " Additional condition.", "a" * 64001):
+            await self.a.edit_message("owner", key, text, finalize=True)
+            visible = self.hist.get(key)["text"]
+            self.assertEqual(self.a._push.await_args.args[0]["text"], visible)
+            if len(text) <= 64000:
+                self.assertEqual(visible, text)
+            else:
+                self.assertTrue(visible.startswith("[Incomplete reply."))
+                self.assertLessEqual(len(visible), 64000)
+
     async def test_expression_is_private_metadata_not_chat_or_push_text(self):
         result = await self.a.send("owner", "You did it!\n[[expression:proud]]")
         event = self.hist.get(result.message_id)

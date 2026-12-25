@@ -9,6 +9,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MarkdownTest {
+    @Test fun preserveExplicitNumbersInBubbleAndExport() {
+        val text = "2. East gate\n5. West gate\n5. Another entrance"
+        val items = (parseMarkdown(text).single() as MdBlock.Bullets).items
+        assertEquals(listOf("2.", "5.", "5."), items.map { it.marker })
+        assertEquals(text, whatsAppText(text))
+    }
+
+    @Test fun checklistPreviewAndExportAgreeWithToggledItems() {
+        val text = "- [ ] East\n- [x] West\n\n`[ ] literal`"
+        val items = (parseMarkdown(text).first() as MdBlock.Bullets).items
+        val updated = checklistText(text, items.map { it.offset }.toSet())
+        assertEquals("- [x] East\n- [ ] West\n\n`[ ] literal`", updated)
+        assertTrue(parseMarkdown(updated).preview().text.startsWith("☑ East"))
+        assertTrue(whatsAppText(updated).startsWith("✅ East\n☐ West"))
+    }
+
     private fun paragraph(text: String) = (parseMarkdown(text).single() as MdBlock.Paragraph).text
 
     @Test

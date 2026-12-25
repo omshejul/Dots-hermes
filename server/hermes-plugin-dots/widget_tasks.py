@@ -17,7 +17,7 @@ def _rows(account):
             token = key(account, list_id, item["id"], item["etag"])
             title = " ".join(item.get("title", "").split())
             clean = title.lstrip("🔵🟢❓️ ")
-            yield list_id, item["id"], dict(key=token, title=(clean or title or "Untitled")[:512],
+            yield list_id, item["id"], dict(key=token, title=clean or title or "Untitled",
                                              due=(item.get("due") or "")[:10])
 
 

@@ -352,6 +352,7 @@ internal object GatewayProtocol {
             reminderKind = kind,
             reminderCheckin = if (kind == ReminderKind.Reminder && !event.optBoolean("reminder_group"))
                 (event.opt("checkin") as? String).orEmpty().takeUnless { it == "voice_call" } else null,
+            workResult = event.opt("work_result") == true,
             delivery = if (sender == Sender.User && !event.optBoolean("read")) Delivery.Sent else Delivery.Read,
             turn = event.optString("turn").takeIf { !event.isNull("turn") && it.isNotEmpty() },
             seq = event.optLong("seq", 0).takeIf { it > 0 },
