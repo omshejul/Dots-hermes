@@ -94,8 +94,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
@@ -418,8 +416,6 @@ fun ChatScreen(
     val headerHeight = with(LocalDensity.current) { headerHeightPx.toDp() }
 
     // The viewport extends under both overlays. Only the scroll endpoints need clearance.
-    var listTop by remember { mutableIntStateOf(0) }
-    var pillCenter by remember { mutableIntStateOf(0) }
     var composerHeightPx by remember { mutableIntStateOf(0) }
     val composerHeight = with(LocalDensity.current) { composerHeightPx.toDp() }
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
@@ -604,11 +600,7 @@ fun ChatScreen(
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
-                modifier = Modifier.fillMaxSize()
-                    .onGloballyPositioned { listTop = it.positionInRoot().y.toInt() }
-                    .chatGlass(portraitTop, headerHeight, headerGlass) {
-                        if (selecting || photo != null) 0 else pillCenter - listTop
-                    },
+                modifier = Modifier.fillMaxSize().underChatHeader(portraitTop, headerHeight, headerGlass),
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerHeight, bottom = composerHeight + 4.dp),
             ) {
                 items(timeline.rows, key = { it.key }, contentType = { it::class }) { row ->
@@ -766,7 +758,6 @@ fun ChatScreen(
                     }
                     Composer(
                         inputFocus = inputFocus,
-                        onPillCenter = { pillCenter = it },
                         draft = draft,
                         onDraftChange = {
                             if (it != draft && file == null) attention.typed()
@@ -1068,7 +1059,6 @@ private fun DaySeparator(label: String) {
 @Composable
 private fun Composer(
     inputFocus: FocusRequester,
-    onPillCenter: (Int) -> Unit,
     draft: String,
     onDraftChange: (String) -> Unit,
     agentName: String,
@@ -1114,9 +1104,7 @@ private fun Composer(
             val reserve = if (recording || canSend) actionSpace * (1f - reveal) else 0.dp
             if (!caption) Spacer(Modifier.width(actionSpace))
             Column(
-                Modifier.weight(1f).onGloballyPositioned {
-                    onPillCenter(it.positionInRoot().y.toInt() + it.size.height / 2)
-                }.shadow(3.dp, RoundedCornerShape(20.dp)).background(Ink.Fill),
+                Modifier.weight(1f).shadow(3.dp, RoundedCornerShape(20.dp)).background(Ink.Fill),
             ) {
                 DictationHeader(phase, voice.recording, onDiscard) { onDictationTap(); onRetry() }
                 Row(
