@@ -52,9 +52,7 @@ internal val ComposerButtonSize = 40.dp
 internal fun ComposerMenu(
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
-    zenSettings: (() -> Unit)?,
-    onOpenRoom: (() -> Unit)?,
-    onSend: ((String) -> Unit)?,
+    onSettings: () -> Unit,
     onAttach: (Uri) -> Unit,
     onAlbum: (List<Uri>) -> Unit,
     onCamera: (() -> Unit)?,
@@ -67,7 +65,7 @@ internal fun ComposerMenu(
     }
     val video = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(onAttach) }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(onAttach) }
-    val label = if (zenSettings != null) "Attachments and settings" else stringResource(R.string.cd_suggestions)
+    val label = "Attachments and settings"
     val pivot = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 0f else 1f
     val progress by animateFloatAsState(
         if (expanded) 1f else 0f,
@@ -108,7 +106,7 @@ internal fun ComposerMenu(
         ) {
             if (progress > 0f) {
                 Column(
-                    Modifier.width(if (zenSettings != null) 272.dp else 316.dp)
+                    Modifier.width(272.dp)
                         .graphicsLayer {
                             alpha = ((progress - .24f) / .70f).coerceIn(0f, 1f)
                             transformOrigin = TransformOrigin(pivot, 1f)
@@ -145,18 +143,11 @@ internal fun ComposerMenu(
                     Action(Icons.Outlined.Videocam, "Video") {
                         if (allowAttachment()) video.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                     }
-                    Action(Icons.Outlined.AttachFile, if (zenSettings != null) "Files" else stringResource(R.string.attach_file)) {
+                    Action(Icons.Outlined.AttachFile, "Files") {
                         if (allowAttachment()) files.launch(arrayOf("*/*"))
                     }
                     if (onBrowser != null) Action(Icons.Outlined.Language, stringResource(R.string.activity_browser), onBrowser)
-                    if (zenSettings != null) {
-                        Action(Icons.Outlined.Settings, "Settings", zenSettings)
-                    } else {
-                        if (onOpenRoom != null) Action(Icons.Outlined.Groups, stringResource(R.string.room_chip), onOpenRoom)
-                        if (onSend != null) for (text in stringArrayResource(R.array.chat_suggestions)) {
-                            Action(Icons.Outlined.ChatBubbleOutline, text) { onSend(text) }
-                        }
-                    }
+                    Action(Icons.Outlined.Settings, "Settings", onSettings)
                 }
             }
             if (progress < .35f) {

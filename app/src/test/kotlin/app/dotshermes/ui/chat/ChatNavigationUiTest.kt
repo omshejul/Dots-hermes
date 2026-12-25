@@ -90,8 +90,8 @@ class ChatNavigationUiTest {
             }
             CompositionLocalProvider(LocalUriHandler provides links, LocalHapticFeedback provides haptics) {
                 DotsTheme(DotAppearance().palette, dark = true) {
-                    ChatScreen(ChatUiState(rows = buildChatRows(visible, AgentActivity.Idle, hasOlder = more, zenMode = true)),
-                        ConnectionState.Connected("fixture", 4), DotAppearance(zenMode = true),
+                    ChatScreen(ChatUiState(rows = buildChatRows(visible, AgentActivity.Idle, hasOlder = more)),
+                        ConnectionState.Connected("fixture", 4), DotAppearance(),
                         {}, { _, _ -> }, { _, _ -> }, { _, _ -> }, {},
                         VoiceControls(mutableStateOf(null), Playback(), { true }, {}, {}, {}, { _, _ -> }),
                         canRead = true, onLoadOlder = onLoadOlder, onWatchBrowser = watchBrowser,
@@ -108,7 +108,7 @@ class ChatNavigationUiTest {
         }
     }
 
-    @Test fun zenModeOffersWatchBeforeTheFirstFrame() {
+    @Test fun chatOffersWatchBeforeTheFirstFrame() {
         var opened = false
         watchBrowser = { opened = true }
         open()

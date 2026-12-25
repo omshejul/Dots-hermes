@@ -85,14 +85,14 @@ class WebPairViewModel(private val agents: AgentRegistry, private val pairer: We
 
     /** Redemande la liste à chaque agent connecté. */
     fun refreshSessions() {
-        agents.store.agents.value.forEach { link ->
-            val repo = agents.repo(link.id)
-            if (repo.connection.value is ConnectionState.Connected) repo.requestWebSessions()
+        agents.activeId.value?.let { id ->
+            val repo = agents.repo(id)
+            if ((repo.connection.value as? ConnectionState.Connected)?.online == true) repo.requestWebSessions()
         }
     }
 
     fun revoke(agentId: String, sessionId: String) {
-        agents.repo(agentId).revokeWebSession(sessionId)
+        if (agentId == agents.activeId.value) agents.repo(agentId).revokeWebSession(sessionId)
     }
 
     override fun onCleared() {

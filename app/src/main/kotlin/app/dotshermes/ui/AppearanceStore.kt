@@ -19,7 +19,6 @@ data class DotAppearance(
     val accessory: DotAccessory = DotAccessory.None,
     val species: DotSpecies = DotSpecies.Menaka,
     val theme: ThemeMode = ThemeMode.System,
-    val zenMode: Boolean = true,
     val doodles: DoodleDensity = DoodleDensity.Dense,
 )
 

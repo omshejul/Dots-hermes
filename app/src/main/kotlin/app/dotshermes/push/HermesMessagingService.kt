@@ -22,6 +22,7 @@ class HermesMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         // Le gateway ne pousse qu'app cachée, mais un push peut croiser le retour au premier plan.
+        if (message.data["chat"]?.let { it != MAIN_CHAT } == true || message.data.containsKey("room") || message.data.containsKey("speaker")) return
         val body = message.data["body"].orEmpty()
         val kind = message.data["kind"].orEmpty()
         if (kind == "message_proof") {

@@ -1,3 +1,4 @@
+import { MENAKA_URL } from "../types";
 import type { AccessoryId, PaletteId, PairingPayload, SpeciesId, WebAgent } from "../types";
 
 /**
@@ -101,52 +102,24 @@ export async function decryptDeposit(deposit: unknown, privateKey: CryptoKey, id
 const SPECIES: SpeciesId[] = ["galet", "nuage", "pave"];
 const PALETTES: PaletteId[] = ["tangerine", "bubblegum", "sky", "lime", "sun", "grape"];
 const ACCESSORIES: AccessoryId[] = ["winged_cap", "none"];
-const MAX_AGENTS = 32;
 const MAX_NAME = 24;
 
 const pick = <T extends string>(v: unknown, allowed: T[], fallback: T): T => (allowed.includes(v as T) ? (v as T) : fallback);
 
-/**
- * `ws://` en clair n'est accepté que si l'app web elle-même tourne en local (développement) :
- * localhost, 127.0.0.1 ou une IP privée. En production, seulement `wss://`.
- */
-function isLocalPage(): boolean {
-  const h = location.hostname;
-  return (
-    h === "localhost" ||
-    h === "127.0.0.1" ||
-    h === "[::1]" ||
-    /^10\.\d+\.\d+\.\d+$/.test(h) ||
-    /^192\.168\.\d+\.\d+$/.test(h) ||
-    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(h)
-  );
-}
-
-function validUrl(v: unknown): string {
-  if (typeof v !== "string") throw new Error("url manquante");
-  let u: URL;
-  try {
-    u = new URL(v);
-  } catch {
-    throw new Error("url invalide");
-  }
-  if (u.protocol === "wss:" || (u.protocol === "ws:" && isLocalPage())) return v;
-  throw new Error("url non sécurisée");
-}
-
 function validAgent(a: unknown): WebAgent {
   if (!a || typeof a !== "object") throw new Error("agent invalide");
   const o = a as Record<string, unknown>;
+  if (o.url !== MENAKA_URL) throw new Error("gateway invalide");
   if (typeof o.token !== "string" || o.token.length === 0) throw new Error("jeton manquant");
   if (typeof o.session_id !== "string") throw new Error("session_id manquant");
   // Nom : rogné, 24 caractères au plus (en points de code, pour ne pas couper un emoji).
   const name = typeof o.name === "string" ? [...o.name.trim()].slice(0, MAX_NAME).join("").trim() : "";
   return {
-    url: validUrl(o.url),
+    url: o.url,
     token: o.token,
     session_id: o.session_id,
     agent_id: typeof o.agent_id === "string" && o.agent_id ? o.agent_id : null,
-    name: name || "Hermes",
+    name: name || "Menaka",
     species: pick(o.species, SPECIES, "galet"),
     palette: pick(o.palette, PALETTES, "tangerine"),
     accessory: pick(o.accessory, ACCESSORIES, "winged_cap"),
@@ -158,10 +131,10 @@ export function validatePayload(obj: unknown): PairingPayload {
   if (!obj || typeof obj !== "object") throw new Error("message invalide");
   const o = obj as Record<string, unknown>;
   if (o.v !== 1) throw new Error("version non prise en charge");
-  if (!Array.isArray(o.agents) || o.agents.length === 0 || o.agents.length > MAX_AGENTS) throw new Error("liste d'agents invalide");
+  if (!Array.isArray(o.agents) || o.agents.length !== 1) throw new Error("liste d'agents invalide");
   return {
     v: 1,
-    agents: o.agents.map(validAgent),
+    agents: [validAgent(o.agents[0])],
     lang: typeof o.lang === "string" ? o.lang : undefined,
     issued_at: typeof o.issued_at === "number" ? o.issued_at : undefined,
   };

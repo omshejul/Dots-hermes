@@ -18,7 +18,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
 import app.dotshermes.AppContainer
-import app.dotshermes.data.model.AgentProfile
 import app.dotshermes.data.model.ConnectionState
 import app.dotshermes.ui.AppearanceStore
 import app.dotshermes.ui.DotAppearance
@@ -182,7 +181,7 @@ class AppearanceTest {
             val look by store.state.collectAsState()
             DotsTheme(look.palette, dark = true) {
                 Box(Modifier.fillMaxSize().background(Ink.Grouped).verticalScroll(rememberScrollState()).padding(16.dp)) {
-                    AgentSettings(AgentProfile("Menaka", ""), ConnectionState.Connected("test", 1), look,
+                    AgentSettings(ConnectionState.Connected("test", 1), look,
                         store::setName, {}, {}, store::setPalette, "1", "Check for updates", {}, {}, store::setDoodles)
                 }
             }
@@ -205,7 +204,7 @@ class AppearanceTest {
             val look by store.state.collectAsState()
             DotsTheme(look.palette, dark = true) {
                 Box(Modifier.fillMaxSize().background(Ink.Grouped).verticalScroll(rememberScrollState()).padding(16.dp)) {
-                    AgentSettings(AgentProfile("Menaka", ""), ConnectionState.Connected("test", 1), look,
+                    AgentSettings(ConnectionState.Connected("test", 1), look,
                         store::setName, {}, {}, store::setPalette, "1", "Check for updates", {}, {}, store::setDoodles)
                 }
             }

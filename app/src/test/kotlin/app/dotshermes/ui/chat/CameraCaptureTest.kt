@@ -74,7 +74,7 @@ class CameraCaptureTest {
         }
     }
 
-    private fun chat(granted: Boolean = true, zen: Boolean = true): StateRestorationTester {
+    private fun chat(granted: Boolean = true): StateRestorationTester {
         AppContainer.init(app)
         // Each Robolectric application uses a different cache root under the same authority.
         app.contentResolver.acquireContentProviderClient("${app.packageName}.files")!!.close()
@@ -88,7 +88,7 @@ class CameraCaptureTest {
         restoration.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner, LocalHapticFeedback provides haptics) {
                 DotsTheme(DotAppearance().palette, dark = true) {
-                    ChatScreen(ChatUiState(), ConnectionState.Connected("test", 0), DotAppearance(zenMode = zen),
+                    ChatScreen(ChatUiState(), ConnectionState.Connected("test", 0), DotAppearance(),
                         { error("Sent as text") }, { _, _ -> }, { _, _ -> }, { _, _ -> }, {},
                         VoiceControls(mutableStateOf(null), Playback(), { true }, {}, {}, {}, { _, _ -> }),
                         onSendFile = { file, caption, _, _, _, saved -> sent += file to caption; saved(true) })
@@ -150,9 +150,9 @@ class CameraCaptureTest {
         assertEquals(640, preview.height)
     }
 
-    @Test fun sendWithoutCaptionFromRegularMode() {
-        chat(zen = false)
-        launch("Suggestions")
+    @Test fun sendWithoutCaption() {
+        chat()
+        launch()
         result(true)
         rule.onNodeWithText("Add a caption").assertIsDisplayed()
         rule.onNodeWithContentDescription("Send").performClick()

@@ -255,7 +255,7 @@ private fun CameraRationale(blocked: Boolean, onAllow: () -> Unit, onSettings: (
 @Composable
 private fun ConfirmSheet(qr: PairQr, agents: List<AgentSummary>, onConnect: () -> Unit, onCancel: () -> Unit) {
     val palette = LocalDotPalette.current
-    val shared = agents.filter { it.connection is ConnectionState.Connected }
+    val shared = agents.filter { (it.connection as? ConnectionState.Connected)?.online == true }
     ModalBottomSheet(
         onDismissRequest = onCancel,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -275,7 +275,7 @@ private fun ConfirmSheet(qr: PairQr, agents: List<AgentSummary>, onConnect: () -
             GroupedCard {
                 agents.forEachIndexed { index, agent ->
                     if (index > 0) Hairline(startIndent = 64.dp)
-                    AgentLine(agent.appearance, agent.connection is ConnectionState.Connected)
+                    AgentLine(agent.appearance, (agent.connection as? ConnectionState.Connected)?.online == true)
                 }
             }
             if (shared.isEmpty()) {

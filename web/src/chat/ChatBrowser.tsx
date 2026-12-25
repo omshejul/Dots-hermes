@@ -81,7 +81,7 @@ export function ChatBrowser({ snapshot, client, initial, jump, close, name }: {
           <div class="browse-item" key={message.key}>
             <button type="button" class="browse-jump" onClick={() => jump(message.id!)} title={a.jump}>
               <span class="t-body-sm">
-                {message.role === "user" ? a.you : name} · {dayLabel(message.ts)}
+                {message.group && `${t.group} · `}{message.role === "user" ? a.you : message.speaker || name} · {dayLabel(message.ts)}
                 {message.size ? ` · ${formatSize(message.size)}` : ""}
               </span>
               <span class="browse-summary">{text}</span>

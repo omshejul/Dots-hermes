@@ -24,6 +24,7 @@ class RichReplyTest {
         assertEquals(listOf("one", "three"), spans { it.fontStyle == FontStyle.Italic })
         assertEquals(listOf("two three"), spans { it.fontWeight == FontWeight.SemiBold })
         assertEquals(listOf("four"), spans { it.textDecoration == TextDecoration.LineThrough })
+        assertTrue(paragraph("~single~").spanStyles.any { it.item.textDecoration == TextDecoration.LineThrough })
         assertEquals(listOf("*six*"), spans { it.fontFamily == FontFamily.Monospace })
         assertTrue(paragraph("`$destination`").urls().isEmpty())
     }

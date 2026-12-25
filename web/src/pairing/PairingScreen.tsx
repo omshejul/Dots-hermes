@@ -1,21 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import qrcode from "qrcode-generator";
 import { ClayDot, type DotMood } from "../dot/ClayDot";
 import { paletteStyle } from "../dot/palettes";
-import { lang, strings } from "../i18n";
-import { mergeAgents } from "../store";
+import { strings } from "../i18n";
+import { saveAgent } from "../store";
 import type { PairingPayload } from "../types";
 import { decryptDeposit, generatePairingKeys, pairingUrl, type PairingKeys } from "./crypto";
 import "./pairing.css";
-
-/**
- * Écran d'appairage (docs/appairage-web.md) : un QR code « tournant » (id + clé publique éphémère,
- * renouvelés toutes les 30 s) que l'app Android scanne ; le navigateur relève ensuite le dépôt
- * chiffré sur le relais, le déchiffre et enregistre les agents reçus. main.tsx bascule alors sur le chat.
- *
- * `onCancel` : affiché comme bouton de fermeture quand on ajoute un agent depuis le chat ; il est
- * aussi appelé après un appairage réussi.
- */
 
 const ROTATE_MS = 30_000;
 const POLL_MS = 1_500;
@@ -26,12 +17,12 @@ const RING_C = 2 * Math.PI * RING_R;
 
 const t = strings({
   en: {
-    title: "Hermes in your browser",
-    subtitle: "Pair this browser with your phone to chat with your agents from here.",
-    step1: "Open Hermes on your phone",
-    step2: "Menu → Connect a browser",
+    title: "Menaka in your browser",
+    subtitle: "Pair this browser with your phone to chat with Menaka from here.",
+    step1: "Open Menaka on your phone",
+    step2: "Settings → Connect a browser",
     step3: "Scan this code",
-    qrLabel: "QR code to scan with the Hermes app",
+    qrLabel: "QR code to scan with the Menaka app",
     waiting: "Waiting for your phone…",
     receiving: "Connecting…",
     refresh: (n: number) => `New code in ${n} s`,
@@ -39,17 +30,16 @@ const t = strings({
     network: "Can’t reach the pairing relay. Retrying…",
     success: (names: string) => `Connected to ${names}`,
     successSub: "Opening the chat…",
-    fromLink: "This link is meant to be scanned with the Hermes app: scan the code below from your phone.",
-    close: "Close",
+    fromLink: "This link is meant to be scanned with the Menaka app: scan the code below from your phone.",
     footer: "Your conversations go directly from this browser to your gateway; nothing goes through this site.",
   },
   fr: {
-    title: "Hermes dans ton navigateur",
-    subtitle: "Appaire ce navigateur avec ton téléphone pour discuter avec tes agents d’ici.",
-    step1: "Ouvre Hermes sur ton téléphone",
-    step2: "Menu → Connecter un navigateur",
+    title: "Menaka dans ton navigateur",
+    subtitle: "Appaire ce navigateur avec ton téléphone pour discuter avec Menaka d’ici.",
+    step1: "Ouvre Menaka sur ton téléphone",
+    step2: "Réglages → Connecter un navigateur",
     step3: "Scanne ce code",
-    qrLabel: "QR code à scanner avec l’app Hermes",
+    qrLabel: "QR code à scanner avec l’app Menaka",
     waiting: "En attente de ton téléphone…",
     receiving: "Connexion…",
     refresh: (n: number) => `Nouveau code dans ${n} s`,
@@ -57,23 +47,19 @@ const t = strings({
     network: "Le relais d’appairage ne répond pas. Nouvel essai…",
     success: (names: string) => `Connecté à ${names}`,
     successSub: "Ouverture du chat…",
-    fromLink: "Ce lien se scanne avec l’app Hermes : scanne le code ci-dessous depuis ton téléphone.",
-    close: "Fermer",
+    fromLink: "Ce lien se scanne avec l’app Menaka : scanne le code ci-dessous depuis ton téléphone.",
     footer: "Tes conversations vont directement de ce navigateur à ton gateway ; rien ne passe par ce site.",
   },
 });
 
 type Status = "waiting" | "receiving" | "bad" | "network" | "success";
 
-export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
+export function PairingScreen() {
   const [keys, setKeys] = useState<PairingKeys | null>(null);
   const [status, setStatus] = useState<Status>("waiting");
   const [remaining, setRemaining] = useState(ROTATE_MS / 1000);
   const [names, setNames] = useState("");
   const [fromLink, setFromLink] = useState(false);
-  const onCancelRef = useRef(onCancel);
-  onCancelRef.current = onCancel;
-
   useEffect(() => {
     // Arrivé ici par le lien du QR (appareil photo sans l'app) : on nettoie l'adresse, la clé
     // publique d'un autre écran n'a rien à faire dans l'historique.
@@ -105,12 +91,10 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
 
     const succeed = (payload: PairingPayload) => {
       done = true;
-      const list = payload.agents.map((a) => a.name);
-      setNames(typeof Intl.ListFormat === "function" ? new Intl.ListFormat(lang, { type: "conjunction" }).format(list) : list.join(", "));
+      setNames(payload.agents[0].name);
       setStatus("success");
       setTimeout(() => {
-        mergeAgents(payload.agents);
-        onCancelRef.current?.();
+        if (alive) saveAgent(payload.agents[0]);
       }, SUCCESS_MS);
     };
 
@@ -181,14 +165,6 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
 
   return (
     <div class="pair" style={paletteStyle("sky")}>
-      {onCancel && (
-        <button class="pair-close" type="button" onClick={onCancel} aria-label={t.close} title={t.close}>
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-            <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
-          </svg>
-        </button>
-      )}
-
       {/* dot-scope sur un descendant : posé sur l'élément au style inline, il serait écrasé par celui-ci. */}
       <main class="pair-main dot-scope">
         <section class="pair-intro">

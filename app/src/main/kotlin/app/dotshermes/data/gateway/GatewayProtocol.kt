@@ -9,7 +9,6 @@ import app.dotshermes.data.model.ScreenInput
 import app.dotshermes.data.model.DotKind
 import app.dotshermes.data.model.MAIN_CHAT
 import app.dotshermes.data.model.SubDot
-import app.dotshermes.data.model.SubDotDraft
 import app.dotshermes.data.model.ApprovalStatus
 import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.Delivery
@@ -142,17 +141,6 @@ internal object GatewayProtocol {
     fun historyPage(beforeSeq: Long, chat: String = MAIN_CHAT, limit: Int = 80): String =
         JSONObject().put("type", "history_page").put("chat", chat).put("before_seq", beforeSeq).put("limit", limit).toString()
 
-    fun dotCreate(ref: String, draft: SubDotDraft): String =
-        JSONObject().put("type", "dot_create").put("ref", ref).put("dot", draft.toJson()).toString()
-
-    fun dotUpdate(id: String, draft: SubDotDraft): String =
-        JSONObject().put("type", "dot_update").put("id", id).put("dot", draft.toJson()).toString()
-
-    fun dotDelete(id: String): String = JSONObject().put("type", "dot_delete").put("id", id).toString()
-
-    private fun SubDotDraft.toJson() = JSONObject().put("name", name).put("kind", kind.wire).put("mission", mission)
-        .put("species", species).put("palette", palette).put("accessory", accessory)
-
     fun toDots(array: JSONArray?): List<SubDot> = if (array == null) emptyList() else List(array.length()) { i ->
         val d = array.getJSONObject(i)
         SubDot(
@@ -201,11 +189,9 @@ internal object GatewayProtocol {
 
     fun pushToken(token: String): String = JSONObject().put("type", "push_token").put("token", token).toString()
 
-    /** [room] non vide : salon de groupe, ces sous-dots débattent puis le dot de la conversation conclut. */
-    fun message(clientId: String, text: String, chat: String = MAIN_CHAT, room: List<String> = emptyList(), replyTo: String? = null): String =
+    fun message(clientId: String, text: String, chat: String = MAIN_CHAT, replyTo: String? = null): String =
         JSONObject().put("type", "message").put("client_id", clientId).put("text", text).put("chat", chat)
             .put("reply_to", replyTo)
-            .apply { if (room.isNotEmpty()) put("room", JSONArray(room)) }
             .toString()
 
     /** Sous-dot qui parle dans le salon (trame `activity`, `welcome.speakers`) ; null = le dot lui-même. */
@@ -356,6 +342,7 @@ internal object GatewayProtocol {
             delivery = if (sender == Sender.User && !event.optBoolean("read")) Delivery.Sent else Delivery.Read,
             turn = event.optString("turn").takeIf { !event.isNull("turn") && it.isNotEmpty() },
             seq = event.optLong("seq", 0).takeIf { it > 0 },
+            historicalRoom = !event.isNull("speaker") || (!event.isNull("room") && event.optJSONArray("room")?.length() != 0),
             speaker = speakerOf(event),
             speakerName = speakerOf(event, "speaker_name"),
             clientId = (event.opt("client_id") as? String)?.takeIf { sender == Sender.User },

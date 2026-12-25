@@ -12,7 +12,6 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import app.dotshermes.AppContainer
 import app.dotshermes.data.gateway.MemoryFiles
-import app.dotshermes.data.model.AgentProfile
 import app.dotshermes.data.model.ConnectionState
 import app.dotshermes.ui.DotAppearance
 import app.dotshermes.ui.theme.DotPalettes
@@ -74,7 +73,7 @@ class MemoriesDialogTest {
         ui.setContent {
             DotsTheme(DotPalettes.Bubblegum, dark = dark) {
                 Box(Modifier.verticalScroll(rememberScrollState())) {
-                    AgentSettings(AgentProfile("Menaka", ""), ConnectionState.Connected("test", 1), DotAppearance(),
+                    AgentSettings(ConnectionState.Connected("test", 1), DotAppearance(),
                         {}, {}, {}, {}, "1", "Check for updates", {}, {}, onDoodles = {},
                         onMemories = { opened = true })
                 }

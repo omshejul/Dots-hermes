@@ -83,12 +83,11 @@ class TurnSummariesTest {
         )
         val tools = mutableListOf(tool("t1", "r-a", ToolKind.Web, ToolState.Done, 900))
         // Pendant le tour de navigation : oui.
-        assertTrue(isBrowsingNow(currentTurnTools(messages.take(1), tools, busy = true)))
+        assertEquals(tools, currentTurnTools(messages.take(1), tools, busy = true))
         // Nouveau message, l'agent réfléchit sans navigateur : non, même si l'image d'avant existe.
         messages += user("c", MessageContent.Text("Merci !"), 3)
-        assertFalse(isBrowsingNow(currentTurnTools(messages, tools, busy = true)))
+        assertTrue(currentTurnTools(messages, tools, busy = true).isEmpty())
         tools += tool("t2", "r-c", ToolKind.Terminal, ToolState.Running, null)
-        assertFalse(isBrowsingNow(currentTurnTools(messages, tools, busy = true)))
         assertEquals(listOf("t2"), currentTurnTools(messages, tools, busy = true).map { it.id })
         // Au repos : jamais.
         assertTrue(currentTurnTools(messages, tools, busy = false).isEmpty())

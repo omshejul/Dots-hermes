@@ -71,8 +71,9 @@ class HeaderGlassTest {
         AppContainer.init(app)
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
         var look by mutableStateOf(DotAppearance())
+        var dark by mutableStateOf(true)
         rule.setContent {
-            DotsTheme(look.palette, dark = look.zenMode) {
+            DotsTheme(look.palette, dark = dark) {
                 CompositionLocalProvider(LocalHairStyle provides style) {
                     Box(Modifier.fillMaxSize()) {
                         ChatScreen(ChatUiState(), ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->},
@@ -84,7 +85,7 @@ class HeaderGlassTest {
         }
         val custom = listOf("#00CCCC", "#000000", "#330000").map(DotPalettes::fromId)
         for ((index, palette) in (DotPalettes.all + custom).withIndex()) {
-            rule.runOnIdle { look = look.copy(palette = palette, zenMode = index % 2 == 0) }
+            rule.runOnIdle { look = look.copy(palette = palette); dark = index % 2 == 0 }
             val enabledIcon = if (launcher) {
                 LauncherIcon.sync(app, palette.id, requireNotNull(style))
                 val entry = app.packageManager.queryIntentActivities(intent, 0).single().activityInfo
@@ -162,21 +163,19 @@ class HeaderGlassTest {
 
     @Test fun floatingProfileKeepsItsActionsWhileScrolling() {
         AppContainer.init(RuntimeEnvironment.getApplication())
-        var zen by mutableStateOf(true)
+        var dark by mutableStateOf(true)
         var profile = 0
-        var switch = 0
         val messages = (1..40).map {
             ChatMessage("id$it", if (it % 2 == 0) Sender.User else Sender.Agent,
                 MessageContent.Text("A message passing under the header $it"), Instant.now())
         }
         rule.setContent {
-            val look = DotAppearance(zenMode = zen)
-            DotsTheme(look.palette, dark = zen) {
-                val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = zen),
+            val look = DotAppearance()
+            DotsTheme(look.palette, dark = dark) {
+                val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle),
                     messageCount = messages.size)
                 ChatScreen(state, ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->}, {_,_->},
-                    { profile++ }, VoiceControls(mutableStateOf(null), Playback(), { true }, {}, {}, {}, {_,_->}),
-                    onOpenAgents = { switch++ })
+                    { profile++ }, VoiceControls(mutableStateOf(null), Playback(), { true }, {}, {}, {}, {_,_->}))
             }
         }
         val title = rule.onNodeWithText("Menaka")
@@ -187,12 +186,11 @@ class HeaderGlassTest {
         snapshot("header-dark")
         rule.onNode(hasScrollToIndexAction()).performScrollToIndex(16)
         assertEquals(bounds, title.getUnclippedBoundsInRoot())
-        rule.runOnIdle { zen = false }
+        rule.runOnIdle { dark = false }
         title.performClick()
-        assertEquals(1, switch)
-        assertEquals(1, profile)
-        rule.onNodeWithContentDescription("Menaka").performClick()
         assertEquals(2, profile)
+        rule.onNodeWithContentDescription("Menaka").performClick()
+        assertEquals(3, profile)
         snapshot("header-light")
     }
 

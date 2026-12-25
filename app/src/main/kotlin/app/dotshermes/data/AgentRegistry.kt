@@ -2,7 +2,6 @@ package app.dotshermes.data
 
 import android.content.Context
 import app.dotshermes.data.gateway.GatewayChatRepository
-import app.dotshermes.data.model.AgentActivity
 import app.dotshermes.data.model.ConnectionState
 import app.dotshermes.data.model.GatewayConfig
 import app.dotshermes.ui.AppearanceStore
@@ -25,28 +24,9 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
-/** Un agent tel que le sélecteur l'affiche : son apparence, sa connexion, ce qui l'occupe. */
-data class AgentSummary(
-    val id: String,
-    val appearance: DotAppearance,
-    val connection: ConnectionState,
-    /** Adresse de son gateway : chaque agent est un serveur (un profil Hermes) à part. */
-    val url: String,
-    /** Messages non lus, toutes conversations de l'agent confondues (dot principal et sous-dots). */
-    val unread: Int,
-    /** Une de ses conversations travaille. */
-    val busy: Boolean,
-)
+/** The paired phone identity used by the browser confirmation and revocation sheets. */
+data class AgentSummary(val id: String, val appearance: DotAppearance, val connection: ConnectionState)
 
-/**
- * Les agents Hermes indépendants de l'app : une connexion ([GatewayChatRepository]) et une apparence
- * par agent appairé, et celui qui est affiché.
- *
- * L'isolation vient du serveur : chaque agent est un profil Hermes à part (processus, mémoire,
- * outils, clés), joint avec son propre jeton. Ici, rien n'est partagé entre deux agents : ni
- * socket, ni état de conversation, ni cache de fichiers. Une action (message, feu vert, réponse
- * rapide) part toujours par la connexion de l'agent qu'elle vise.
- */
 @OptIn(ExperimentalCoroutinesApi::class)
 class AgentRegistry(
     private val context: Context,
@@ -68,9 +48,8 @@ class AgentRegistry(
     /** Agent en cours d'ajout (connexion en essai, pas encore mémorisé) et celui qu'on affichait avant. */
     private val _pending = MutableStateFlow<String?>(null)
     val pending: StateFlow<String?> = _pending.asStateFlow()
-    @Volatile private var beforePending: String? = null
 
-    private val _activeId = MutableStateFlow(store.lastActive ?: store.agents.value.firstOrNull()?.id)
+    private val _activeId = MutableStateFlow(store.agents.value.singleOrNull()?.id)
     val activeId: StateFlow<String?> = _activeId.asStateFlow()
 
     init {
@@ -90,20 +69,12 @@ class AgentRegistry(
     /** Le thème (clair, sombre, système) vit dans les préférences de l'agent historique. */
     val theme: AppearanceStore get() = appearance(AgentStore.PRIMARY_ID)
 
-    /** Tous les agents appairés, dans l'ordre d'ajout, avec de quoi dessiner le sélecteur. */
     val summaries: StateFlow<List<AgentSummary>> = store.agents.flatMapLatest { links ->
-        if (links.isEmpty()) flowOf(emptyList())
-        else combine(links.map { summaryOf(it.id, it.url) }) { it.toList() }
-    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
-
-    private fun summaryOf(id: String, url: String) = repo(id).let { r ->
-        combine(appearance(id).state, r.connection, r.unread, r.chatActivity) { look, connection, unread, activities ->
-            AgentSummary(
-                id, look, connection, url, unread.values.sum(),
-                busy = activities.values.any { it != AgentActivity.Idle && it != AgentActivity.Reacting },
-            )
+        val link = links.singleOrNull() ?: return@flatMapLatest flowOf(emptyList<AgentSummary>())
+        combine(appearance(link.id).state, repo(link.id).connection) { look, connection ->
+            listOf(AgentSummary(link.id, look, connection))
         }
-    }
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     fun repo(id: String): GatewayChatRepository = repos.computeIfAbsent(id) { create(it) }
 
@@ -146,31 +117,17 @@ class AgentRegistry(
     fun select(id: String) {
         if (store.get(id) == null && id != _pending.value) return
         _activeId.value = id
-        if (store.get(id) != null) store.setActive(id)
     }
 
-    /** Au lancement : chaque agent appairé se reconnecte, en parallèle. */
-    fun connectAll() {
-        store.agents.value.forEach { link ->
-            val repo = repo(link.id)
-            repo.startSaved(link.config)
-        }
-    }
-
-    /** Ouvre l'écran d'appairage pour un agent de plus ; [cancelAdd] revient à l'agent d'avant. */
-    fun beginAdd() {
-        cancelAdd()
-        val id = store.newId()
-        beforePending = _activeId.value
-        _pending.value = id
-        _activeId.value = id
+    fun connectSaved() {
+        store.agents.value.singleOrNull()?.let { repo(it.id).startSaved(it.config) }
     }
 
     fun cancelAdd() {
         val id = _pending.value ?: return
         _pending.value = null
         drop(id)
-        _activeId.value = beforePending?.takeIf { store.get(it) != null } ?: store.agents.value.firstOrNull()?.id
+        _activeId.value = null
     }
 
     /**
@@ -178,22 +135,15 @@ class AgentRegistry(
      * seulement si le gateway répond (welcome reçu) ; sinon l'écran montre l'erreur.
      */
     suspend fun connectNew(config: GatewayConfig): Boolean {
+        if (config.url != app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL || store.agents.value.isNotEmpty()) return false
         val id = _pending.value ?: store.newId().also {
-            beforePending = _activeId.value
             _pending.value = it
             _activeId.value = it
         }
         val repo = repo(id)
         repo.connect(config)
         if (repo.connection.value !is ConnectionState.Connected) return false
-        // Même gateway qu'un agent déjà appairé : pas de doublon, on ouvre celui qui existe.
-        val remote = repo.serverAgent.value?.id
-        store.agents.value.firstOrNull { remote != null && it.remoteId == remote }?.let { existing ->
-            _pending.value = null
-            drop(id)
-            select(existing.id)
-            return true
-        }
+        if (_pending.value != id) return false
         store.upsert(AgentLink(id, config.url, config.token, repo.serverAgent.value?.id))
         repo.serverAgent.value?.let { appearance(id).adoptServerName(it.name) }
         _pending.value = null
@@ -203,6 +153,7 @@ class AgentRegistry(
 
     /** Nouvel appairage d'un agent existant (jeton changé, adresse déplacée) : même conversation, mêmes réglages. */
     suspend fun reconnect(id: String, config: GatewayConfig): Boolean {
+        if (id != activeId.value || config.url != app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) return false
         val repo = repo(id)
         repo.connect(config)
         if (repo.connection.value !is ConnectionState.Connected) return false
@@ -221,7 +172,6 @@ class AgentRegistry(
         if (_activeId.value == id) {
             val next = store.agents.value.firstOrNull()?.id
             _activeId.value = next
-            next?.let(store::setActive)
         }
     }
 

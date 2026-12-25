@@ -50,24 +50,17 @@ class MainActivity : ComponentActivity() {
 
     private fun openChatFrom(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_SEND_MULTIPLE) return
-        // L'agent d'abord (sa conversation est choisie sur sa propre connexion, pas sur celle affichée).
         val agent = intent?.getStringExtra(Notifications.EXTRA_AGENT)
         val chat = intent?.getStringExtra(Notifications.EXTRA_CHAT)
-        if (agent != null && AppContainer.agents.store.get(agent) != null) {
-            AppContainer.agents.select(agent)
-            chat?.let {
-                AppContainer.agents.repo(agent).selectChat(it)
-                val ownerChat = it == app.dotshermes.data.model.MAIN_CHAT && TaskWidget.owner()?.id == agent
-                Notifications.requestedChat.value = Notifications.OpenChat(agent, it,
-                    reminderKey = if (ownerChat && intent?.action == TaskWidget.MESSAGE)
-                        intent.getStringExtra(TaskWidget.REMINDER_KEY) else null,
-                    addReminder = ownerChat && intent?.action == TaskWidget.ADD,
-                    completion = if (ownerChat && intent?.action == TaskWidget.DONE)
-                        TaskWidget.delivery?.openOnce(intent.getStringExtra(TaskWidget.DELIVERY_ID)) else null)
-                intent?.removeExtra(Notifications.EXTRA_CHAT)
-            }
-        } else {
-            chat?.let { AppContainer.chatRepository.selectChat(it) }
+        if (agent != null && agent == AppContainer.agents.activeId.value && chat == app.dotshermes.data.model.MAIN_CHAT) {
+            val ownerChat = TaskWidget.owner()?.id == agent
+            Notifications.requestedChat.value = Notifications.OpenChat(agent, chat,
+                reminderKey = if (ownerChat && intent?.action == TaskWidget.MESSAGE)
+                    intent.getStringExtra(TaskWidget.REMINDER_KEY) else null,
+                addReminder = ownerChat && intent?.action == TaskWidget.ADD,
+                completion = if (ownerChat && intent?.action == TaskWidget.DONE)
+                    TaskWidget.delivery?.openOnce(intent.getStringExtra(TaskWidget.DELIVERY_ID)) else null)
+            intent?.removeExtra(Notifications.EXTRA_CHAT)
         }
         // Notification « mise à jour disponible » : l'interface ouvre le dialogue.
         if (intent?.getBooleanExtra(UpdateNotifications.EXTRA_OPEN_UPDATE, false) == true) AppContainer.checkOnOpen()
@@ -223,8 +216,9 @@ private fun Activate(onReady: () -> Unit) {
                 error = "This invite has expired or was already used. Ask Om for a new one."
             } else {
                 val agents = AppContainer.agents
-                agents.store.upsert(AgentLink(AgentStore.PRIMARY_ID, BuildConfig.DEFAULT_GATEWAY_URL, token))
-                agents.select(AgentStore.PRIMARY_ID)
+                val id = agents.store.newId()
+                agents.store.upsert(AgentLink(id, BuildConfig.DEFAULT_GATEWAY_URL, token))
+                agents.select(id)
                 onReady()
             }
         } catch (_: java.io.IOException) {

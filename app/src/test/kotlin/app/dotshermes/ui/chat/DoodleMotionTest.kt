@@ -202,7 +202,7 @@ class DoodleMotionTest {
             ChatMessage("1", Sender.User, MessageContent.Text("When does the train leave?"), now),
             ChatMessage("2", Sender.Agent, MessageContent.Text("At 6:15. You have time for chai."), now),
         )
-        val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = true), messageCount = 2)
+        val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle), messageCount = 2)
         var uncovered by mutableStateOf(false)
         lateinit var view: View
         val prefix = if (dark) "gravity-dark" else "gravity"

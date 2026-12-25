@@ -107,6 +107,7 @@ data class ChatMessage(
     /** Only for an explicit tap. Empty means a plain reminder, null means it cannot reopen. */
     val reminderCheckin: String? = null,
     val workResult: Boolean = false,
+    val historicalRoom: Boolean = false,
 ) {
     val isFinal: Boolean get() = (content as? MessageContent.Text)?.isFinal ?: true
 }
@@ -251,14 +252,4 @@ data class SubDot(
     val accessory: String,
     val createdAt: Instant,
     val lastActivityAt: Instant?,
-)
-
-/** Ce que l'utilisateur saisit pour créer ou modifier un sous-dot. */
-data class SubDotDraft(
-    val name: String,
-    val kind: DotKind,
-    val mission: String,
-    val species: String,
-    val palette: String,
-    val accessory: String,
 )

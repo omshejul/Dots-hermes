@@ -5,6 +5,8 @@
  * propre à ce navigateur (jamais le DOTS_TOKEN) et l'apparence choisie dans l'app.
  */
 
+export const MENAKA_URL = "wss://menaka.theom.app/dots/ws";
+
 export type SpeciesId = "galet" | "nuage" | "pave";
 export type PaletteId = "tangerine" | "bubblegum" | "sky" | "lime" | "sun" | "grape";
 export type AccessoryId = "winged_cap" | "none";
@@ -27,7 +29,7 @@ export interface WebAgent {
 /** Contenu déchiffré d'un dépôt d'appairage (voir docs/appairage-web.md). */
 export interface PairingPayload {
   v: 1;
-  agents: WebAgent[];
+  agents: [WebAgent];
   lang?: string;
   issued_at?: number;
 }

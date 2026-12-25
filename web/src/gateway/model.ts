@@ -1,5 +1,4 @@
 import { EMPTY_MARKS, type Marks } from "./saved";
-import type { AccessoryId, PaletteId, SpeciesId } from "../types";
 
 /**
  * Modèle du fil tel que le chat l'affiche, construit à partir des trames du gateway
@@ -11,23 +10,7 @@ export type Activity = "idle" | "thinking" | "typing";
 export type ConnectionStatus = "connecting" | "online" | "offline";
 export type Delivery = "sending" | "sent" | "read";
 
-/** Le dot principal ; chaque sous-dot a sa propre conversation, `dot-<id>`. */
 export const MAIN_CHAT = "owner";
-
-/**
- * Un sous-dot, tel que le gateway le garde dans `dots.json` (trames `welcome.dots` et `dots`).
- * L'apparence est déjà traduite vers les ids du web : le gateway écrit `Galet`, `WingedCap`…
- */
-export interface SubDot {
-  id: string;
-  name: string;
-  kind: "temporary" | "permanent";
-  mission: string;
-  species: SpeciesId;
-  palette: PaletteId;
-  accessory: AccessoryId;
-  lastTs: number;
-}
 
 export interface Approval {
   title: string;
@@ -60,8 +43,9 @@ export interface ChatMessage {
   turn: string | null;
   final: boolean;
   edited?: boolean;
-  /** Only set locally on newly sent or live messages, never read from a frame. */
-  livePreview?: boolean;
+  /** Older group messages are read-only and retain their original speaker. */
+  group?: boolean;
+  speaker?: string;
   delivery: Delivery;
   replyTo?: string;
   /** Service notices and command results are never assistant follow-up targets. */
@@ -98,7 +82,6 @@ export interface ToolCall {
   durationMs: number | null;
 }
 
-/** État d'une conversation (le dot principal ou un sous-dot). */
 export interface ChatState {
   messages: ChatMessage[];
   tools: ToolCall[];
@@ -107,7 +90,6 @@ export interface ChatState {
   loaded: boolean;
   hasMore: boolean;
   loadingOlder: boolean;
-  /** Messages des dots arrivés pendant que cette conversation n'était pas à l'écran. */
   unread: number;
 }
 
@@ -121,23 +103,10 @@ export const EMPTY_CHAT: ChatState = {
   unread: 0,
 };
 
-/**
- * Ce que le chat affiche d'un agent : la conversation ouverte ([activeChat]) à plat, comme avant
- * les sous-dots, plus de quoi dessiner le sélecteur de dots.
- */
-export interface GatewaySnapshot extends Omit<ChatState, "unread"> {
+export interface GatewaySnapshot extends ChatState {
   marks: Marks;
   cleared: number;
   status: ConnectionStatus;
-  /** Nom du profil annoncé par `welcome` (le nom choisi dans l'app reste prioritaire à l'affichage). */
-  serverName: string | null;
-  /** Conversation ouverte : MAIN_CHAT ou l'id d'un sous-dot. */
-  activeChat: string;
-  dots: SubDot[];
-  /** Par conversation : non lus et activité, pour les pastilles du sélecteur. */
-  chats: Record<string, { unread: number; activity: Activity }>;
-  /** Total des non lus de l'agent, toutes conversations confondues (liste des agents, titre). */
-  unread: number;
 }
 
 export const EMPTY_SNAPSHOT: GatewaySnapshot = {
@@ -145,32 +114,7 @@ export const EMPTY_SNAPSHOT: GatewaySnapshot = {
   marks: EMPTY_MARKS,
   cleared: 0,
   status: "connecting",
-  serverName: null,
-  activeChat: MAIN_CHAT,
-  dots: [],
-  chats: {},
-  unread: 0,
 };
-
-const SPECIES: Record<string, SpeciesId> = { galet: "galet", nuage: "nuage", pave: "pave" };
-const PALETTES: PaletteId[] = ["tangerine", "bubblegum", "sky", "lime", "sun", "grape"];
-
-/** `dots` du gateway → sous-dots ; défauts de l'app (SubDots.kt) : Nuage, Sky, pétase. */
-export function toDots(value: unknown): SubDot[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((d): d is Json => !!d && typeof d === "object" && typeof d.id === "string" && d.id !== "")
-    .map((d) => ({
-      id: d.id,
-      name: str(d.name).trim() || "Dot",
-      kind: d.kind === "permanent" ? "permanent" : "temporary",
-      mission: str(d.mission),
-      species: SPECIES[str(d.species).toLowerCase()] ?? "nuage",
-      palette: (PALETTES as string[]).includes(str(d.palette)) ? (d.palette as PaletteId) : "sky",
-      accessory: str(d.accessory) === "None" ? "none" : "winged_cap",
-      lastTs: num(d.last_ts),
-    }));
-}
 
 /* -- Conversion des événements du gateway ------------------------------------------------------- */
 
@@ -179,9 +123,9 @@ type Json = Record<string, any>;
 const str = (v: unknown): string => (typeof v === "string" ? v : v == null ? "" : String(v));
 const num = (v: unknown, fallback = 0): number => (typeof v === "number" && isFinite(v) ? v : fallback);
 
-/** Conversation d'un événement : absente = dot principal (plugin d'avant les sous-dots). */
-export function chatOf(event: Json): string {
-  return str(event.chat) || MAIN_CHAT;
+// Only legacy frames without a chat field may implicitly refer to the owner.
+export function isOwner(event: Json): boolean {
+  return event.chat === undefined || event.chat === MAIN_CHAT;
 }
 
 export function reactionsOf(value: unknown): ChatMessage["reactions"] {
@@ -199,7 +143,11 @@ export function reactionsOf(value: unknown): ChatMessage["reactions"] {
 export function toMessage(event: Json): ChatMessage | null {
   const id = str(event.id);
   if (!id) return null;
+  const speaker = str(event.speaker_name).trim() || str(event.speaker).trim();
+  const group = !!speaker || (Array.isArray(event.room) ? event.room.length > 0 : !!event.room);
   const base = {
+    group,
+    speaker,
     key: id,
     id,
     ts: num(event.ts, Date.now()),
@@ -220,7 +168,7 @@ export function toMessage(event: Json): ChatMessage | null {
         role: event.role === "user" ? "user" : "agent",
         kind,
         replyTo: typeof event.reply_to === "string" && event.reply_to ? event.reply_to : undefined,
-        notice: !!(event.control || event.reminder || event.personal_check || event.action || event.speaker ||
+        notice: !!(event.control || event.reminder || event.personal_check || event.action || group ||
           (event.kind && event.kind !== "text" && kind === "text") || !["user", "agent"].includes(event.role)),
         name: event.name != null ? str(event.name) : undefined,
         mime: event.mime != null ? str(event.mime) : undefined,
@@ -262,7 +210,7 @@ export function toMessage(event: Json): ChatMessage | null {
 }
 
 /** Événement `tool` (live ou rejoué : l'historique garde l'état final). */
-export function toTool(event: Json, labelFor: (name: string) => string | null): ToolCall | null {
+export function toTool(event: Json): ToolCall | null {
   const id = str(event.id);
   if (!id) return null;
   const name = str(event.name);
@@ -273,7 +221,7 @@ export function toTool(event: Json, labelFor: (name: string) => string | null): 
     name,
     kind: str(event.kind) || "tool",
     // Le gateway rédige déjà le libellé dans la langue annoncée par `hello` : il passe en premier.
-    label: str(event.label) || labelFor(name) || name || "Tool",
+    label: str(event.label) || name || "Tool",
     detail: str(event.detail),
     state,
     ts: num(event.ts, Date.now()),

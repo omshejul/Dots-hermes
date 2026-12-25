@@ -68,8 +68,8 @@ class UnreadDividerTest {
             view = LocalView.current
             DotsTheme(DotAppearance().palette, dark = dark) {
                 ChatScreen(
-                    ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = true)),
-                    ConnectionState.Connected("fixture", 0), DotAppearance(zenMode = true),
+                    ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle)),
+                    ConnectionState.Connected("fixture", 0), DotAppearance(),
                     {}, {_,_->}, {_,_->}, {_,_->}, {},
                     VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}),
                     canRead = true, chatLoaded = ready, onQueue = { _, review, _, _, complete -> marked = review; complete(saved) },

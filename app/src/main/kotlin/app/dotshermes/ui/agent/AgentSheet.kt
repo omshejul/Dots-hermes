@@ -49,7 +49,6 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.dotshermes.data.model.AgentProfile
 import app.dotshermes.data.model.ConnectionState
 import app.dotshermes.ui.DEFAULT_AGENT_NAME
 import app.dotshermes.ui.DotAppearance
@@ -80,7 +79,6 @@ import app.dotshermes.R
 /** Réglages du dot principal (dans la fiche des dots) : nom, connexion, affichage, apparence, déconnexion. */
 @Composable
 fun AgentSettings(
-    profile: AgentProfile,
     connection: ConnectionState,
     appearance: DotAppearance,
     onName: (String) -> Unit,
@@ -93,10 +91,6 @@ fun AgentSettings(
     onUpdateRow: () -> Unit,
     onDisconnect: () -> Unit,
     onDoodles: (DoodleDensity) -> Unit,
-    /** Appairer un autre agent Hermes (un autre profil, un autre gateway). */
-    onAddAgent: (() -> Unit)? = null,
-    /** Plusieurs agents : « Se déconnecter » devient « Retirer cet agent » (les autres restent). */
-    multipleAgents: Boolean = false,
     /** App web : scanner le QR code d'un navigateur, et la liste des navigateurs appairés (null : section masquée). */
     onConnectBrowser: (() -> Unit)? = null,
     onBrowserSessions: (() -> Unit)? = null,
@@ -108,7 +102,6 @@ fun AgentSettings(
     onSupportOutbox: (() -> Unit)? = null,
     outboxCount: Int = 0,
 ) {
-    val palette = LocalDotPalette.current
     val connected = connection as? ConnectionState.Connected
 
     val entrance = rememberSettingsEntrance()
@@ -154,7 +147,6 @@ fun AgentSettings(
                 confirmButton = { TextButton(onClick = save) { Text("Save") } },
                 dismissButton = { TextButton(onClick = { editingName = false }) { Text("Cancel") } })
         }
-        if (!appearance.zenMode) Text(profile.tagline, style = MaterialTheme.typography.bodyMedium, color = Ink.Secondary)
 
         Row(Modifier.fillMaxWidth().padding(top = 13.dp, bottom = 25.dp)) {
             if (connected?.demo == false) {
@@ -225,30 +217,7 @@ fun AgentSettings(
             }
         }
 
-        if (!appearance.zenMode) {
-            SectionLabel(stringResource(R.string.settings_connection))
-            GroupedCard {
-                InfoRow(stringResource(R.string.connect_gateway), connected?.gatewayUrl ?: "—")
-                Hairline()
-                InfoRow(stringResource(R.string.settings_latency), connected?.let { stringResource(R.string.latency_ms, it.latencyMs) } ?: "—")
-                Hairline()
-                InfoRow(stringResource(R.string.settings_encryption), if (connected?.demo == false) "TLS · Let's Encrypt" else "—")
-                Hairline()
-                InfoRow(stringResource(R.string.settings_source), stringResource(if (connected?.demo == false) R.string.settings_source_gateway else R.string.settings_source_demo))
-                if (connected?.demo == false && onAddAgent != null) {
-                    Hairline()
-                    Text(
-                        stringResource(R.string.agents_add_row),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = palette.deep,
-                        modifier = Modifier.fillMaxWidth().clickable(onClick = onAddAgent).padding(horizontal = 16.dp, vertical = 13.dp),
-                    )
-                }
-            }
-        }
-
         if (connected?.demo == false && onConnectBrowser != null && onBrowserSessions != null) {
-            // Un navigateur reçoit tous les agents connectés, pas seulement celui-ci : section à part.
             SectionLabel(stringResource(R.string.web_section))
             GroupedCard {
                 LinkRow(stringResource(R.string.web_connect_row), onConnectBrowser)
@@ -263,7 +232,7 @@ fun AgentSettings(
                 .clickable(role = Role.Button, onClick = onUpdateRow).padding(vertical = 18.dp))
 
         Text(
-            stringResource(if (multipleAgents) R.string.agents_remove else R.string.settings_disconnect),
+            stringResource(R.string.settings_disconnect),
             style = MaterialTheme.typography.labelLarge,
             color = Ink.Danger,
             textAlign = TextAlign.Center,
@@ -284,25 +253,8 @@ private fun LinkRow(label: String, onClick: () -> Unit) {
         label,
         style = MaterialTheme.typography.bodyLarge,
         color = LocalDotPalette.current.deep,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 13.dp),
+        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 13.dp),
     )
-}
-
-@Composable
-private fun InfoRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyLarge, color = Ink.Primary)
-        Spacer(Modifier.weight(1f).padding(horizontal = 8.dp))
-        Text(
-            value,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Ink.Secondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(2f, fill = false),
-        )
-    }
 }
 
 /** Clair / sombre / auto (suit le réglage du téléphone), en contrôle segmenté façon iOS. */

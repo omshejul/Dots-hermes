@@ -112,11 +112,11 @@ class ZenRenderTest {
             note("c", "Bring the trays inside before the evening rain.", ReminderKind.Alarm),
             note("d", "Reminder: rain tomorrow"),
         )
-        val rows = buildChatRows(messages, AgentActivity.Idle, zenMode = compact)
+        val rows = buildChatRows(messages, AgentActivity.Idle)
         val bubbles = rows.filterIsInstance<ChatRow.Bubble>()
         Assert.assertTrue(bubbles.none { it.groupedWithNext || it.groupedWithPrev })
         Assert.assertFalse(bubbles.any { it.message.reminderKind != null && it.showTime })
-        val appearance = DotAppearance(palette = DotPalettes.Grape, zenMode = compact)
+        val appearance = DotAppearance(palette = DotPalettes.Grape)
         lateinit var time: String
         lateinit var view: android.view.View
         rule.setContent {
@@ -158,7 +158,7 @@ class ZenRenderTest {
             ChatMessage("b", Sender.Agent, record, now, seq = 2),
             ChatMessage("c", Sender.Agent, MessageContent.Text("I’ll remind you at 5"), now, seq = 3),
         )
-        val rows = buildChatRows(messages, AgentActivity.Idle, zenMode = compact)
+        val rows = buildChatRows(messages, AgentActivity.Idle)
         Assert.assertEquals(1, rows.filterIsInstance<ChatRow.Action>().size)
         Assert.assertNull(rows.withUnread(setOf(2L)).divider)
         Assert.assertEquals(1, rows.withUnread(setOf(2L, 3L)).divider?.count)
@@ -170,7 +170,7 @@ class ZenRenderTest {
             CompositionLocalProvider(LocalDensity provides Density(1f, if (compact) 1.35f else 1f)) {
                 DotsTheme(DotAppearance().palette, compact) {
                     ChatScreen(ChatUiState(rows = rows, messageCount = messages.size), ConnectionState.Connected("test",31),
-                        DotAppearance(zenMode = compact), { error("A history record cannot send a message") },
+                        DotAppearance(), { error("A history record cannot send a message") },
                         {_,_->}, {_,_->}, {_,_->}, {}, VoiceControls(mutableStateOf(null),Playback(),{true},{},{},{},{_,_->}))
                 }
             }
@@ -466,8 +466,8 @@ class ZenRenderTest {
         var large by mutableStateOf(false)
         rule.setContent {
             view = LocalView.current
-            val look = DotAppearance(zenMode = large)
-            val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = large))
+            val look = DotAppearance()
+            val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle))
             CompositionLocalProvider(LocalDensity provides Density(1f, if (large) 1.5f else 1f)) {
                 DotsTheme(look.palette, dark = large) {
                     ChatScreen(state, ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->}, {_,_->}, {},
@@ -511,8 +511,8 @@ class ZenRenderTest {
         lateinit var view: android.view.View
         rule.setContent {
             view = LocalView.current
-            val look = DotAppearance(zenMode = !dark)
-            val rows = buildChatRows(messages, activity, zenMode = look.zenMode)
+            val look = DotAppearance()
+            val rows = buildChatRows(messages, activity)
             DotsTheme(look.palette, dark = dark) {
                 ChatScreen(ChatUiState(rows = rows, activity = activity), ConnectionState.Connected("test", 31),
                     look, {}, {_,_->}, {_,_->}, {_,_->}, {},
@@ -559,7 +559,7 @@ class ZenRenderTest {
         val start = Instant.parse("2026-12-20T10:14:00Z")
         val time = clock.format(java.util.Date.from(start))
         val next = clock.format(java.util.Date.from(start.plusSeconds(60)))
-        var zen by mutableStateOf(true)
+        var dark by mutableStateOf(true)
         var delivery by mutableStateOf(Delivery.Sending)
         lateinit var view: android.view.View
         rule.setContent {
@@ -570,15 +570,15 @@ class ZenRenderTest {
                 ChatMessage("c", Sender.Agent, MessageContent.Text("I’ll bring the tickets"), start.plusSeconds(40)),
                 ChatMessage("d", Sender.User, MessageContent.Text("Perfect!"), start.plusSeconds(60), delivery),
             )
-            val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = zen))
-            val look = DotAppearance(zenMode = zen)
-            DotsTheme(look.palette, dark = zen) {
+            val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle))
+            val look = DotAppearance()
+            DotsTheme(look.palette, dark = dark) {
                 ChatScreen(state, ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->}, {_,_->}, {},
                     VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}))
             }
         }
         for (mode in listOf(true, false)) {
-            rule.runOnIdle { zen = mode }
+            rule.runOnIdle { dark = mode }
             for ((state, label) in listOf(Delivery.Sending to R.string.receipt_sending,
                 Delivery.Sent to R.string.receipt_sent, Delivery.Read to R.string.receipt_read)) {
                 rule.runOnIdle { delivery = state }
@@ -661,7 +661,7 @@ class ZenRenderTest {
                 start.plusSeconds(60)),
             ChatMessage("voice", Sender.User, MessageContent.Voice(5000, emptyList()), start.plusSeconds(120)),
         )
-        val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = true))
+        val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle))
         lateinit var view: android.view.View
         rule.setContent {
             view = LocalView.current
@@ -686,7 +686,7 @@ class ZenRenderTest {
         AppContainer.init(RuntimeEnvironment.getApplication())
         val at = Instant.parse("2026-12-20T10:14:00Z")
         val messages = (1..40).map { ChatMessage("id$it", Sender.Agent, MessageContent.Text("Note $it"), at) }
-        val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = true))
+        val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle))
         rule.setContent {
             DotsTheme(DotAppearance().palette) {
                 ChatScreen(state, ConnectionState.Connected("test", 31), DotAppearance(), {}, {_,_->}, {_,_->}, {_,_->}, {},
@@ -721,7 +721,7 @@ class ZenRenderTest {
             ChatMessage("id$it", Sender.Agent, MessageContent.Text("Reminder $it for the weekend"),
                 Instant.now(), seq = it.toLong())
         }
-        val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = true),
+        val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle),
             messageCount = messages.size)
         var canRead by mutableStateOf(false)
         AppContainer.inForeground = false
@@ -754,7 +754,7 @@ class ZenRenderTest {
             view = LocalView.current
             DotsTheme(DotAppearance().palette, dark = true) {
                 Box(Modifier.fillMaxSize().background(Ink.Surface).padding(bottom = keyboard)) {
-                    ComposerMenu(open, { open = it }, { selected++ }, null, {}, {}, {}, {})
+                    ComposerMenu(open, { open = it }, { selected++ }, {}, {}, {})
                 }
             }
         }
@@ -794,7 +794,6 @@ class ZenRenderTest {
 
     @Test fun floatingHeaderMatchesRegularChat() {
         AppContainer.init(RuntimeEnvironment.getApplication())
-        val zen = mutableStateOf(true)
         val keyboardHeight = mutableStateOf(0.dp)
         val now = Instant.now()
         val latestTime = android.text.format.DateFormat.getTimeFormat(RuntimeEnvironment.getApplication())
@@ -804,10 +803,10 @@ class ZenRenderTest {
         lateinit var view: android.view.View
         rule.setContent {
             view = LocalView.current
-            val look = DotAppearance(zenMode = zen.value)
+            val look = DotAppearance()
             DotsTheme(look.palette, dark = true) {
                 val state = ChatUiState(activity = AgentActivity.Idle,
-                    rows = buildChatRows(messages, AgentActivity.Idle, zenMode = zen.value),
+                    rows = buildChatRows(messages, AgentActivity.Idle),
                     messageCount = messages.size)
                 Box(Modifier.padding(bottom = keyboardHeight.value)) {
                     ChatScreen(state, ConnectionState.Connected("test", 31), look, {}, {_,_->}, {_,_->}, {_,_->}, {},
@@ -875,9 +874,6 @@ class ZenRenderTest {
         checkNewest()
         rule.onNodeWithContentDescription("Jump to latest").assertDoesNotExist()
         rule.onNodeWithText("New reply").assertIsDisplayed()
-        rule.runOnIdle { zen.value = false }
-        rule.onNodeWithContentDescription("Activity").assertIsDisplayed()
-        rule.onNodeWithContentDescription("My dots").assertIsDisplayed()
         Assert.assertEquals(bounds, title.getUnclippedBoundsInRoot())
     }
 
@@ -941,7 +937,7 @@ class ZenRenderTest {
         var state by mutableStateOf<UpdateState>(UpdateState.Failed(null, "Offline"))
         var retries = 0
         lateinit var view: android.view.View
-        val look = DotAppearance(zenMode = false)
+        val look = DotAppearance()
         rule.setContent {
             view = LocalView.current
             DotsTheme(look.palette, dark = true) {
@@ -968,7 +964,7 @@ class ZenRenderTest {
         AppContainer.init(RuntimeEnvironment.getApplication())
         val text = "Your appointment is at four. " + "More details here. ".repeat(60)
         val messages = listOf(ChatMessage("long", Sender.Agent, MessageContent.Text(text), Instant.now()))
-        val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle, zenMode = true))
+        val state = ChatUiState(rows = buildChatRows(messages, AgentActivity.Idle))
         lateinit var view: android.view.View
         var reaction = ""
         rule.setContent {
@@ -1014,7 +1010,7 @@ class ZenRenderTest {
         AppContainer.init(RuntimeEnvironment.getApplication())
         val messages = listOf(ChatMessage("u", Sender.User, MessageContent.Text("Lunch?"), Instant.now()),
             ChatMessage("a", Sender.Agent, MessageContent.Text("How about three?"), Instant.now()))
-        val state = ChatUiState(activity = AgentActivity.Idle, rows = buildChatRows(messages, AgentActivity.Idle, zenMode = true))
+        val state = ChatUiState(activity = AgentActivity.Idle, rows = buildChatRows(messages, AgentActivity.Idle))
         var sent = ""
         lateinit var view: android.view.View
         rule.setContent {
@@ -1049,6 +1045,25 @@ class ZenRenderTest {
         Assert.assertEquals("> How about three?\n\nPerfect", sent)
     }
 
+    @Test fun settingsOpensBrowserPairingAndSessionManagement() {
+        AppContainer.init(RuntimeEnvironment.getApplication())
+        var pair = 0
+        var sessions = 0
+        rule.setContent {
+            DotsTheme(DotAppearance().palette, dark = false) {
+                Box(Modifier.verticalScroll(rememberScrollState())) {
+                    AgentSettings(ConnectionState.Connected("test", 1), DotAppearance(),
+                        {}, {}, {}, {}, "1", "Check for updates", {}, {}, onDoodles = {},
+                        onConnectBrowser = { pair++ }, onBrowserSessions = { sessions++ })
+                }
+            }
+        }
+        rule.onNodeWithText("Connect a browser").performScrollTo().performClick()
+        rule.onNodeWithText("Browser sessions").performScrollTo().performClick()
+        Assert.assertEquals(1, pair)
+        Assert.assertEquals(1, sessions)
+    }
+
     @Test fun settingsKeepMenakaAfterUpgrade() {
         val app = RuntimeEnvironment.getApplication()
         AppContainer.init(app)
@@ -1057,7 +1072,6 @@ class ZenRenderTest {
         app.getSharedPreferences("legacy", 0).edit().putBoolean("zen_mode", false).putString("species", "Nuage")
             .putString("accessory", "WingedCap").putString("name", "Mena").putString("palette", "sky").commit()
         val look = AppearanceStore(app, "legacy").state.value
-        Assert.assertTrue(look.zenMode)
         Assert.assertEquals(DotSpecies.Menaka, look.species)
         Assert.assertEquals(DotAccessory.None, look.accessory)
         Assert.assertEquals("Mena", look.name)
@@ -1067,7 +1081,7 @@ class ZenRenderTest {
             view = LocalView.current
             DotsTheme(look.palette, dark = true) {
                 Box(Modifier.background(Ink.Grouped).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-                    AgentSettings(AgentProfile("Menaka", ""), ConnectionState.Connected("test", 0), look.copy(name = "Menaka"),
+                    AgentSettings(ConnectionState.Connected("test", 0), look.copy(name = "Menaka"),
                     {}, {}, {}, {}, "0.3.10", "Check for updates", {}, {}, onDoodles = {}, agentId = owner,
                     onRequestChange = {})
                 }
@@ -1189,7 +1203,7 @@ class ZenRenderTest {
         val messages = listOf("Remind me to call mum after lunch", "I’ll remind you at 2:30 ❤️", "Actually make it 3")
             .mapIndexed { i, text -> ChatMessage("id$i", if (i==1) Sender.Agent else Sender.User, MessageContent.Text(text), Instant.now()) }
         val activity = AgentActivity.Thinking
-        val state = ChatUiState(activity=activity, rows=buildChatRows(messages,activity,zenMode=true), messageCount=messages.size)
+        val state = ChatUiState(activity=activity, rows=buildChatRows(messages,activity), messageCount=messages.size)
         val recording = mutableStateOf<RecordingState?>(null)
         val sent = mutableListOf<String>()
         lateinit var view: android.view.View

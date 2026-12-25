@@ -43,7 +43,6 @@ class WidgetReminderTest {
     private val request = Notifications.requestedChat
     private val queued = mutableListOf<String>()
     private var accept = true
-    private var privateRoom = false
     private var ready by mutableStateOf(true)
     private lateinit var view: View
 
@@ -67,7 +66,7 @@ class WidgetReminderTest {
                 ChatScreen(state, ConnectionState.Connected("test", 12, online = false), DotAppearance(),
                     { fail("must use the offline queue") }, {_,_->}, {_,_->}, {_,_->}, {},
                     VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}),
-                    canRead = true, chatLoaded = ready, onSetRoom = { privateRoom = it.isEmpty() },
+                    canRead = true, chatLoaded = ready,
                     onQueue = { text, _, _, _, saved ->
                         queued.add(text)
                         if (accept) {
@@ -103,7 +102,6 @@ class WidgetReminderTest {
         rule.onNodeWithText("Reminder · Due 22 Dec 2026").assertIsDisplayed()
         rule.onNodeWithText(task.title).assertIsDisplayed()
         rule.onNodeWithContentDescription("Send").assertDoesNotExist()
-        assertTrue(privateRoom)
         assertTrue(queued.isEmpty())
         val input = rule.onNode(hasSetTextAction())
         input.assertIsFocused().assertTextEquals("").performTextInput("Can we do this on Friday instead?")

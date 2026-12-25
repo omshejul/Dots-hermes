@@ -3,9 +3,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { ClayDot, type DotMood } from "../dot/ClayDot";
 import { paletteStyle } from "../dot/palettes";
 import type { GatewayClient } from "../gateway/GatewayClient";
-import { MAIN_CHAT, type GatewaySnapshot } from "../gateway/model";
-import { useGateway } from "../gateway/registry";
-import type { AccessoryId, PaletteId, SpeciesId, WebAgent } from "../types";
+import type { GatewaySnapshot } from "../gateway/model";
+import type { WebAgent } from "../types";
 import { captionFits, validFile, type Draft, type Reply } from "../gateway/composition";
 import { a } from "./actionStrings";
 import { TypingBubble } from "./Bubbles";
@@ -14,7 +13,6 @@ import { ActionRow, SelectionBar, type ChatActions } from "./MessageActions";
 import type { Section } from "./navigation";
 import { dayLabel, formatSize } from "./format";
 import { Icon } from "./icons";
-import { DraftPreview, LinkPreviewToggle, PreviewSettings } from "./rich/LinkCards";
 import { buildChatRows } from "./rows";
 import { t } from "./strings";
 import { ToolTrail } from "./ToolTrail";
@@ -36,39 +34,8 @@ function statusLabel(s: GatewaySnapshot): string {
   return t.online;
 }
 
-/** Nom et mascotte d'un dot : le principal (apparence choisie dans l'app) ou un sous-dot. */
-export interface DotLook {
-  chat: string;
-  name: string;
-  species: SpeciesId;
-  palette: PaletteId;
-  accessory: AccessoryId;
-}
-
-function looksOf(agent: WebAgent, snapshot: GatewaySnapshot): DotLook[] {
-  const main: DotLook = {
-    chat: MAIN_CHAT,
-    name: agent.name || snapshot.serverName || "Hermes",
-    species: agent.species,
-    palette: agent.palette,
-    accessory: agent.accessory,
-  };
-  return [main, ...snapshot.dots.map((d) => ({ chat: d.id, name: d.name, species: d.species, palette: d.palette, accessory: d.accessory }))];
-}
-
-/**
- * La conversation ouverte d'un agent : en-tête (posé sur le fil, en dégradé du blanc vers le
- * transparent, comme l'app), fil et champ de saisie, teintés par la palette du dot ouvert.
- */
-export function ChatView({ agent, client }: { agent: WebAgent; client: GatewayClient }) {
-  const snapshot = useGateway(client)!;
-  const looks = looksOf(agent, snapshot);
-  const look = looks.find((l) => l.chat === snapshot.activeChat) ?? looks[0];
-  return <Conversation key={`${look.chat}:${snapshot.cleared}`} {...{ client, snapshot, look, looks }} />;
-}
-
-function Conversation({ client, snapshot, look, looks }: {
-  client: GatewayClient; snapshot: GatewaySnapshot; look: DotLook; looks: DotLook[];
+export function ChatView({ client, snapshot, look }: {
+  client: GatewayClient; snapshot: GatewaySnapshot; look: WebAgent;
 }) {
   const [section, browse] = useState<Section | null>(null);
   const [requested, setRequested] = useState<Set<string>>(new Set());
@@ -105,8 +72,6 @@ function Conversation({ client, snapshot, look, looks }: {
   const header = useRef<HTMLElement>(null);
   const [headerHeight, setHeaderHeight] = useState(0);
 
-  // Le fil passe sous l'en-tête : il commence juste en dessous, quelle que soit sa hauteur
-  // (le sélecteur de dots l'agrandit).
   useLayoutEffect(() => {
     const el = header.current;
     if (!el) return;
@@ -120,13 +85,11 @@ function Conversation({ client, snapshot, look, looks }: {
 
   return (
     <section class="chat" style={{ ...paletteStyle(look.palette), "--header-h": `${headerHeight}px` }}>
-      <PreviewSettings client={client} online={snapshot.status === "online"}>
-        <ChatHeader headerRef={header} {...{ look, looks, client, snapshot, browse }} />
-        <Thread {...{ client, snapshot, look, actions, target }} clearTarget={() => setTarget(null)} />
-        {selected.size ? <SelectionBar {...{ selected, client, snapshot }} close={deselect} /> :
-          <Composer client={client} reply={reply} clearReply={() => changeReply()} name={look.name} />}
-        {section && <ChatBrowser initial={section} {...{ client, snapshot }} name={look.name} jump={actions.jump} close={() => browse(null)} />}
-      </PreviewSettings>
+      <ChatHeader headerRef={header} {...{ look, client, snapshot, browse }} />
+      <Thread {...{ client, snapshot, look, actions, target }} clearTarget={() => setTarget(null)} />
+      {selected.size ? <SelectionBar {...{ selected, client, snapshot }} close={deselect} /> :
+        <Composer client={client} reply={reply} clearReply={() => changeReply()} name={look.name} />}
+      {section && <ChatBrowser initial={section} {...{ client, snapshot }} name={look.name} jump={actions.jump} close={() => browse(null)} />}
     </section>
   );
 }
@@ -135,14 +98,12 @@ function ChatHeader({
   headerRef,
   browse,
   look,
-  looks,
   client,
   snapshot,
 }: {
   headerRef: Ref<HTMLElement>;
   browse: (section: Section) => void;
-  look: DotLook;
-  looks: DotLook[];
+  look: WebAgent;
   client: GatewayClient;
   snapshot: GatewaySnapshot;
 }) {
@@ -199,7 +160,6 @@ function ChatHeader({
           </button>
           {menuOpen && (
             <div class="menu" role="menu">
-              <LinkPreviewToggle />
               {(["media", "links", "files", "pinned", "starred"] as const).map((section) =>
                 <button type="button" role="menuitem" key={section} class="menu-item" onClick={() => { setMenuOpen(false); browse(section); }}>
                   <Icon name={{ media: "image", links: "web", files: "read", pinned: "pin", starred: "star" }[section]} />
@@ -211,7 +171,7 @@ function ChatHeader({
                 role="menuitem"
                 class="menu-item is-danger"
                 onClick={() => {
-                  if (window.confirm(t.logoutConfirm(looks[0].name))) client.logout();
+                  if (window.confirm(t.logoutConfirm(look.name))) client.logout();
                 }}
               >
                 <Icon name="logout" size={16} />
@@ -221,41 +181,7 @@ function ChatHeader({
           )}
         </div>
       </div>
-      {looks.length > 1 && <DotSwitcher looks={looks} client={client} snapshot={snapshot} />}
     </header>
-  );
-}
-
-/**
- * Sélecteur des dots de l'agent : le principal puis ses sous-dots, chacun avec sa mascotte, une
- * pastille de non lus et un point quand il travaille. Sur l'app, on balaie la mascotte ; ici, on clique.
- */
-function DotSwitcher({ looks, client, snapshot }: { looks: DotLook[]; client: GatewayClient; snapshot: GatewaySnapshot }) {
-  return (
-    <nav class="dot-switcher" aria-label={t.dots}>
-      {looks.map((l) => {
-        const selected = l.chat === snapshot.activeChat;
-        const info = snapshot.chats[l.chat];
-        const unread = selected ? 0 : info?.unread ?? 0;
-        const busy = snapshot.status === "online" && (info?.activity ?? "idle") !== "idle";
-        return (
-          <button
-            key={l.chat}
-            type="button"
-            class={`dot-chip${selected ? " is-selected" : ""}`}
-            style={paletteStyle(l.palette)}
-            aria-current={selected ? "true" : undefined}
-            title={l.name}
-            onClick={() => client.selectChat(l.chat)}
-          >
-            <ClayDot species={l.species} palette={l.palette} accessory={l.accessory} mood={busy ? "thinking" : "idle"} size={26} shadow={false} />
-            <span class="dot-chip-name">{l.name}</span>
-            {busy && <span class="dot-chip-busy" aria-label={t.thinking} />}
-            {unread > 0 && <span class="dot-chip-unread">{unread > 99 ? "99+" : unread}</span>}
-          </button>
-        );
-      })}
-    </nav>
   );
 }
 
@@ -265,7 +191,7 @@ const STICK_PX = 80;
 const PREFETCH_PX = 400;
 
 function Thread({ client, snapshot, look, actions, target, clearTarget }: {
-  client: GatewayClient; snapshot: GatewaySnapshot; look: DotLook; actions: ChatActions;
+  client: GatewayClient; snapshot: GatewaySnapshot; look: WebAgent; actions: ChatActions;
   target: string | null; clearTarget: () => void;
 }) {
   const [missing, setMissing] = useState(false);
@@ -453,7 +379,6 @@ function Composer({ client, name, reply, clearReply }: {
 
   return (
     <div class="composer-zone">
-      <DraftPreview text={draft.text} />
       {draft.reply && <div class="compose-extra">
         <Icon name="reply" /><span>{draft.reply.quote}</span>
         <button class="bare" type="button" aria-label={a.cancelReply} onClick={clearReply}>

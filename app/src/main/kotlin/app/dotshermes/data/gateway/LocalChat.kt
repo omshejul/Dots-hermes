@@ -318,3 +318,10 @@ internal fun JSONObject.rows(name: String): List<JSONObject> {
     val rows = optJSONArray(name) ?: return emptyList()
     return List(rows.length()) { rows.getJSONObject(it) }
 }
+
+// Old outbox rows must fail in place. Dropping room metadata would redirect the text.
+internal fun Pending.isPrivateOwnerMessage(): Boolean = chat == MAIN_CHAT && runCatching {
+    val row = JSONObject(json)
+    row.opt("chat") == MAIN_CHAT && !row.has("speaker") &&
+        (!row.has("room") || row.optJSONArray("room")?.length() == 0)
+}.getOrDefault(false)

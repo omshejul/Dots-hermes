@@ -26,7 +26,6 @@ import app.dotshermes.data.model.ScreenState
 import app.dotshermes.data.model.Sender
 import app.dotshermes.data.model.SendFailure
 import app.dotshermes.data.model.SubDot
-import app.dotshermes.data.model.SubDotDraft
 import app.dotshermes.data.model.ToolCall
 import app.dotshermes.data.webpair.WebSession
 import app.dotshermes.data.webpair.WebTokenResult
@@ -177,16 +176,10 @@ class GatewayChatRepository(
     override val room: StateFlow<List<String>> = ofActive { it.room }
     override val speaker: StateFlow<String?> = ofActive { it.speaker }
 
-    override val chatActivity: StateFlow<Map<String, AgentActivity>> =
-        chats.map { all -> all.mapValues { it.value.activity } }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
-
     override val unread: StateFlow<Map<String, Int>> = receipts.counts
 
     private val _dots = MutableStateFlow<List<SubDot>>(emptyList())
     override val dots: StateFlow<List<SubDot>> = _dots.asStateFlow()
-
-    /** Création en cours : la conversation du nouveau dot s'ouvre dès que le gateway la confirme. */
-    @Volatile private var pendingDotRef: String? = null
 
     @Volatile private var foreground = true
     @Volatile private var consent: ChatConsent? = null
@@ -353,20 +346,6 @@ class GatewayChatRepository(
 
     // -- Conversations ------------------------------------------------------------------------------
 
-    /** Conversation demandée avant que la liste des dots soit connue (ouverture depuis une notification). */
-    @Volatile private var requestedChat: String? = null
-
-    override fun selectChat(chat: String) {
-        if (chat != MAIN_CHAT && _dots.value.none { it.id == chat }) {
-            requestedChat = chat
-            return
-        }
-        requestedChat = null
-        if (chat != MAIN_CHAT) browser.stop()
-        _activeChat.value = chat
-        requestFirstPage(chat)
-    }
-
     /** Première ouverture d'une conversation : sa page la plus récente. */
     private fun requestFirstPage(chat: String) {
         val data = chats.value[chat] ?: ChatData()
@@ -374,23 +353,6 @@ class GatewayChatRepository(
         val ws = socket ?: return
         updateChat(chat) { it.copy(loadingOlder = true) }
         ws.send(GatewayProtocol.historyPage(0, chat))
-    }
-
-    override fun setRoom(dots: List<String>) {
-        if (dots.isNotEmpty()) browser.stop()
-        val chat = _activeChat.value
-        val known = _dots.value.mapTo(HashSet()) { it.id }
-        updateChat(chat) { it.copy(room = dots.distinct().filter { id -> id in known && id != chat }) }
-    }
-
-    override fun createDot(draft: SubDotDraft) {
-        val ref = UUID.randomUUID().toString()
-        pendingDotRef = ref
-        socket?.send(GatewayProtocol.dotCreate(ref, draft))
-    }
-
-    override fun updateDot(id: String, draft: SubDotDraft) {
-        socket?.send(GatewayProtocol.dotUpdate(id, draft))
     }
 
     private val clearRequests = ConcurrentHashMap<String, CompletableDeferred<String>>()
@@ -461,10 +423,6 @@ class GatewayChatRepository(
 
     private fun forgotten(seq: Long?) = "$MAIN_CHAT:$seq" in receipts.hidden.value
 
-    override fun deleteDot(id: String) {
-        socket?.send(GatewayProtocol.dotDelete(id))
-    }
-
     // -- Envoi --------------------------------------------------------------------------------------
 
     override fun send(text: String, replyTo: String?) = enqueue(_activeChat.value, MessageContent.Text(text), replyTo = replyTo)
@@ -517,7 +475,7 @@ class GatewayChatRepository(
             try {
                 check(owner != null && config === owner && !retired)
                 check(privateTo == null || privateTo == owner)
-                check(chat == MAIN_CHAT || _dots.value.any { it.id == chat })
+                check(chat == MAIN_CHAT)
                 check(body !is MessageContent.Text || body.text.isNotBlank())
                 // The room may have changed while an import was being prepared.
                 check(room.isEmpty() || body is MessageContent.Text)
@@ -591,7 +549,7 @@ class GatewayChatRepository(
                 scheduleDelivery()
                 return@launch
             } ?: return@launch
-            if (item.chat != MAIN_CHAT && _dots.value.none { it.id == item.chat }) {
+            if (!item.isPrivateOwnerMessage()) {
                 disk.fail(item.client, SendFailure.Rejected)
                 flush()
                 return@launch
@@ -608,7 +566,6 @@ class GatewayChatRepository(
                 val sent = when (val body = message.content) {
                     is MessageContent.Text -> {
                         val frame = JSONObject(GatewayProtocol.message(item.client, body.text, item.chat, replyTo = message.replyTo))
-                        frame.put("room", JSONObject(item.json).optJSONArray("room"))
                         consent?.marker(item.client)?.let { frame.put("review_id", it) }
                         ws.send(frame.toString())
                     }
@@ -868,6 +825,10 @@ class GatewayChatRepository(
     private fun flushReactions(ws: WebSocket, disk: LocalChat) {
         val changes = disk.reactions()
         for (change in changes) {
+            if (change.chat != MAIN_CHAT) {
+                disk.acknowledged(change.client)
+                continue
+            }
             if (change.client in sentReactions) continue
             if (!ws.send(GatewayProtocol.reaction(change))) {
                 ws.cancel()
@@ -1365,13 +1326,6 @@ class GatewayChatRepository(
             "screen_idle" -> _screen.update { it.copy(live = false, idle = true) }
             "history_page" -> onHistoryPage(frame)
             "dots" -> onDots(GatewayProtocol.toDots(frame.optJSONArray("dots")))
-            "dot_created" -> if (frame.optString("ref") == pendingDotRef) {
-                pendingDotRef = null
-                val id = frame.optString("id")
-                // La liste arrive juste après : on prépare la conversation (vide, donc chargée) et on l'ouvre.
-                updateChat(id) { it.copy(loaded = true) }
-                _activeChat.value = id
-            }
             "profile_reminders" -> {
                 val items = frame.getJSONArray("items")
                 _scheduled.value = List(items.length()) { index ->
@@ -1431,11 +1385,6 @@ class GatewayChatRepository(
             }
             "forget_result" -> forgetRequests[frame.optString("ref")]?.complete(ForgetReply(
                 frame.optString("result"), GatewayProtocol.forgotten(frame, "seqs"), frame.optInt("count")))
-            "dot_deleted" -> {
-                val id = frame.optString("id")
-                if (_activeChat.value == id) _activeChat.value = MAIN_CHAT
-                chats.update { it - id }
-            }
             "takeover_done" -> updateWhere({ it.remoteId == frame.optString("id") }) { m ->
                 (m.content as? MessageContent.Takeover)?.let { m.copy(content = it.copy(pending = false)) } ?: m
             }
@@ -1488,12 +1437,6 @@ class GatewayChatRepository(
 
     private fun onDots(dots: List<SubDot>) {
         _dots.value = dots
-        val known = dots.mapTo(HashSet()) { it.id } + MAIN_CHAT
-        // Dot fermé ailleurs (autre appareil) : sa conversation disparaît aussi ici.
-        if (_activeChat.value !in known) _activeChat.value = MAIN_CHAT
-        // Un sous-dot fermé quitte aussi les salons où il était invité.
-        chats.update { all -> all.filterKeys { it in known }.mapValues { (_, data) -> data.copy(room = data.room.filter { it in known }) } }
-        requestedChat?.takeIf { it in known }?.let(::selectChat)
     }
 
     private fun emitReplyExpression(frame: JSONObject) {

@@ -47,11 +47,12 @@ fun routePush(agents: List<AgentLink>, remoteId: String?): AgentLink? {
 class AgentStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("agents", Context.MODE_PRIVATE)
 
-    private val _agents = MutableStateFlow(load(context))
+    // Keep retired pairings on disk with their original IDs. Never reopen or reuse their queues.
+    private val saved = load(context)
+    private val owner = TaskWidget.owner(saved)
+    private val archived = saved.filterNot { it == owner }
+    private val _agents = MutableStateFlow(listOfNotNull(owner))
     val agents: StateFlow<List<AgentLink>> = _agents.asStateFlow()
-
-    /** Dernier agent affiché, pour rouvrir l'app au même endroit. */
-    val lastActive: String? get() = prefs.getString(KEY_ACTIVE, null)?.takeIf { id -> _agents.value.any { it.id == id } }
 
     fun get(id: String): AgentLink? = _agents.value.firstOrNull { it.id == id }
 
@@ -59,7 +60,7 @@ class AgentStore(private val context: Context) {
     fun forPush(remoteId: String?): AgentLink? = routePush(_agents.value, remoteId)
 
     /** Identifiant d'un nouvel agent : le premier reprend celui de l'appairage historique. */
-    fun newId(): String = if (_agents.value.none { it.id == PRIMARY_ID }) PRIMARY_ID else "a-" + UUID.randomUUID().toString().take(8)
+    fun newId(): String = if (archived.none { it.id == PRIMARY_ID } && _agents.value.none { it.id == PRIMARY_ID }) PRIMARY_ID else "a-" + UUID.randomUUID().toString().take(8)
 
     fun upsert(link: AgentLink) = save { all ->
         if (all.find { it.id == link.id }?.config != link.config) {
@@ -81,12 +82,10 @@ class AgentStore(private val context: Context) {
         save { all -> all.filterNot { it.id == id } }
     }
 
-    fun setActive(id: String) = prefs.edit().putString(KEY_ACTIVE, id).apply()
-
     private fun save(transform: (List<AgentLink>) -> List<AgentLink>) {
         val previous = TaskWidget.owner(_agents.value)?.config
         _agents.update(transform)
-        prefs.edit().putString(KEY_LIST, encode(_agents.value)).apply()
+        prefs.edit().putString(KEY_LIST, encode(archived + _agents.value)).apply()
         if (previous != TaskWidget.owner(_agents.value)?.config) {
             TaskWidget.reset(context)
             app.dotshermes.device.MotionSignals.refresh(context)
@@ -127,6 +126,5 @@ class AgentStore(private val context: Context) {
         /** L'agent repris de l'appairage unique (ou le premier appairé) : apparence et caches historiques. */
         const val PRIMARY_ID = "main"
         private const val KEY_LIST = "list"
-        private const val KEY_ACTIVE = "active"
     }
 }

@@ -6,7 +6,6 @@ import app.dotshermes.data.model.CronAction
 import app.dotshermes.data.model.ScreenInput
 import app.dotshermes.data.model.ScreenState
 import app.dotshermes.data.model.SubDot
-import app.dotshermes.data.model.SubDotDraft
 import app.dotshermes.data.model.AgentProfile
 import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.ConnectionState
@@ -55,7 +54,6 @@ class RoutingChatRepository(
     override val hasOlder: StateFlow<Boolean> = follow(scope) { it.hasOlder }
     override val dots: StateFlow<List<SubDot>> = follow(scope) { it.dots }
     override val activeChat: StateFlow<String> = follow(scope) { it.activeChat }
-    override val chatActivity: StateFlow<Map<String, AgentActivity>> = follow(scope) { it.chatActivity }
     override val unread: StateFlow<Map<String, Int>> = follow(scope) { it.unread }
     override val room: StateFlow<List<String>> = follow(scope) { it.room }
     override val speaker: StateFlow<String?> = follow(scope) { it.speaker }
@@ -92,13 +90,8 @@ class RoutingChatRepository(
     override fun screenInput(input: ScreenInput) = active.value.screenInput(input)
     override fun refreshActivity() = active.value.refreshActivity()
     override fun loadOlder() = active.value.loadOlder()
-    override fun selectChat(chat: String) = active.value.selectChat(chat)
-    override fun setRoom(dots: List<String>) = active.value.setRoom(dots)
     override fun requestUsage(from: Instant, to: Instant) = active.value.requestUsage(from, to)
-    override fun createDot(draft: SubDotDraft) = active.value.createDot(draft)
-    override fun updateDot(id: String, draft: SubDotDraft) = active.value.updateDot(id, draft)
     override suspend fun clearMain(fresh: Boolean) = active.value.clearMain(fresh)
-    override fun deleteDot(id: String) = active.value.deleteDot(id)
     override fun cronAction(id: String, action: CronAction) = active.value.cronAction(id, action)
     override fun stopTurn() = active.value.stopTurn()
     override fun finishTakeover(messageId: String) = active.value.finishTakeover(messageId)

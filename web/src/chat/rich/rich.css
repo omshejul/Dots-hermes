@@ -107,43 +107,9 @@
 .md-code :is(.hljs-type, .hljs-title, .hljs-name, .hljs-built_in) { color: #155eb6; }
 .md-code :is(.hljs-string, .hljs-attr, .hljs-selector-class) { color: #137241; }
 .md-code :is(.hljs-number, .hljs-attribute, .hljs-variable) { color: #ad4513; }
-.link-card {
-  display: flex;
-  align-items: flex-start;
-  max-width: 100%;
-  background: var(--ink-raised);
-  color: var(--ink-primary);
-  border-radius: 12px;
-  margin-top: 8px;
-  font-size: 13px;
-  line-height: 17px;
-  overflow: hidden;
-}
-.link-card a {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  text-decoration: none;
-  color: inherit;
-  padding: 9px 0 9px 10px;
-}
-.link-card a > span { min-width: 0; overflow-wrap: anywhere; }
-.link-card small { display: block; color: #62626b; font-size: 12px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-.link-card strong, .link-card a > span > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.link-card strong { font-size: 14px; font-weight: 600; line-height: 19px; }
-.link-card a:hover strong { text-decoration: underline; }
-.link-card img { flex: none; width: 64px; height: 64px; border-radius: 8px; object-fit: cover; }
-.link-card button { display: grid; place-content: center; min-width: 32px; min-height: 32px; border: 0; background: transparent; }
-.link-card :focus-visible { outline-offset: -2px; }
-.draft-preview { max-width: 760px; margin-inline: auto; }
-.draft-preview .link-card { margin: 0 0 8px 48px; background: var(--ink-fill); }
-.draft-preview .link-card :is(strong, a > span > span) { -webkit-line-clamp: 1; }
 @media (max-width: 720px) {
   .row .md-preview:not(:modal) iframe { max-height: min(var(--mobile-height), 65dvh); }
   .row .md-code-bar button { min-height: 36px; }
-  .link-card img { width: 48px; height: 48px; }
 }
 @media (hover: none) {
   .row .md-original { position: static; opacity: 1; pointer-events: auto; color: inherit; background: transparent; box-shadow: none; padding: 7px 0 0; }

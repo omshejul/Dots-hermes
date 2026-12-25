@@ -35,7 +35,7 @@ class OfflineFixture : Application() {
     override fun onCreate() {
         super.onCreate()
         AppContainer.init(this)
-        val link = AgentLink("main","wss://127.0.0.1:1","fixture")
+        val link = AgentLink("main", app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL, "fixture")
         AgentStore(this).upsert(link)
         runBlocking(Dispatchers.IO) {
             LocalChat.open(this@OfflineFixture,link.id,link.config).record(welcome(1,previous()).put("reset",true))

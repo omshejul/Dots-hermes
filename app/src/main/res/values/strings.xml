@@ -114,18 +114,14 @@
     <string name="action_take_over">Take over</string>
 
     <!-- Statut de l'agent et de la connexion -->
-    <string name="status_online">Online</string>
     <string name="status_thinking">Thinking…</string>
     <string name="status_typing">Typing…</string>
     <string name="conn_offline">Offline</string>
     <string name="conn_reconnecting">Reconnecting…</string>
     <string name="conn_demo">Demo</string>
-    <string name="latency_ms">%1$d ms</string>
 
     <!-- Écran de connexion -->
     <string name="connect_tagline">A little space for your day. 🌷</string>
-    <string name="connect_gateway">Gateway</string>
-    <string name="connect_gateway_hint">wss://your-server/dots/ws</string>
     <string name="connect_token">Pairing key</string>
     <string name="connect_token_hint">Paste your key</string>
     <string name="connect_token_help">You only need this key once to connect your phone.</string>
@@ -135,11 +131,9 @@
 
     <!-- Conversation -->
     <string name="composer_placeholder">Message %1$s</string>
-    <string name="chat_start">Start of the conversation</string>
     <string name="chat_browsing">%1$s is browsing · Watch the screen</string>
     <string name="chat_file_too_big">File too large (20 MB max)</string>
     <string name="attach_photo">Photo</string>
-    <string name="attach_file">File</string>
     <string name="attach_camera">Camera</string>
     <string name="photo_preview">Photo</string>
     <string name="photo_caption">Add a caption</string>
@@ -160,8 +154,6 @@
     <string name="file_no_app">No app to open this file</string>
 
     <!-- Descriptions pour l'accessibilité -->
-    <string name="cd_my_dots">My dots</string>
-    <string name="cd_suggestions">Suggestions</string>
     <string name="cd_send">Send</string>
     <string name="dictation_start">Dictate a message</string>
     <string name="dictation_continue">Continue dictating</string>
@@ -179,13 +171,9 @@
     <string name="cd_send_voice">Send voice message</string>
     <string name="cd_pause">Pause</string>
     <string name="cd_play">Play</string>
-    <string name="cd_collapse">Collapse</string>
-    <string name="cd_expand">Show details</string>
-    <string name="cd_failed">Failed</string>
     <string name="cd_browser_screen">Browser screen</string>
     <string name="cd_send_enter">Send and press Enter</string>
     <string name="cd_erase">Delete</string>
-    <string name="cd_new_dot">New dot</string>
 
     <!-- Cartes de l'agent (tâche, feu vert, question, prise en main) -->
     <string name="task_done">Task completed</string>
@@ -270,26 +258,9 @@
     <!-- Réglages du dot principal -->
     <string name="settings_name">Name</string>
     <string name="settings_agent_name">Agent name</string>
-    <string name="settings_connection">Connection</string>
-    <string name="settings_latency">Latency</string>
-    <string name="settings_encryption">Encryption</string>
-    <string name="settings_source">Source</string>
-    <string name="settings_source_gateway">Menaka gateway (dots plugin)</string>
-    <string name="settings_source_demo">Demo data</string>
     <string name="settings_display">Display</string>
     <string name="settings_color">Color</string>
     <string name="settings_disconnect">Disconnect</string>
-    <!-- Plusieurs agents Menaka (un gateway, donc un profil Menaka, par agent) -->
-    <string name="agents_title">Agents</string>
-    <string name="agents_add_row">Add an agent</string>
-    <string name="agents_add_title">New agent</string>
-    <string name="agents_add_tagline">Another Menaka agent, with its own gateway.\nIts conversations, memory and tools stay separate.</string>
-    <string name="agents_add_cancel">Cancel</string>
-    <string name="agents_switch_to">Or open another agent:</string>
-    <string name="agents_remove">Remove this agent</string>
-    <string name="agents_add_hint">For a Menaka agent whose gateway is already installed (a separate Menaka profile, with its own memory, tools and keys). To split one agent\'s work, create a sub-dot from “My dots” instead.</string>
-    <string name="agents_busy">Working…</string>
-    <string name="cd_switch_agent">Switch agent</string>
     <string name="theme_auto">Auto</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
@@ -309,27 +280,8 @@
     <string name="color_sun">Sun</string>
     <string name="color_grape">Grape</string>
 
-    <!-- Sous-dots -->
-    <string name="dot_new">New</string>
     <string name="dot_kind_temporary">Temporary</string>
     <string name="dot_kind_permanent">Permanent</string>
-    <string name="dot_temporary_intro">For a specific mission, to close afterwards.</string>
-    <string name="dot_permanent_intro">A specialist that stays, with its own conversation.</string>
-    <string name="dot_type">Type</string>
-    <string name="dot_mission">Mission</string>
-    <string name="dot_specialty">Specialty</string>
-    <string name="dot_mission_hint">E.g.: compare three internet plans and tell me the best one</string>
-    <string name="dot_specialty_hint">E.g.: my accountant — invoices, expenses, VAT, deadlines</string>
-    <string name="dot_name_optional">Name (optional)</string>
-    <string name="dot_name_hint">E.g.: Accounting</string>
-    <string name="dot_create">Create the dot</string>
-    <string name="dot_save">Save</string>
-    <string name="dot_close_mission">Mission done: close this dot</string>
-    <string name="dot_delete">Delete this dot</string>
-    <string name="dot_close_title">Close %1$s?</string>
-    <string name="dot_this">this dot</string>
-    <string name="dot_close_text">Its conversation will be erased. What it did on your server stays in place, and your main dot is not affected.</string>
-    <string name="dot_close_confirm">Close the dot</string>
 
     <!-- Notifications -->
     <string name="notif_channel_name">Messages from Menaka</string>
@@ -406,55 +358,32 @@
         <item quantity="other">every %d days</item>
     </plurals>
 
-    <!-- Suggestions du bouton « + » -->
-    <string-array name="chat_suggestions">
-        <item>What did you do last night?</item>
-        <item>What\'s on my plate today?</item>
-        <item>Summarize my latest messages</item>
-        <item>Thanks Menaka!</item>
-    </string-array>
-    <!-- Salon de groupe -->
-    <string name="room_chip">Group room</string>
-    <string name="room_title">Group room</string>
-    <string name="room_explain">Pick the sub-dots to invite. They debate each of your messages for %1$d rounds, in this order, then %2$s concludes.</string>
-    <string name="room_no_dots">Create a sub-dot first: it can then join the discussion.</string>
-    <string name="room_open">Open the room</string>
-    <string name="room_update">Update the room</string>
-    <string name="room_close">Close the room</string>
-    <string name="room_bar_title">Room · %1$s</string>
-    <string name="room_bar_subtitle">%1$s concludes</string>
-    <string name="room_placeholder">Ask the room</string>
-    <string name="room_speaking">%1$s has the floor…</string>
-    <plurals name="room_limit">
-        <item quantity="one">Up to %1$d guest.</item>
-        <item quantity="other">Up to %1$d guests.</item>
-    </plurals>
     <!-- App web : appairage d'un navigateur par QR code (docs/appairage-web.md) -->
     <string name="web_section">Web app</string>
     <string name="web_connect_row">Connect a browser</string>
     <string name="web_sessions_row">Browser sessions</string>
     <string name="web_scan_title">Connect a browser</string>
-    <string name="web_scan_hint">Open the Dots web app on your computer and point the camera at the QR code it shows.</string>
+    <string name="web_scan_hint">Open the Menaka web app on your computer and point the camera at the QR code it shows.</string>
     <string name="web_camera_title">Scan the web app\'s QR code</string>
     <string name="web_camera_rationale">Menaka uses the camera here to read the QR code shown by the web app. Nothing is recorded or sent.</string>
     <string name="web_camera_blocked">Camera access is turned off for Menaka. Allow it in the app settings to scan the QR code.</string>
     <string name="web_camera_allow">Allow the camera</string>
     <string name="web_camera_settings">Open settings</string>
-    <string name="web_qr_not_pairing">This QR code doesn\'t come from the Dots web app.</string>
+    <string name="web_qr_not_pairing">This QR code doesn\'t come from the Menaka web app.</string>
     <string name="web_qr_unsupported">This QR code comes from a newer web app: update Menaka first.</string>
     <string name="web_qr_insecure">Refused: the web app must be served over https.</string>
     <string name="web_qr_malformed">Unreadable QR code. Reload the web app page and scan again.</string>
     <string name="web_confirm_title">Connect a browser on %1$s?</string>
-    <string name="web_confirm_agents">Agents shared with this browser</string>
+    <string name="web_confirm_agents">Browser access</string>
     <string name="web_confirm_offline">Offline: won\'t be shared</string>
-    <string name="web_confirm_none">No agent is connected right now: there is nothing to share.</string>
-    <string name="web_confirm_warning">Only scan a QR code shown on your own screen. That browser will be able to talk to these agents until you revoke it.</string>
+    <string name="web_confirm_none">Connect Menaka on your phone first.</string>
+    <string name="web_confirm_warning">Only scan a code on your own screen. This browser can read and send messages until you revoke access.</string>
     <string name="web_connect">Connect</string>
     <string name="web_working">Connecting the browser on %1$s…</string>
     <string name="web_success_title">Browser connected</string>
     <string name="web_success_text">%1$s can now be used from %2$s.</string>
     <string name="web_failed_title">Browser not connected</string>
-    <string name="web_error_nothing">No agent could be shared with this browser.</string>
+    <string name="web_error_nothing">Menaka could not connect this browser.</string>
     <string name="web_error_expired">This QR code has expired or was already used. Scan the new one shown by the web app.</string>
     <string name="web_error_invalid">The web app refused this QR code. Reload the page and scan again.</string>
     <string name="web_error_network">Couldn\'t reach %1$s. Check your connection and try again with a fresh QR code.</string>
@@ -469,7 +398,7 @@
     <string name="web_sessions_hint">Each browser has its own token, separate from this phone\'s. Revoking it closes its connection right away.</string>
     <string name="web_sessions_loading">Loading…</string>
     <string name="web_sessions_empty">No browser connected.</string>
-    <string name="web_sessions_offline">Agent offline: list unavailable.</string>
+    <string name="web_sessions_offline">Menaka is offline. Reconnect to see your browsers.</string>
     <string name="web_session_seen">seen %1$s</string>
     <string name="web_revoke">Revoke</string>
     <string name="web_revoke_title">Revoke this browser?</string>

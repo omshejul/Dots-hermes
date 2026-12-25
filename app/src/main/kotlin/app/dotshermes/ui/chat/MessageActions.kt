@@ -71,7 +71,7 @@ private val quickReactions = listOf("❤️", "👍", "👎", "😂", "😮", "�
 internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismiss: () -> Unit, onReact: (String) -> Unit,
                    onExport: ExportAttachment? = null,
                    onDelete: DeleteChoice? = null, onReport: (() -> Unit)? = null,
-                   onFollowUp: ((FollowUp) -> Unit)? = null, onReply: () -> Unit) {
+                   onFollowUp: ((FollowUp) -> Unit)? = null, onReply: (() -> Unit)?) {
     var confirming by remember(target) { mutableStateOf(false) }
     val tick = rememberChatTick()
     val context = LocalContext.current
@@ -205,7 +205,7 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
                             target.link?.let { url ->
                                 Action(stringResource(R.string.copy_link), Icons.Rounded.Link) { copy(url) }
                             }
-                            Action("Reply", Icons.AutoMirrored.Rounded.Reply) { close(onReply) }
+                            if (onReply != null) Action("Reply", Icons.AutoMirrored.Rounded.Reply) { close(onReply) }
                             target.expandCard?.let { expand ->
                                 Action(stringResource(R.string.html_fullscreen), Icons.Rounded.Fullscreen) { close(expand) }
                             }

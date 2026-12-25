@@ -19,10 +19,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
 import app.dotshermes.ui.theme.ThemeMode
-import app.dotshermes.ui.dots.DotEditor
-import app.dotshermes.ui.dots.DotsSheet
-import app.dotshermes.ui.dots.DotsCarousel
-import app.dotshermes.ui.dots.heroDots
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.key
 
@@ -65,7 +61,6 @@ import app.dotshermes.ui.screen.BrowserDialog
 import app.dotshermes.data.gateway.browserRequest
 import okhttp3.Request
 import app.dotshermes.ui.connect.ConnectScreen
-import app.dotshermes.ui.agents.AgentMenu
 import app.dotshermes.ui.webpair.WebPairScreen
 import app.dotshermes.ui.webpair.WebPairViewModel
 import app.dotshermes.ui.webpair.WebSessionsSheet
@@ -117,7 +112,6 @@ fun HermesApp(
 ) {
     val connection by viewModel.connection.collectAsStateWithLifecycle()
     val appearance by viewModel.appearance.collectAsStateWithLifecycle()
-    val profile by viewModel.profile.collectAsStateWithLifecycle()
     val chat by viewModel.chat.collectAsStateWithLifecycle()
     val recording = viewModel.recording.collectAsStateWithLifecycle()
     val recordingActive by remember(recording) { androidx.compose.runtime.derivedStateOf { recording.value != null } }
@@ -128,9 +122,7 @@ fun HermesApp(
     val usage by viewModel.usage.collectAsStateWithLifecycle()
     val turns by viewModel.turns.collectAsStateWithLifecycle()
     val liveTools by viewModel.liveTools.collectAsStateWithLifecycle()
-    val browsing by viewModel.browsing.collectAsStateWithLifecycle()
     var agentSheetOpen by rememberSaveable { mutableStateOf(false) }
-    var agentMenuOpen by rememberSaveable { mutableStateOf(false) }
     var activityOpen by rememberSaveable { mutableStateOf(false) }
     var screenOpen by rememberSaveable { mutableStateOf(false) }
     var screenTakeover by rememberSaveable { mutableStateOf(false) }
@@ -142,29 +134,20 @@ fun HermesApp(
         webPair.reset()
         webPairOpen = true
     }
-    val look by viewModel.activeLook.collectAsStateWithLifecycle()
-    val dots by viewModel.dots.collectAsStateWithLifecycle()
     val activeChat by viewModel.activeChat.collectAsStateWithLifecycle()
     var placeInput by rememberSaveable { mutableStateOf<String?>(null) }
-    val chatActivity by viewModel.chatActivity.collectAsStateWithLifecycle()
     val unread by viewModel.unread.collectAsStateWithLifecycle()
-    val agentList by viewModel.agentList.collectAsStateWithLifecycle()
     val activeAgent by viewModel.activeAgent.collectAsStateWithLifecycle()
     val addingAgent by viewModel.addingAgent.collectAsStateWithLifecycle()
     val requested by app.dotshermes.push.Notifications.requestedChat.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(requested) {
         if (requested != null) {
             agentSheetOpen = false
-            agentMenuOpen = false
             activityOpen = false
             screenOpen = false
         }
     }
-    val otherAgentsUnread by viewModel.otherAgentsUnread.collectAsStateWithLifecycle()
     val demo = (connection as? ConnectionState.Connected)?.demo == true
-    var creatingDot by rememberSaveable { mutableStateOf(false) }
-    // Apparence saisie dans l'éditeur d'un sous-dot (ou du nouveau) : le carrousel l'affiche en direct.
-    var editPreview by remember { mutableStateOf<DotAppearance?>(null) }
 
     val updater = AppContainer.updater
     val updateState by updater.state.collectAsStateWithLifecycle()
@@ -179,7 +162,7 @@ fun HermesApp(
         if (link != null && !demo) app.dotshermes.device.PhoneHistory.observe(context, link.id)
         onPauseOrDispose { }
     }
-    val supportLink = link?.takeIf { showChat && !demo && activeChat == MAIN_CHAT && chat.room.isEmpty() }
+    val supportLink = link?.takeIf { showChat && !demo && activeChat == MAIN_CHAT }
     // Bind the viewer to this agent and page. Never restore control from saved UI state.
     val browser = remember(supportLink) { supportLink?.let { AppContainer.agents.repo(it.id).browser } }
     val browserPage = browser?.page?.collectAsStateWithLifecycle()?.value
@@ -188,7 +171,7 @@ fun HermesApp(
         { activityOpen = false; liveOpen = true }
     } else null
     val openTab: (suspend () -> Request?)? = when {
-        demo && activeChat == MAIN_CHAT && chat.room.isEmpty() -> demoBrowser
+        demo && activeChat == MAIN_CHAT -> demoBrowser
         supportLink?.remoteId != null -> ({ browserRequest(supportLink) })
         else -> null
     }
@@ -211,7 +194,7 @@ fun HermesApp(
             DeviceAccess(context, link.id).needsReview())
     }
     val showSetup = (needsSetup || review) && allowDeviceSetup && !demo && !addingAgent && !recordingActive &&
-        !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen && !viewing && !webPairOpen &&
+        !agentSheetOpen && !activityOpen && !screenOpen && !viewing && !webPairOpen &&
         !webSessionsOpen && placeInput == null
     val showUpdate = !viewing && !showSetup && updateState.shouldPrompt(deferredVersion, recordingActive)
     // Retour des réglages « sources inconnues » : si l'accord est donné, l'installation reprend seule.
@@ -231,8 +214,7 @@ fun HermesApp(
         screenOpen || viewing -> "live_screen"
         activityOpen -> "activity"
         webSessionsOpen -> "web_sessions"
-        agentSheetOpen -> if (creatingDot || look.subDot != null) "dot_editor" else "agent_settings"
-        agentMenuOpen -> "agent_menu"
+        agentSheetOpen -> "agent_settings"
         !showChat -> "connect"
         demo -> "demo_chat"
         else -> "chat"
@@ -245,15 +227,14 @@ fun HermesApp(
         ThemeMode.Dark -> true
     }
     SystemBarsFor(dark)
-    // La conversation affichée donne sa couleur à toute l'interface : on sait toujours à quel dot on parle.
-    DotsTheme(look.appearance.palette, dark) {
+    DotsTheme(appearance.palette, dark) {
         AnimatedContent(
             targetState = showChat,
             transitionSpec = { (fadeIn(tween(450)) + scaleIn(tween(450), initialScale = 0.97f)) togetherWith fadeOut(tween(200)) },
             label = "root",
         ) { inChat ->
             if (inChat) {
-                val uncovered = !agentSheetOpen && !agentMenuOpen && !activityOpen && !screenOpen && !viewing &&
+                val uncovered = !agentSheetOpen && !activityOpen && !screenOpen && !viewing &&
                     !webPairOpen && !webSessionsOpen && placeInput == null && !showUpdate && !showSetup
                 ChatScreen(
                     onReport = if (supportLink == null) null else ({ selectedMessage = it; supportOpen = true }),
@@ -266,7 +247,7 @@ fun HermesApp(
                     onUpdate = onUpdate,
                     state = chat,
                     connection = connection as? ConnectionState.Connected,
-                    appearance = look.appearance,
+                    appearance = appearance,
                     onSend = viewModel::send,
                     onQueue = { text, visibleReview, replyTo, dismissPreview, complete ->
                         if (replyTo == null && !demo && (connection as? ConnectionState.Connected)?.online != true && activeChat == app.dotshermes.data.model.MAIN_CHAT &&
@@ -287,25 +268,15 @@ fun HermesApp(
                     onApproval = viewModel::answerApproval,
                     onClarify = viewModel::answerClarify,
                     onOpenAgent = { agentSheetOpen = true },
-                    onOpenActivity = { activityOpen = true },
-                    onOpenScreen = { screenOpen = true },
-                    screen = screen,
-                    browsing = browsing,
                     onWatchBrowser = watchBrowser,
                     onOpenBrowser = watchBrowser ?: if (openTab != null) ({ manualOpen = true }) else null,
                     onLoadOlder = viewModel::loadOlder,
-                    otherUnread = unread.filterKeys { it != activeChat }.values.sum(),
-                    onOpenAgents = if (!demo && agentList.size > 1) ({ agentMenuOpen = true }) else null,
-                    otherAgentsUnread = otherAgentsUnread,
-                    heroDots = emptyList(),
                     activeChat = activeChat,
-                    onSwitchDot = viewModel::selectChat,
                     onTakeover = {
                         screenTakeover = true
                         screenOpen = true
                     },
                     onSendFile = viewModel::sendAttachment,
-                    onSetRoom = viewModel::setRoom,
                     attachments = AttachmentControls(load = viewModel::attachmentFile, open = viewModel::openAttachment,
                         historyAgent = supportLink?.id),
                     voice = VoiceControls(
@@ -323,12 +294,9 @@ fun HermesApp(
                     ConnectScreen(
                         connection = connection,
                         appearance = appearance,
-                        initialUrl = remember(activeAgent, addingAgent) { viewModel.gatewayUrlHint() },
                         onConnect = viewModel::connect,
                         adding = addingAgent,
                         onCancelAdd = viewModel::cancelAddAgent,
-                        otherAgents = agentList.filter { it.id != activeAgent && it.connection is ConnectionState.Connected },
-                        onSelectAgent = viewModel::selectAgent,
                     )
                 }
             }
@@ -370,7 +338,7 @@ fun HermesApp(
             if (request.agent == activeAgent && activeChat == app.dotshermes.data.model.MAIN_CHAT &&
                 (connection as? ConnectionState.Connected)?.online == true && !demo && !addingAgent &&
                 !agentSheetOpen && !activityOpen && !screenOpen && !viewing && !showSetup && !showUpdate &&
-                screenshot == null && remotePlace == null && !agentMenuOpen && !webPairOpen && !webSessionsOpen) {
+                screenshot == null && remotePlace == null && !webPairOpen && !webSessionsOpen) {
                 key(request) { app.dotshermes.device.DraftPrompt(request) }
             } else LaunchedEffect(request) { request.cancel() }
         }
@@ -437,70 +405,32 @@ fun HermesApp(
         }
 
         if (agentSheetOpen) {
-            DotsSheet(
-                onDismiss = {
-                    agentSheetOpen = false
-                    creatingDot = false
-                    editPreview = null
-                },
-                strip = {
-                    // Les sous-dots demandent le gateway : pas de bande en démo.
-                    if (creatingDot || look.subDot != null) DotsCarousel(
-                        main = appearance, dots = dots, activeChat = activeChat, creating = creatingDot,
-                        preview = editPreview.takeIf { creatingDot || look.subDot != null },
-                        activities = chatActivity, unread = unread,
-                        showSubDots = false,
-                        onSelect = { chat ->
-                            creatingDot = false
-                            editPreview = null
-                            viewModel.selectChat(chat)
-                        },
-                        onCreate = {
-                            editPreview = null
-                            creatingDot = true
-                        },
-                    )
-                },
-            ) {
-                val sub = look.subDot
-                when {
-                    // La clé repart de zéro à chaque dot : le formulaire ne garde pas la saisie d'un autre.
-                    creatingDot -> key("new-dot") {
-                        DotEditor(existing = null, theme = appearance, onSave = { draft ->
-                            viewModel.createDot(draft)
-                            creatingDot = false
-                            editPreview = null
-                        }, onDelete = null, onPreview = { editPreview = it })
-                    }
-                    sub != null -> key(sub.id) {
-                        DotEditor(existing = sub, theme = appearance, onSave = { draft -> viewModel.updateDot(sub.id, draft) },
-                            onDelete = { viewModel.deleteDot(sub.id) }, onPreview = { editPreview = it })
-                    }
-                    else -> AgentSettings(
-                        onMemories = if (supportLink == null) null else ({ memoriesOpen = true }),
-                        onSecrets = if (supportLink?.url == BuildConfig.DEFAULT_GATEWAY_URL) ({ secretsOpen = true }) else null,
-                        onSupportOutbox = { outboxOpen = true },
-                        outboxCount = outbox.size,
-                        onRequestChange = if (supportLink == null) null else ({ selectedMessage = null; supportOpen = true }),
-                        agentId = activeAgent.orEmpty(),
-                        scheduled = AppContainer.agents.activeRepo.collectAsStateWithLifecycle().value.scheduled.collectAsStateWithLifecycle().value,
-                        profile = profile,
-                        connection = connection,
-                        appearance = appearance,
-                        onName = viewModel::setAgentName,
-                        onTheme = viewModel::setTheme,
-                        onOpenActivity = { agentSheetOpen = false; activityOpen = true },
-                        onPalette = viewModel::setPalette,
-                        onDoodles = viewModel::setDoodles,
-                        appVersion = updater.currentVersion,
-                        updateStatus = updateStatusText(updateState, updater.enabled),
-                        onUpdateRow = onUpdate,
-                        onDisconnect = {
-                            agentSheetOpen = false
-                            viewModel.disconnect()
-                        },
-                    )
-                }
+            app.dotshermes.ui.agent.SettingsSheet(onDismiss = { agentSheetOpen = false }) {
+                AgentSettings(
+                    onConnectBrowser = if (supportLink == null) null else ({ agentSheetOpen = false; openWebPair() }),
+                    onBrowserSessions = if (supportLink == null) null else ({ agentSheetOpen = false; webSessionsOpen = true }),
+                    onMemories = if (supportLink == null) null else ({ memoriesOpen = true }),
+                    onSecrets = if (supportLink?.url == BuildConfig.DEFAULT_GATEWAY_URL) ({ secretsOpen = true }) else null,
+                    onSupportOutbox = { outboxOpen = true },
+                    outboxCount = outbox.size,
+                    onRequestChange = if (supportLink == null) null else ({ selectedMessage = null; supportOpen = true }),
+                    agentId = activeAgent.orEmpty(),
+                    scheduled = AppContainer.agents.activeRepo.collectAsStateWithLifecycle().value.scheduled.collectAsStateWithLifecycle().value,
+                    connection = connection,
+                    appearance = appearance,
+                    onName = viewModel::setAgentName,
+                    onTheme = viewModel::setTheme,
+                    onOpenActivity = { agentSheetOpen = false; activityOpen = true },
+                    onPalette = viewModel::setPalette,
+                    onDoodles = viewModel::setDoodles,
+                    appVersion = updater.currentVersion,
+                    updateStatus = updateStatusText(updateState, updater.enabled),
+                    onUpdateRow = onUpdate,
+                    onDisconnect = {
+                        agentSheetOpen = false
+                        viewModel.disconnect()
+                    },
+                )
             }
         }
         if (agentSheetOpen && memoriesOpen && supportLink != null) {
@@ -512,7 +442,7 @@ fun HermesApp(
         }
         val secret by app.dotshermes.device.SecretPrompt.pending.collectAsStateWithLifecycle()
         val prompt = secret
-        val canEnter = supportLink != null && !addingAgent && !recordingActive && !agentMenuOpen &&
+        val canEnter = supportLink != null && !addingAgent && !recordingActive &&
             !supportOpen && !activityOpen && !screenOpen && !viewing && !showSetup && !showUpdate &&
             screenshot == null && remotePlace == null && draft == null && !webPairOpen && !webSessionsOpen
         if (prompt != null && (!canEnter || agentSheetOpen || secretsOpen || prompt.agent != activeAgent || !prompt.current())) {
@@ -539,24 +469,6 @@ fun HermesApp(
                 supportOpen = false
                 selectedMessage = null
             }) { comment -> sendSupport(context, supportLink, target, comment) }
-        }
-        if (agentMenuOpen) {
-            AgentMenu(
-                agents = agentList, activeId = activeAgent,
-                onSelect = { id ->
-                    agentMenuOpen = false
-                    viewModel.selectAgent(id)
-                },
-                onAdd = {
-                    agentMenuOpen = false
-                    viewModel.addAgent()
-                },
-                onDismiss = { agentMenuOpen = false },
-                onConnectBrowser = {
-                    agentMenuOpen = false
-                    openWebPair()
-                },
-            )
         }
         if (webSessionsOpen) {
             WebSessionsSheet(

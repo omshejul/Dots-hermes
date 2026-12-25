@@ -152,7 +152,7 @@ internal fun MessageRow(
 ) {
     val message = row.message
     val fromUser = message.sender == Sender.User
-    val latestBody by rememberUpdatedState(message.takeIf {
+    val latestBody by rememberUpdatedState(message.takeUnless { it.historicalRoom }?.takeIf {
         it.content is MessageContent.Text || it.content is MessageContent.Voice ||
             it.content is MessageContent.File || it.content is MessageContent.AudioCall
     })
@@ -258,7 +258,7 @@ internal fun MessageRow(
                         translationX = displacement() - (timeReveal.offset - rightGap).coerceAtLeast(0f)
                     }
                 }
-            }.padding(top = if ((row.groupedWithPrev || row.afterTools) && speakerLook == null) 4.dp else 12.dp),
+            }.padding(top = if (row.groupedWithPrev && speakerLook == null) 4.dp else 12.dp),
             horizontalAlignment = if (fromUser) Alignment.End else Alignment.Start,
         ) {
             speakerLook?.let { SpeakerHeader(it) }
@@ -594,11 +594,9 @@ private fun ReactionBadge(emojis: List<String>) {
     }
 }
 
-/** Les trois points qui rebondissent pendant que l'agent écrit ; en salon, sous la mascotte de [speaker] qui parle. */
 @Composable
-fun TypingBubble(speaker: DotAppearance? = null) {
+fun TypingBubble() {
     Column(Modifier.padding(top = 12.dp)) {
-        speaker?.let { SpeakerHeader(it, talking = true) }
         TypingDots()
     }
 }

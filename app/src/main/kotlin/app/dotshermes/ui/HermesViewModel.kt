@@ -4,19 +4,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.dotshermes.BuildConfig
 import app.dotshermes.data.AgentRegistry
-import app.dotshermes.data.AgentSummary
 import app.dotshermes.data.RoutingChatRepository
 import app.dotshermes.data.AgentStore
 import app.dotshermes.data.model.AgentActivity
-import app.dotshermes.data.model.AgentProfile
 import app.dotshermes.data.model.ConnectionState
 import app.dotshermes.data.model.GatewayConfig
 import app.dotshermes.data.model.MessageContent
-import app.dotshermes.data.model.ToolState
-import app.dotshermes.data.model.SubDot
-import app.dotshermes.data.model.SubDotDraft
 import app.dotshermes.ui.dots.appearance
-import app.dotshermes.ui.dots.orderedDots
 import app.dotshermes.ui.chat.ChatRow
 import app.dotshermes.ui.chat.isCommandProgress
 import app.dotshermes.ui.chat.buildChatRows
@@ -40,7 +34,6 @@ import app.dotshermes.data.model.ToolCall
 import app.dotshermes.ui.activity.TurnSummary
 import app.dotshermes.ui.activity.summarizeTurns
 import app.dotshermes.ui.activity.currentTurnTools
-import app.dotshermes.ui.activity.isBrowsingNow
 import kotlinx.coroutines.flow.map
 import java.io.File
 import app.dotshermes.voice.Playback
@@ -48,26 +41,14 @@ import app.dotshermes.voice.RecordingState
 import app.dotshermes.voice.VoicePlayer
 import app.dotshermes.voice.VoiceRecorder
 
-/** Le dot dont la conversation est affichée : le principal, ou un sous-dot avec son apparence à lui. */
-data class ActiveLook(val appearance: DotAppearance, val subDot: SubDot?)
-
 data class ChatUiState(
     val agentName: String = "Menaka",
     val activity: AgentActivity = AgentActivity.Idle,
     val rows: List<ChatRow> = emptyList(),
     val messageCount: Int = 0,
-    /** Salon de groupe : les sous-dots invités dans cette conversation (vide : conversation normale). */
-    val room: List<SubDot> = emptyList(),
-    /** Ceux qu'on peut inviter : tous les sous-dots, sauf celui dont c'est la conversation. */
-    val roomCandidates: List<SubDot> = emptyList(),
     /** Apparence de chaque sous-dot, pour la mascotte au-dessus de ses bulles. */
     val speakerLooks: Map<String, DotAppearance> = emptyMap(),
-    /** Salon en plein débat : le sous-dot qui a la parole, annoncé par l'en-tête (« Pebble a la parole »). */
-    val speakingName: String? = null,
 )
-
-/** Le salon de la conversation affichée, tel que le dépôt le décrit, avant mise en forme. */
-private data class RoomInfo(val invited: List<SubDot>, val candidates: List<SubDot>, val speaker: String?, val looks: Map<String, DotAppearance>)
 
 private val DoneWords = listOf("fait", "done", "finished")
 
@@ -94,116 +75,45 @@ class HermesViewModel(
         currentTurnTools(messages, tools, busy = activity != AgentActivity.Idle)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /** Pastille « navigue » : seulement si le tour en cours est sur le navigateur, pas parce qu'une image d'avant existe. */
-    val browsing: StateFlow<Boolean> = liveTools.map(::isBrowsingNow)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
-
     val recording: StateFlow<RecordingState?> = recorder.state
     val playback: StateFlow<Playback> = player.state
 
     init {
-        // Agents mémorisés : chacun se reconnecte au lancement, en parallèle.
-        agents.connectAll()
+        agents.connectSaved()
     }
 
     val connection: StateFlow<ConnectionState> = repository.connection
-    val profile: StateFlow<AgentProfile> = repository.profile
-    /** Apparence de l'agent affiché (son dot principal) ; le thème est commun à tous. */
     val appearance: StateFlow<DotAppearance> = agents.activeAppearance
 
-    // -- Agents ----------------------------------------------------------------------------------
-
-    /** Les agents appairés, pour le sélecteur (affiché à partir de deux). */
-    val agentList: StateFlow<List<AgentSummary>> = agents.summaries
     val activeAgent: StateFlow<String?> = agents.activeId
-    /** Un agent est en cours d'ajout : l'écran d'appairage propose d'annuler. */
+    /** First pairing may be cancelled while the gateway responds. */
     val addingAgent: StateFlow<Boolean> = agents.pending.map { it != null }
         .stateIn(viewModelScope, SharingStarted.Eagerly, agents.pending.value != null)
 
-    /** Non-lus des autres agents : la pastille de l'en-tête les compte avec ceux des sous-dots. */
-    val otherAgentsUnread: StateFlow<Int> = combine(agents.summaries, agents.activeId) { all, active ->
-        all.filter { it.id != active }.sumOf { it.unread }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
-
-    /**
-     * Adresse proposée sur l'écran d'appairage : celle de l'agent affiché ; pour un agent de plus,
-     * celle de l'agent d'avant (souvent le même domaine, une autre route) ; sinon le serveur par défaut.
-     */
-    fun gatewayUrlHint(): String {
-        val links = agents.store.agents.value
-        return agents.activeId.value?.let(agents.store::get)?.url
-            ?: links.lastOrNull()?.url
-            ?: DEFAULT_GATEWAY_URL
-    }
-
-    fun selectAgent(id: String) = agents.select(id)
-
-    fun addAgent() {
-        repository.leaveDemo()
-        agents.beginAdd()
-    }
-
     fun cancelAddAgent() = agents.cancelAdd()
 
-    val dots: StateFlow<List<SubDot>> = repository.dots
     val activeChat: StateFlow<String> = repository.activeChat
-    val chatActivity: StateFlow<Map<String, AgentActivity>> = repository.chatActivity
     val unread: StateFlow<Map<String, Int>> = repository.unread
 
-    val activeLook: StateFlow<ActiveLook> =
-        combine(appearance, repository.dots, repository.activeChat) { main, dots, chat ->
-            val dot = dots.firstOrNull { it.id == chat }
-            ActiveLook(dot?.appearance(main) ?: main, dot)
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, ActiveLook(appearance.value, null))
-
-    private val roomInfo = combine(repository.room, repository.speaker, repository.dots, repository.activeChat, appearance) { invited, speaker, dots, chat, main ->
-        val byId = dots.associateBy { it.id }
-        RoomInfo(
-            invited = invited.mapNotNull(byId::get),
-            candidates = orderedDots(dots).filter { it.id != chat },
-            speaker = speaker,
-            looks = dots.associate { it.id to it.appearance(main) },
-        )
-    }
-
-    private val thread = combine(repository.messages, repository.tools, repository.hasOlder) { messages, tools, hasOlder -> Triple(messages, tools, hasOlder) }
-
     val chat: StateFlow<ChatUiState> =
-        combine(activeLook, thread, repository.activity, roomInfo) { look, (messages, tools, hasOlder), activity, room ->
-            val appearance = look.appearance
-            // Keep technical activity in the separate activity view, including outside Zen.
-            val privateChat = look.subDot == null && activeAgent.value?.let(agents.store::get)?.url == DEFAULT_GATEWAY_URL
-            val hideTools = appearance.zenMode || privateChat
+        combine(appearance, repository.messages, repository.hasOlder, repository.activity, repository.dots) {
+                look, messages, hasOlder, activity, dots ->
             val visibleMessages = messages.filterNot {
                 (it.sender == app.dotshermes.data.model.Sender.Agent && (it.content as? app.dotshermes.data.model.MessageContent.Text)?.text?.trim() ==
                     "Codex thread could not be resumed; starting a new one.") ||
-                    (hideTools && it.isCommandProgress())
+                    it.isCommandProgress()
             }
-            val visibleTools = if (hideTools) emptyList() else tools
-            val running = visibleTools.lastOrNull { it.state == ToolState.Running }
-            val shown = if (hideTools && activity is AgentActivity.Working) AgentActivity.Thinking
-                else if (running != null && activity != AgentActivity.Typing) AgentActivity.Working("${running.label}…") else activity
             ChatUiState(
-                agentName = appearance.displayName,
-                activity = shown,
-                rows = buildChatRows(visibleMessages, activity, tools = visibleTools, hasOlder = hasOlder, speaker = room.speaker, zenMode = appearance.zenMode),
+                agentName = look.displayName,
+                activity = if (activity is AgentActivity.Working) AgentActivity.Thinking else activity,
+                rows = buildChatRows(visibleMessages, activity, hasOlder = hasOlder),
                 messageCount = messages.size,
-                room = room.invited,
-                roomCandidates = room.candidates,
-                speakerLooks = room.looks,
-                speakingName = room.speaker?.takeIf { activity != AgentActivity.Idle }?.let { id -> room.looks[id]?.displayName },
+                speakerLooks = dots.associate { it.id to it.appearance(look) },
             )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
 
-    /** Salon de groupe de la conversation affichée : ces sous-dots débattront de chaque message (vide : fermé). */
-    fun setRoom(dots: List<String>) = repository.setRoom(dots)
-
-    /**
-     * Appairage depuis l'écran de connexion : la démo ; un agent de plus (ou le premier) ; ou un
-     * nouvel appairage de l'agent affiché (jeton changé), qui garde ses conversations et ses réglages.
-     */
-    fun connect(url: String, token: String) {
-        val config = GatewayConfig(url.trim(), token.trim())
+    fun connect(token: String) {
+        val config = GatewayConfig(BuildConfig.DEFAULT_GATEWAY_URL, token.trim())
         viewModelScope.launch {
             if (config.isDemo) {
                 repository.connect(config)
@@ -216,10 +126,6 @@ class HermesViewModel(
         }
     }
 
-    /**
-     * Déconnexion volontaire : on quitte la démo, ou on oublie l'agent affiché (jeton, apparence) pour
-     * ne pas s'y reconnecter au lancement. Les autres agents ne sont pas touchés ; le suivant s'affiche.
-     */
     fun disconnect() {
         if (repository.isDemo) {
             repository.leaveDemo()
@@ -308,14 +214,6 @@ class HermesViewModel(
 
     fun loadOlder() = repository.loadOlder()
 
-    fun selectChat(chat: String) = repository.selectChat(chat)
-
-    fun createDot(draft: SubDotDraft) = repository.createDot(draft)
-
-    fun updateDot(id: String, draft: SubDotDraft) = repository.updateDot(id, draft)
-
-    fun deleteDot(id: String) = repository.deleteDot(id)
-
     override fun onCleared() {
         player.stop()
     }
@@ -335,9 +233,4 @@ class HermesViewModel(
     fun setAgentName(name: String) = activeStore.setName(name)
 
     fun setTheme(theme: ThemeMode) = agents.theme.setTheme(theme)
-
-    private companion object {
-        /** Fixée à la construction (variable DEFAULT_GATEWAY_URL) ; vide par défaut. */
-        val DEFAULT_GATEWAY_URL: String = BuildConfig.DEFAULT_GATEWAY_URL
-    }
 }

@@ -72,7 +72,7 @@ internal fun List<ChatRow>.withUnread(ids: Set<Long>): UnreadRows {
     val first = ids.minOrNull() ?: return UnreadRows(this)
     val oldest = lastOrNull { it is ChatRow.Bubble && it.message.seq != null } as? ChatRow.Bubble
     val before = oldest?.message?.seq
-    if (before != null && first < before && (lastOrNull() as? ChatRow.Older)?.hasMore == true)
+    if (before != null && first < before && lastOrNull() is ChatRow.Older)
         return UnreadRows(this, loadBefore = before)
 
     val index = indexOfLast { it is ChatRow.Bubble && it.message.sender == Sender.Agent && it.message.seq in ids }
@@ -81,7 +81,7 @@ internal fun List<ChatRow>.withUnread(ids: Set<Long>): UnreadRows {
     val count = count { it is ChatRow.Bubble && it.message.sender == Sender.Agent && it.message.seq in ids }
     val marker = ChatRow.Unread(requireNotNull(start.message.seq), count)
     val rows = toMutableList()
-    rows[index] = start.copy(groupedWithPrev = false, afterTools = false)
+    rows[index] = start.copy(groupedWithPrev = false)
     (getOrNull(index + 1) as? ChatRow.Bubble)?.let { rows[index + 1] = it.copy(groupedWithNext = false) }
     rows.add(index + 1, marker)
     return UnreadRows(rows, marker, index + 1)

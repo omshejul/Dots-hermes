@@ -25,9 +25,9 @@ export function MessageRow({
   const tight = row.groupedWithPrev || row.afterTools;
   let body;
   if (message.type === "approval") {
-    body = <ApprovalCard message={message} online={online} onAnswer={(ok) => client.answerApproval(message.key, ok)} />;
+    body = <ApprovalCard message={message} online={online && !message.group} onAnswer={(ok) => client.answerApproval(message.key, ok)} />;
   } else if (message.type === "clarify") {
-    body = <ClarifyCard message={message} online={online} onAnswer={(r) => client.answerClarify(message.key, r)} />;
+    body = <ClarifyCard message={message} online={online && !message.group} onAnswer={(r) => client.answerClarify(message.key, r)} />;
   } else if (message.kind === "takeover") {
     body = <TakeoverCard message={message} />;
   } else if (message.kind === "file") {
@@ -39,6 +39,7 @@ export function MessageRow({
   }
   return (
     <div class={`row ${fromUser ? "is-user" : "is-agent"}${tight ? " is-tight" : ""}`}>
+      {message.group && <div class="receipt">{t.group}{message.speaker && ` · ${message.speaker}`}</div>}
       {body}
       {!fromUser && message.final && message.edited && <div class="receipt">{t.edited}</div>}
       {row.showReceipt && !message.uploadFailed && <div class="receipt">{receiptLabel(message)}</div>}

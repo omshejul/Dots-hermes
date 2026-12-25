@@ -16,6 +16,17 @@ import java.time.Instant
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class LocalChatTest {
+    @Test fun onlyUnambiguousPrivateOutboxRowsCanLeaveThePhone() {
+        fun allowed(chat: String, json: String) = ChatDatabase.Pending("fixture", chat, "id", json).isPrivateOwnerMessage()
+        assertTrue(allowed(MAIN_CHAT, """{"chat":"owner","room":[]}"""))
+        assertTrue(allowed(MAIN_CHAT, """{"chat":"owner"}"""))
+        assertFalse(allowed("other", """{"chat":"owner"}"""))
+        assertFalse(allowed(MAIN_CHAT, """{"chat":"other"}"""))
+        assertFalse(allowed(MAIN_CHAT, """{"chat":"owner","room":["guest"]}"""))
+        assertFalse(allowed(MAIN_CHAT, """{"chat":"owner","room":"guest"}"""))
+        assertFalse(allowed(MAIN_CHAT, """{"chat":"owner","speaker":"guest"}"""))
+    }
+
     private val app get() = RuntimeEnvironment.getApplication()
     private val link = GatewayConfig("wss://localhost", "test")
     private fun db() = Room.databaseBuilder(app, ChatDatabase::class.java, "test-chat.db")

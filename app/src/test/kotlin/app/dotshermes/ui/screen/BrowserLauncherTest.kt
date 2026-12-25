@@ -21,15 +21,15 @@ import org.robolectric.annotation.GraphicsMode
 class BrowserLauncherTest {
     @get:Rule val ui = createComposeRule()
 
-    @Test fun bothMenusOpenAndCancelWithoutSendingOrConnecting() {
-        var zen by mutableStateOf(true)
+    @Test fun bothThemesOpenAndCancelWithoutSendingOrConnecting() {
+        var dark by mutableStateOf(true)
         var expanded by mutableStateOf(true)
         var browser by mutableStateOf(false)
         var requests = 0
         ui.setContent {
-            DotsTheme(DotAppearance().palette, dark = zen) {
-                ComposerMenu(expanded, { expanded = it }, if (zen) ({ fail() }) else null,
-                    null, { fail() }, { fail() }, { fail() }, { fail() }, { browser = true })
+            DotsTheme(DotAppearance().palette, dark = dark) {
+                ComposerMenu(expanded, { expanded = it }, { fail() },
+                    { fail() }, { fail() }, { fail() }, { browser = true })
                 if (browser) BrowserDialog({ requests++; null }) { browser = false }
             }
         }
@@ -46,7 +46,7 @@ class BrowserLauncherTest {
                 assertFalse(expanded)
                 assertFalse(browser)
                 assertEquals(0, requests)
-                zen = false
+                dark = false
                 expanded = true
             }
         }

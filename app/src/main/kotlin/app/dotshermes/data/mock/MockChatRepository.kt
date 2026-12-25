@@ -70,7 +70,6 @@ class MockChatRepository(
     // Démo : une seule conversation, pas de sous-dots (la barre des dots est masquée).
     override val dots: StateFlow<List<SubDot>> = MutableStateFlow(emptyList<SubDot>()).asStateFlow()
     override val activeChat: StateFlow<String> = MutableStateFlow(MAIN_CHAT).asStateFlow()
-    override val chatActivity: StateFlow<Map<String, AgentActivity>> = MutableStateFlow(emptyMap<String, AgentActivity>()).asStateFlow()
     override val unread: StateFlow<Map<String, Int>> = MutableStateFlow(emptyMap<String, Int>()).asStateFlow()
 
     /** Démo : deux tâches planifiées plausibles pour montrer la vue Activité. */

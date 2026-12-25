@@ -7,9 +7,6 @@ import app.dotshermes.ui.displayName
 import app.dotshermes.ui.dot.DotAccessory
 import app.dotshermes.ui.dot.DotSpecies
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -59,82 +56,37 @@ enum class PairFailure {
 /** Issue d'un appairage : les agents transmis, ceux qui ne l'ont pas été et pourquoi, l'échec éventuel. */
 data class PairReport(val shared: List<String>, val issues: List<AgentIssue>, val failure: PairFailure?)
 
-/**
- * Appaire un navigateur (docs/appairage-web.md, section 2) : un jeton web par agent connecté, puis
- * la liste des agents chiffrée pour la clé du navigateur et déposée sur le relais de l'app web.
- */
 class WebPairer(
     private val agents: AgentRegistry,
     private val client: OkHttpClient = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build(),
 ) {
-    private data class Granted(val agentId: String, val url: String, val remoteId: String?, val look: DotAppearance, val token: String, val sessionId: String)
-
-    suspend fun pair(qr: PairQr): PairReport = coroutineScope {
-        val label = label(qr)
-        val results = agents.store.agents.value.map { link ->
-            async {
-                val repo = agents.repo(link.id)
-                val look = agents.appearance(link.id).state.value
-                val name = look.displayName
-                if (repo.connection.value !is ConnectionState.Connected) return@async AgentResult(issue = AgentIssue.Offline(name))
-                when (val r = repo.createWebToken(qr.origin, label)) {
-                    is WebTokenResult.Granted -> AgentResult(
-                        granted = Granted(link.id, link.url, repo.serverAgent.value?.id ?: link.remoteId, look, r.token, r.sessionId),
-                    )
-                    is WebTokenResult.OriginNotAllowed -> AgentResult(issue = AgentIssue.OriginNotAllowed(name, r.origin.ifEmpty { qr.origin }))
-                    WebTokenResult.Unsupported -> AgentResult(issue = AgentIssue.Unsupported(name))
-                    WebTokenResult.Unavailable -> AgentResult(issue = AgentIssue.NoReply(name))
-                }
-            }
-        }.awaitAll()
-        val granted = results.mapNotNull { it.granted }
-        val issues = results.mapNotNull { it.issue }
-        if (granted.isEmpty()) return@coroutineScope PairReport(emptyList(), issues, PairFailure.NothingShared)
-
-        val deposit = WebPairing.encrypt(qr, payload(granted).toByteArray(Charsets.UTF_8))
-        val failure = post(qr, deposit)
-        if (failure != null) {
-            // Le navigateur ne recevra jamais ces jetons : on ne laisse pas de sessions orphelines sur les gateways.
-            granted.forEach { agents.repo(it.agentId).revokeWebSession(it.sessionId) }
+    suspend fun pair(qr: PairQr): PairReport {
+        val link = app.dotshermes.widget.TaskWidget.owner(agents.store.agents.value)
+            ?.takeIf { it.id == agents.activeId.value }
+            ?: return PairReport(emptyList(), emptyList(), PairFailure.NothingShared)
+        val repo = agents.repo(link.id)
+        val look = agents.appearance(link.id).state.value
+        val name = look.displayName
+        fun failed(issue: AgentIssue) = PairReport(emptyList(), listOf(issue), PairFailure.NothingShared)
+        if (repo.connection.value !is ConnectionState.Connected) return failed(AgentIssue.Offline(name))
+        val grant = when (val result = repo.createWebToken(qr.origin, label(qr))) {
+            is WebTokenResult.Granted -> result
+            is WebTokenResult.OriginNotAllowed -> return failed(AgentIssue.OriginNotAllowed(name, result.origin.ifEmpty { qr.origin }))
+            WebTokenResult.Unsupported -> return failed(AgentIssue.Unsupported(name))
+            WebTokenResult.Unavailable -> return failed(AgentIssue.NoReply(name))
         }
-        PairReport(granted.map { it.look.displayName }, issues, failure)
-    }
-
-    private data class AgentResult(val granted: Granted? = null, val issue: AgentIssue? = null)
-
-    /** Message en clair (section 3) : de quoi ouvrir chaque gateway et dessiner chaque mascotte. */
-    private fun payload(granted: List<Granted>): String = JSONObject()
-        .put("v", WebPairing.VERSION)
-        .put("agents", JSONArray().apply {
-            granted.forEach { g ->
-                put(
-                    JSONObject()
-                        .put("url", socketUrl(g.url))
-                        .put("token", g.token)
-                        .put("session_id", g.sessionId)
-                        .put("agent_id", g.remoteId ?: JSONObject.NULL)
-                        .put("name", g.look.displayName)
-                        .put("species", g.look.species.wireId)
-                        .put("palette", g.look.palette.id)
-                        .put("accessory", g.look.accessory.wireId),
-                )
-            }
-        })
-        .put("lang", Locale.getDefault().language)
-        .put("issued_at", System.currentTimeMillis())
-        .toString()
-
-    /**
-     * Le navigateur ouvre un `WebSocket` : il lui faut `wss://` (ou `ws://` en local). OkHttp accepte
-     * aussi `https://` saisi à l'appairage ; l'app web, elle, refuserait le message entier.
-     */
-    private fun socketUrl(url: String): String {
-        val trimmed = url.trim()
-        return when {
-            trimmed.startsWith("https://", ignoreCase = true) -> "wss://" + trimmed.substring(8)
-            trimmed.startsWith("http://", ignoreCase = true) -> "ws://" + trimmed.substring(7)
-            else -> trimmed
-        }
+        val identity = JSONObject()
+            .put("url", link.url).put("token", grant.token).put("session_id", grant.sessionId)
+            .put("agent_id", repo.serverAgent.value?.id ?: link.remoteId ?: JSONObject.NULL)
+            .put("name", name).put("species", look.species.wireId)
+            .put("palette", look.palette.id).put("accessory", look.accessory.wireId)
+        // The encrypted pairing protocol retains its single-element array for older browsers.
+        val payload = JSONObject().put("v", WebPairing.VERSION)
+            .put("agents", JSONArray().put(identity)).put("lang", Locale.getDefault().language)
+            .put("issued_at", System.currentTimeMillis()).toString()
+        val failure = post(qr, WebPairing.encrypt(qr, payload.toByteArray(Charsets.UTF_8)))
+        if (failure != null) repo.revokeWebSession(grant.sessionId)
+        return PairReport(if (failure == null) listOf(name) else emptyList(), emptyList(), failure)
     }
 
     /** Dépose le message chiffré ; null si le relais l'a gardé (201). */

@@ -1,9 +1,5 @@
 package app.dotshermes.ui.chat
 
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -26,24 +22,6 @@ class MarkdownTest {
     }
 
     private fun paragraph(text: String) = (parseMarkdown(text).single() as MdBlock.Paragraph).text
-
-    @Test
-    fun `inline markers are removed and styled`() {
-        val result = paragraph("Salut **Rémi**, lance `ls -la` *vite* et ~pas ça~")
-        assertEquals("Salut Rémi, lance ls -la vite et pas ça", result.text)
-        val bold = result.spanStyles.single { it.item.fontWeight == FontWeight.SemiBold }
-        assertEquals("Rémi", result.text.substring(bold.start, bold.end))
-        assertTrue(result.spanStyles.any { it.item.fontStyle == FontStyle.Italic && result.text.substring(it.start, it.end) == "vite" })
-        assertTrue(result.spanStyles.any { it.item.textDecoration == TextDecoration.LineThrough })
-    }
-
-    @Test
-    fun `links and bare urls become clickable, snake_case stays intact`() {
-        val result = paragraph("Voir [la doc](https://ex.com/a) ou https://hermes.dev/x. Variable mon_nom_de_var.")
-        assertEquals("Voir la doc ou https://hermes.dev/x. Variable mon_nom_de_var.", result.text)
-        val urls = result.getLinkAnnotations(0, result.length).map { (it.item as LinkAnnotation.Url).url }
-        assertEquals(listOf("https://ex.com/a", "https://hermes.dev/x"), urls)
-    }
 
     @Test
     fun `blocks are recognised`() {

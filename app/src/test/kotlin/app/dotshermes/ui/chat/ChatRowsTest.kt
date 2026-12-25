@@ -5,9 +5,6 @@ import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.Delivery
 import app.dotshermes.data.model.MessageContent
 import app.dotshermes.data.model.Sender
-import app.dotshermes.data.model.ToolCall
-import app.dotshermes.data.model.ToolKind
-import app.dotshermes.data.model.ToolState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -38,18 +35,16 @@ class ChatRowsTest {
     fun `local midnight splits a group even when both messages are on the same UTC day`() {
         val india = java.time.ZoneId.of("Asia/Kolkata")
         val messages = listOf(msg("a", Sender.Agent, 18, 29), msg("b", Sender.Agent, 18, 30))
-        for (zen in listOf(true, false)) {
-            val rows = buildChatRows(messages, AgentActivity.Idle, zone = india, zenMode = zen)
-            assertEquals(listOf("b", "day-${today.plusDays(1)}", "a", "day-$today"), rows.map { it.key })
-            assertTrue(rows.filterIsInstance<ChatRow.Bubble>().none { it.groupedWithPrev || it.groupedWithNext })
-        }
+        val rows = buildChatRows(messages, AgentActivity.Idle, zone = india)
+        assertEquals(listOf("b", "day-${today.plusDays(1)}", "a", "day-$today"), rows.map { it.key })
+        assertTrue(rows.filterIsInstance<ChatRow.Bubble>().none { it.groupedWithPrev || it.groupedWithNext })
     }
 
     @Test
     fun `a pending message from before midnight can trail the new days replies`() {
         val messages = listOf(msg("a", Sender.Agent, 23, 57), msg("b", Sender.Agent, 0, 1, today.plusDays(1)),
             msg("c", Sender.User, 23, 59))
-        val rows = buildChatRows(messages, AgentActivity.Idle, zone, zenMode = true)
+        val rows = buildChatRows(messages, AgentActivity.Idle, zone)
         assertEquals(rows.size, rows.map { it.key }.distinct().size)
         assertEquals(listOf(today, today.plusDays(1), today), rows.filterIsInstance<ChatRow.Day>().map { it.date })
     }
@@ -71,7 +66,7 @@ class ChatRowsTest {
             listOf(msg("u1", Sender.User, 9, 0), msg("u2", Sender.User, 9, 5), msg("a", Sender.Agent, 9, 6)),
             AgentActivity.Typing, zone, today,
         )
-        assertEquals(ChatRow.Typing(), rows.first())
+        assertEquals(ChatRow.Typing, rows.first())
         val receipts = rows.filterIsInstance<ChatRow.Bubble>().filter { it.showReceipt }.map { it.key }
         assertEquals(listOf("u2"), receipts)
     }
@@ -84,12 +79,10 @@ class ChatRowsTest {
             msg("d", Sender.Agent, 9, 0).copy(sentAt = first.sentAt.plusSeconds(59)),
             msg("e", Sender.User, 9, 1).copy(delivery = Delivery.Sending),
             msg("f", Sender.Agent, 9, 1, today.plusDays(1)))
-        for (zen in listOf(false, true)) {
-            val bubbles = buildChatRows(messages, AgentActivity.Idle, zone, today, zenMode = zen)
-                .filterIsInstance<ChatRow.Bubble>()
-            assertEquals(listOf("f", "e", "d"), bubbles.filter { it.showTime }.map { it.key })
-            assertEquals(listOf("e"), bubbles.filter { it.showReceipt }.map { it.key })
-        }
+        val bubbles = buildChatRows(messages, AgentActivity.Idle, zone, today)
+            .filterIsInstance<ChatRow.Bubble>()
+        assertEquals(listOf("f", "e", "d"), bubbles.filter { it.showTime }.map { it.key })
+        assertEquals(listOf("e"), bubbles.filter { it.showReceipt }.map { it.key })
     }
 
     private fun said(id: String, speaker: String?, minute: Int) =
@@ -102,6 +95,7 @@ class ChatRowsTest {
             listOf(question, said("p1", "pebble", 1), said("p2", "pebble", 1), said("c1", "cobble", 2), said("h", null, 3)),
             AgentActivity.Idle, zone, today,
         ).filterIsInstance<ChatRow.Bubble>().associateBy { it.key }
+        assertTrue(rows.values.all { it.message.historicalRoom })
         assertTrue(rows.getValue("p1").showSpeaker)
         // Same speaker, same minute: one mascot for both bubbles, glued together.
         assertFalse(rows.getValue("p2").showSpeaker)
@@ -121,15 +115,7 @@ class ChatRowsTest {
     }
 
     @Test
-    fun `a thinking room speaker already shows its typing bubble`() {
-        val rows = buildChatRows(listOf(msg("u", Sender.User, 9, 0)), AgentActivity.Thinking, zone, today, speaker = "pebble")
-        assertEquals(ChatRow.Typing("pebble"), rows.first())
-        val plain = buildChatRows(listOf(msg("u", Sender.User, 9, 0)), AgentActivity.Thinking, zone, today)
-        assertEquals(ChatRow.Typing(), plain.first())
-    }
-
-    @Test
-    fun `zen recognizes saved commands without hiding user messages or answers`() {
+    fun `chat recognizes saved commands without hiding user messages or answers`() {
         val notice = "⚡ Interrupting current task. I'll respond to your message shortly."
         assertTrue(msg(notice + "\n\nTip", Sender.Agent, 9, 0).isCommandProgress())
         assertFalse(msg(notice, Sender.User, 9, 0).isCommandProgress())
@@ -142,45 +128,13 @@ class ChatRowsTest {
     }
 
     @Test
-    fun `zen keeps a single date above the day without showing the start banner`() {
+    fun `chat keeps a single date above the day without showing the start banner`() {
         val rows = buildChatRows(listOf(msg("u", Sender.User, 9, 0), msg("a", Sender.Agent, 9, 2)),
-            AgentActivity.Idle, zone, today, hasOlder = false, zenMode = true)
+            AgentActivity.Idle, zone, today, hasOlder = false)
         assertEquals(listOf("a", "u", "day-$today"), rows.map { it.key })
         assertTrue(rows.filterIsInstance<ChatRow.Bubble>().all { it.showTime })
         assertEquals(listOf("u"), rows.filterIsInstance<ChatRow.Bubble>().filter { it.showReceipt }.map { it.key })
-        assertTrue(buildChatRows(emptyList(), AgentActivity.Idle, hasOlder = true, zenMode = true)
+        assertTrue(buildChatRows(emptyList(), AgentActivity.Idle, hasOlder = true)
             .single() is ChatRow.Older)
-    }
-
-    private fun tool(id: String, turn: String, hour: Int, minute: Int, state: ToolState = ToolState.Done) =
-        ToolCall(id, turn, ToolKind.Terminal, "Exécute une commande", "ls", state, today.atTime(hour, minute).toInstant(zone))
-
-    @Test
-    fun `tools sit above the reply they precede, never as bubbles`() {
-        val rows = buildChatRows(
-            listOf(
-                msg("u", Sender.User, 9, 0),
-                msg("a1", Sender.Agent, 9, 2).copy(turn = "u"),
-                msg("a2", Sender.Agent, 9, 4).copy(turn = "u"),
-            ),
-            AgentActivity.Idle, zone, today,
-            tools = listOf(tool("t1", "u", 9, 1), tool("t2", "u", 9, 3), tool("t3", "u", 9, 3)),
-        ).asReversed()
-        assertEquals(listOf("day-$today", "u", "tools-t1", "a1", "tools-t2", "a2"), rows.map { it.key })
-        assertEquals(2, (rows[4] as ChatRow.Tools).calls.size)
-        assertTrue((rows[5] as ChatRow.Bubble).afterTools)
-        assertFalse((rows[3] as ChatRow.Bubble).groupedWithNext) // le sur-message coupe le groupe
-    }
-
-    @Test
-    fun `running tools without a reply yet trail the conversation`() {
-        val rows = buildChatRows(
-            listOf(msg("u", Sender.User, 9, 0)),
-            AgentActivity.Thinking, zone, today,
-            tools = listOf(tool("t1", "u", 9, 1, ToolState.Running)),
-        )
-        assertEquals(ChatRow.Typing(), rows.first())
-        val live = rows[1] as ChatRow.Tools
-        assertTrue(live.running)
     }
 }

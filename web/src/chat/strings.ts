@@ -3,6 +3,7 @@ import { strings } from "../i18n";
 /** Textes du chat, repris de res/values(-fr)/strings.xml de l'app Android quand ils existent. */
 export const t = strings({
   en: {
+    group: "Group history",
     online: "Online",
     thinking: "Thinking…",
     typing: "Typing…",
@@ -37,7 +38,7 @@ export const t = strings({
     takeoverNeeded: "Needs you on its browser",
     takeoverHandedBack: "Handed back",
     takeoverExpired: "Request expired",
-    takeoverHint: "Your agent needs you on its browser — open the phone app to take over.",
+    takeoverHint: "Menaka needs your help. Open the phone app to take over.",
     takeoverResumed: "It took back control",
     file: "File",
     voice: "Voice message",
@@ -48,9 +49,6 @@ export const t = strings({
     copy: "Copy",
     copied: "Copied",
     reactHint: "Double-click to react 👍",
-    agents: "Agents",
-    dots: "Dots",
-    addAgent: "Add an agent",
     more: "More",
     logout: "Log out this browser",
     logoutConfirm: (name: string) =>
@@ -59,6 +57,7 @@ export const t = strings({
     empty: (name: string) => `Say hi to ${name}.`,
   },
   fr: {
+    group: "Historique de groupe",
     online: "En ligne",
     thinking: "Réfléchit…",
     typing: "Écrit…",
@@ -93,7 +92,7 @@ export const t = strings({
     takeoverNeeded: "Besoin de toi sur son navigateur",
     takeoverHandedBack: "Main rendue",
     takeoverExpired: "Demande expirée",
-    takeoverHint: "Ton agent a besoin de toi sur son navigateur : ouvre l'app sur ton téléphone pour prendre la main.",
+    takeoverHint: "Menaka a besoin de toi. Ouvre l'app sur ton téléphone pour prendre la main.",
     takeoverResumed: "Il a repris la main",
     file: "Fichier",
     voice: "Message vocal",
@@ -104,9 +103,6 @@ export const t = strings({
     copy: "Copier",
     copied: "Copié",
     reactHint: "Double-clic pour réagir 👍",
-    agents: "Agents",
-    dots: "Dots",
-    addAgent: "Ajouter un agent",
     more: "Plus",
     logout: "Déconnecter ce navigateur",
     logoutConfirm: (name: string) =>

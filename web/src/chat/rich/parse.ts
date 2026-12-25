@@ -1,6 +1,5 @@
 import { decodeHTMLStrict } from "entities";
 import { Marked, type Token } from "marked";
-import { previewUrl, webUrl } from "../../gateway/LinkPreviews";
 
 const markdown = new Marked({
   gfm: true,
@@ -35,6 +34,16 @@ const markdown = new Marked({
   ],
 });
 
+function webUrl(raw: string): string | null {
+  if (raw.length > 4096 || !/^https?:\/\/[^/?#@]+(?=[/?#]|$)/i.test(raw) || /[\s\\<>"\p{Cc}\p{Cf}]/u.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    return url.username || url.password ? null : url.href;
+  } catch {
+    return null;
+  }
+}
+
 export function safeHref(raw: string) {
   const href = decodeHTMLStrict(raw);
   return /^mailto:[\w.+-]+@[\w.-]+\.[a-z]{2,}$/i.test(href) ? href : webUrl(href);
@@ -49,20 +58,12 @@ export function isHtmlFence(raw: string): boolean {
 }
 
 export function parseMessage(text: string) {
-  const links = new Map<string, string>();
   let tokens: Token[];
   try {
     tokens = markdown.lexer(text);
-    markdown.walkTokens(tokens, (token) => {
-      if (token.type !== "link" || links.size >= 3 || token.tokens?.some((child) => child.type === "image")) return;
-      const href = safeHref(token.href);
-      const url = href && previewUrl(href);
-      if (href && url && !links.has(url)) links.set(url, href);
-    });
   } catch {
     // A pathological nesting depth should only affect this message.
     tokens = [{ type: "text", text, raw: text }];
-    links.clear();
   }
-  return { tokens, links: [...links.values()] };
+  return { tokens };
 }

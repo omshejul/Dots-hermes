@@ -22,7 +22,6 @@ data class RecordingState(
     val owner: String? = null,
 )
 
-const val WAVEFORM_BARS = 40
 const val MAX_VOICE_MS = 30 * 60_000L
 private const val BLOCK_BYTES = BYTES_PER_SECOND / 10
 
@@ -99,16 +98,4 @@ internal fun peakLevel(bytes: ByteArray, count: Int): Float {
         peak = maxOf(peak, abs(value))
     }
     return sqrt(peak / 32768f)
-}
-
-/** Moyenne par paquets puis normalisation sur la crête : l'onde garde sa forme quelle que soit la durée. */
-internal fun downsample(values: List<Float>, bars: Int): List<Float> {
-    if (values.isEmpty()) return List(bars) { 0.08f }
-    val out = List(bars) { i ->
-        val from = i * values.size / bars
-        val to = maxOf(from + 1, (i + 1) * values.size / bars)
-        values.subList(from, minOf(to, values.size)).average().toFloat()
-    }
-    val peak = out.maxOrNull()?.takeIf { it > 0f } ?: 1f
-    return out.map { (it / peak).coerceIn(0.08f, 1f) }
 }

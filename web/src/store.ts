@@ -1,54 +1,41 @@
-import type { WebAgent } from "./types";
+import { MENAKA_URL, type WebAgent } from "./types";
 
-/**
- * Agents appairés, gardés dans le localStorage de ce navigateur. Chaque accès est protégé : en
- * navigation privée ou avec le stockage bloqué, l'app marche quand même, le temps de l'onglet.
- */
+// Keep the existing pairing format so a unique Menaka session survives an upgrade.
 const KEY = "dots.agents.v1";
-// Discard the old unscoped private answer cache. Answers now live on the paired client.
 try { localStorage.removeItem("dots.clarify.v1"); } catch { /* storage disabled */ }
 
-let memory: WebAgent[] = [];
-const listeners = new Set<(agents: WebAgent[]) => void>();
+let memory: WebAgent | null = null;
+const listeners = new Set<(agent: WebAgent | null) => void>();
 
-export function loadAgents(): WebAgent[] {
+export function loadAgent(): WebAgent | null {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) memory = JSON.parse(raw) as WebAgent[];
+    const stored = JSON.parse(localStorage.getItem(KEY) ?? "[]");
+    const matching = Array.isArray(stored) ? stored.filter(a => a?.url === MENAKA_URL) : [];
+    memory = matching.length === 1 ? matching[0] : null;
   } catch {
-    /* stockage indisponible : on garde la copie en mémoire */
+    // Storage disabled. Keep the current pairing for the life of this tab.
   }
   return memory;
 }
 
-export function saveAgents(agents: WebAgent[]): void {
-  memory = agents;
+export function saveAgent(agent: WebAgent | null) {
+  memory = agent;
   try {
-    localStorage.setItem(KEY, JSON.stringify(agents));
-  } catch {
-    /* idem */
-  }
-  listeners.forEach((l) => l(agents));
+    localStorage.setItem(KEY, JSON.stringify(agent ? [agent] : []));
+  } catch { /* storage disabled */ }
+  listeners.forEach(listener => listener(agent));
 }
 
-/** Ajoute ou remplace (même gateway) les agents reçus d'un appairage. */
-export function mergeAgents(incoming: WebAgent[]): WebAgent[] {
-  const key = (a: WebAgent) => a.agent_id ?? a.url;
-  const next = [...loadAgents().filter((a) => !incoming.some((b) => key(b) === key(a))), ...incoming];
-  saveAgents(next);
-  return next;
+export function removeAgent(agent: WebAgent) {
+  if (loadAgent()?.session_id === agent.session_id) saveAgent(null);
 }
 
-export function removeAgent(agent: WebAgent): void {
-  saveAgents(loadAgents().filter((a) => a !== agent && a.session_id !== agent.session_id));
-}
-
-export function onAgentsChange(listener: (agents: WebAgent[]) => void): () => void {
+export function onAgentChange(listener: (agent: WebAgent | null) => void) {
   listeners.add(listener);
   const changed = (event: StorageEvent) => {
     if (event.key !== KEY && event.key !== null) return;
-    memory = [];
-    listener(loadAgents());
+    memory = null;
+    listener(loadAgent());
   };
   window.addEventListener("storage", changed);
   return () => {

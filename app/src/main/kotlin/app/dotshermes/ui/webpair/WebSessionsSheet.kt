@@ -52,7 +52,7 @@ fun WebSessionsSheet(viewModel: WebPairViewModel, onConnectBrowser: () -> Unit, 
     val agents by viewModel.agentList.collectAsStateWithLifecycle()
     var revoking by remember { mutableStateOf<Pair<AgentSummary, WebSession>?>(null) }
     // À l'ouverture, et quand un agent se (re)connecte : la liste vient du gateway, pas d'un cache.
-    val connectedIds = agents.filter { it.connection is ConnectionState.Connected }.map { it.id }
+    val connectedIds = agents.filter { (it.connection as? ConnectionState.Connected)?.online == true }.map { it.id }
     LaunchedEffect(connectedIds) { viewModel.refreshSessions() }
 
     ModalBottomSheet(
@@ -108,7 +108,7 @@ fun WebSessionsSheet(viewModel: WebPairViewModel, onConnectBrowser: () -> Unit, 
 private fun AgentSessions(agent: AgentSummary, viewModel: WebPairViewModel, onRevoke: (WebSession) -> Unit) {
     val sessions by remember(agent.id) { viewModel.sessions(agent.id) }.collectAsStateWithLifecycle()
     val look = agent.appearance
-    val connected = agent.connection is ConnectionState.Connected
+    val connected = (agent.connection as? ConnectionState.Connected)?.online == true
 
     Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 24.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         ClayDot(look.palette, Modifier.size(28.dp), accessory = look.accessory, species = look.species, showShadow = false)

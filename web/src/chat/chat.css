@@ -1,138 +1,8 @@
-/*
- * Chat web : mise en page (barre latérale / sélecteur d'agents), fil, bulles, cartes et sur-messages
- * d'outils. Mesures reprises des composables Android (MessageBubbles.kt, ToolTrail.kt, AgentCards.kt).
- * Couleurs : uniquement les jetons de theme.css ; --dot-* vient de la palette de l'agent affiché.
- */
-
-.chat-app {
-  display: grid;
-  grid-template-columns: 280px minmax(0, 1fr);
+.chat-main {
+  position: relative;
   height: 100%;
   height: 100dvh;
   overflow: hidden;
-}
-
-/* -- Liste des agents ---------------------------------------------------------------------------- */
-
-.agents {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  padding: 20px 12px;
-  background: var(--ink-grouped);
-  border-right: 1px solid var(--ink-separator);
-  overflow-y: auto;
-}
-
-.agents-title {
-  padding: 0 10px 10px;
-  color: var(--ink-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
-}
-
-.agents-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.agent-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 16px;
-  background: transparent;
-  text-align: left;
-  transition: background 0.15s;
-}
-.agent-item:hover { background: var(--ink-fill); }
-.agent-item.is-selected { background: var(--dot-light); }
-
-
-.agent-avatar {
-  position: relative;
-  display: inline-flex;
-  flex: none;
-}
-
-.agent-presence {
-  position: absolute;
-  right: -1px;
-  bottom: 0;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  border: 2px solid var(--ink-grouped);
-  background: var(--ink-tertiary);
-}
-.agent-presence.is-online { background: var(--ink-success); }
-.agent-presence.is-connecting { background: var(--ink-warning); }
-
-.agent-text {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-}
-
-.agent-name {
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -0.2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.agent-sub {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--ink-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.agent-sub.is-busy { color: var(--dot-deep); }
-
-.agent-unread {
-  flex: none;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--dot-base);
-  color: var(--dot-on-base);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 20px;
-  text-align: center;
-}
-
-.agent-add { margin-top: 6px; color: var(--ink-secondary); }
-.agent-add .agent-name { font-weight: 500; }
-
-.agent-add-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 38px;
-  height: 38px;
-  border-radius: 50%;
-  border: 1.5px dashed var(--ink-tertiary);
-}
-
-/* -- Conversation -------------------------------------------------------------------------------- */
-
-.chat-main {
-  position: relative;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
 }
 
 .chat {
@@ -159,7 +29,6 @@
   align-items: start;
   gap: 12px;
   padding: 14px 20px 32px;
-  /* Blanc plein jusque sous le sélecteur de dots, puis fondu sur les 32 derniers pixels. */
   background: linear-gradient(
     to bottom,
     var(--ink-surface) calc(100% - 32px),
@@ -170,84 +39,6 @@
 }
 .chat-header > * { pointer-events: auto; }
 .chat-header > .chat-header-side:first-child { pointer-events: none; }
-
-/* -- Sélecteur des dots (principal + sous-dots) ------------------------------------------------- */
-
-.dot-switcher {
-  grid-column: 1 / -1;
-  justify-self: center;
-  display: flex;
-  gap: 6px;
-  max-width: 100%;
-  margin-top: 2px;
-  padding: 2px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.dot-switcher::-webkit-scrollbar { display: none; }
-
-.dot-chip {
-  position: relative;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 12px 0 4px;
-  border: 0.5px solid var(--ink-separator);
-  border-radius: 999px;
-  background: var(--ink-raised);
-  color: var(--ink-primary);
-  box-shadow: 0 1px 2px rgba(17, 17, 20, 0.04);
-  transition: background 0.15s, border-color 0.15s, transform 0.15s var(--ease);
-}
-.dot-chip:hover { background: var(--ink-fill); }
-.dot-chip:active { transform: scale(0.97); }
-.dot-chip.is-selected {
-  background: var(--dot-light);
-  border-color: color-mix(in srgb, var(--dot-base) 35%, transparent);
-  color: var(--dot-deep);
-}
-
-.dot-chip-name {
-  max-width: 120px;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: -0.1px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.dot-chip-busy {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--dot-base);
-  animation: chip-pulse 1.2s ease-in-out infinite;
-}
-
-.dot-chip-unread {
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border: 2px solid var(--ink-surface);
-  border-radius: 999px;
-  background: var(--dot-base);
-  color: var(--dot-on-base);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 14px;
-  text-align: center;
-}
-
-@keyframes chip-pulse {
-  0%, 100% { opacity: 0.35; transform: scale(0.8); }
-  50% { opacity: 1; transform: scale(1.15); }
-}
 
 .chat-header-side {
   display: flex;
@@ -1014,17 +805,6 @@
 .composer-send.is-ready:active { transform: scale(0.92); }
 .composer-send:disabled { cursor: default; }
 
-/* -- Écran d'appairage par-dessus le chat -------------------------------------------------------- */
-
-.pairing-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  overflow: auto;
-  background: var(--ink-surface);
-  animation: fade-in 0.2s var(--ease);
-}
-
 /* -- Divers -------------------------------------------------------------------------------------- */
 
 .spinner {
@@ -1055,49 +835,11 @@
   .chat *::before { animation: none !important; transition: none !important; }
 }
 
-/* -- Téléphone : sélecteur d'agents en haut, gouttières de 16 px --------------------------------- */
-
 @media (max-width: 720px) {
-  .chat-app {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-
-  .agents {
-    padding: 8px 16px;
-    border-right: 0;
-    border-bottom: 1px solid var(--ink-separator);
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
-  }
-  .agents::-webkit-scrollbar { display: none; }
-
-  .agents-list {
-    flex-direction: row;
-    gap: 8px;
-  }
-
-  .agent-item {
-    flex: none;
-    width: auto;
-    gap: 8px;
-    padding: 4px 12px 4px 4px;
-    border-radius: 999px;
-    background: var(--ink-fill);
-  }
-  .agent-sub { display: none; }
-  .agent-name { font-size: 14px; max-width: 140px; }
-  .agent-presence { width: 9px; height: 9px; border-color: var(--ink-fill); }
-  .agent-unread { min-width: 18px; height: 18px; line-height: 18px; font-size: 11px; }
-  .agent-add { margin-top: 0; }
-  .agent-add-icon { width: 28px; height: 28px; }
-
   .chat-header { padding: 10px 16px 32px; gap: 8px; }
   .chat-name { max-width: 50vw; }
   .stop-btn { padding: 0 10px; }
   .thread-inner { padding: calc(var(--header-h, 120px) - 16px) 16px 12px; }
-  .dot-switcher { justify-self: stretch; }
   .composer-zone { padding: 8px 16px max(12px, env(safe-area-inset-bottom)); }
   .card,
   .trail-timeline { width: 100%; }

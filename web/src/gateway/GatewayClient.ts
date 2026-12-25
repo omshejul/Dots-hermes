@@ -4,9 +4,8 @@ import {
   EMPTY_CHAT,
   EMPTY_SNAPSHOT,
   MAIN_CHAT,
-  chatOf,
+  isOwner,
   reactionsOf,
-  toDots,
   toMessage,
   toTool,
   type Activity,
@@ -14,15 +13,12 @@ import {
   type ChatState,
   type Delivery,
   type GatewaySnapshot,
-  type SubDot,
   type ToolCall,
 } from "./model";
-import { LinkPreviews, previewsEnabled } from "./LinkPreviews";
 import { canFollowUp, captionFits, followUpText, outgoingText, validFile, type Draft, type Reply } from "./composition";
 import { PendingReactions } from "./reactions";
 import { SavedMessages, type Mark } from "./saved";
 import { Uploads } from "./uploads";
-import { toolLabel } from "./toolLabels";
 
 /**
  * Connexion d'un navigateur à UN gateway (un agent Hermes), voir docs/appairage-web.md §5 et
@@ -32,12 +28,8 @@ import { toolLabel } from "./toolLabels";
  * depuis `lastSeq`, puis les messages tapés hors ligne repartent (le plugin déduplique par
  * `client_id`). Rien n'est gardé entre deux chargements de la page : on repart de la page récente.
  *
- * Un agent a plusieurs conversations : le dot principal (`owner`) et un par sous-dot (`dot-<id>`).
- * Chacune a son état ([ChatState]) ; celle d'un sous-dot n'est chargée que lorsqu'on l'ouvre. Tant
- * qu'elle ne l'est pas, ses messages ne font que compter comme non lus.
- *
  * L'état exposé est un instantané immuable ([GatewaySnapshot]), reconstruit à chaque changement :
- * `subscribe` + `getSnapshot`, lus par le hook `useGateway`.
+ * `subscribe` + `getSnapshot`, lus par ChatApp.
  */
 
 /** Backoff de reconnexion, comme l'app Android (GatewayChatRepository.ReconnectBackoffMs). */
@@ -51,8 +43,7 @@ const MAX_PAGE = 200;
 const FETCH_TIMEOUT_MS = 60_000;
 
 type Json = Record<string, any>;
-/** `first` : la page la plus récente d'une conversation qu'on ouvre pour la première fois. */
-type PageMode = "first" | "older" | "refresh";
+type PageMode = "older" | "refresh";
 
 interface PendingFetch {
   resolve: (blob: Blob) => void;
@@ -68,15 +59,12 @@ interface Chat extends ChatState {
 const DELIVERY_RANK: Record<Delivery, number> = { sending: 0, sent: 1, read: 2 };
 
 export class GatewayClient {
-  agent: WebAgent;
+  private readonly agent: WebAgent;
   private snapshot: GatewaySnapshot = EMPTY_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
 
-  private readonly chats = new Map<string, Chat>();
-  private activeChat = MAIN_CHAT;
-  private dots: SubDot[] = [];
+  private chat: Chat = { ...EMPTY_CHAT, oldestSeq: 0 };
   private status: GatewaySnapshot["status"] = "connecting";
-  private serverName: string | null = null;
 
   private ws: WebSocket | null = null;
   /** `welcome` reçu sur la socket courante : on peut envoyer. */
@@ -87,7 +75,7 @@ export class GatewayClient {
   private supportsReactions = false;
   private reactions = new PendingReactions();
   private saved: SavedMessages;
-  private drafts = new Map<string, Draft>();
+  private draft: Draft = { text: "" };
   private forgotten = new Set<string>();
   private answers = new Map<string, string>();
   private uploads = new Uploads((key) => this.updateMessages(
@@ -98,14 +86,10 @@ export class GatewayClient {
   private retryTimer: number | null = null;
   private connectTimer: number | null = null;
   private disposed = false;
-  /** Demandes `history_page` en vol, par conversation : le gateway répond dans l'ordre. */
-  private readonly pageQueues = new Map<string, PageMode[]>();
+  private readonly pages: PageMode[] = [];
   private readonly fetches = new Map<string, PendingFetch>();
 
-  readonly previews = new LinkPreviews((frame) => this.ready && this.sendFrame(frame));
-
-  private foreground = false;
-  private active = false;
+  private foreground: boolean;
 
   constructor(agent: WebAgent, foreground: boolean) {
     this.agent = agent;
@@ -122,52 +106,20 @@ export class GatewayClient {
 
   getSnapshot = (): GatewaySnapshot => this.snapshot;
 
-  /** Reconstruit l'instantané : la conversation ouverte à plat, et un résumé de toutes les autres. */
   private publish(): void {
     if (this.disposed) return;
-    const current = this.chat(this.activeChat);
-    const chats: GatewaySnapshot["chats"] = {};
-    let unread = 0;
-    for (const [id, c] of this.chats) {
-      chats[id] = { unread: c.unread, activity: c.activity };
-      unread += c.unread;
-    }
     this.snapshot = {
-      messages: this.reactions.display(this.activeChat, current.messages),
-      marks: this.saved.get(this.activeChat),
-      cleared: this.activeChat === MAIN_CHAT ? this.cleared : 0,
-      tools: current.tools,
-      activity: current.activity,
-      loaded: current.loaded,
-      hasMore: current.hasMore,
-      loadingOlder: current.loadingOlder,
+      ...this.chat,
+      messages: this.reactions.display(MAIN_CHAT, this.chat.messages),
+      marks: this.saved.get(MAIN_CHAT),
+      cleared: this.cleared,
       status: this.status,
-      serverName: this.serverName,
-      activeChat: this.activeChat,
-      dots: this.dots,
-      chats,
-      unread,
     };
     this.listeners.forEach((l) => l());
   }
 
-  /** L'état d'une conversation, créé vide au besoin. */
-  private chat(id: string): Chat {
-    let c = this.chats.get(id);
-    if (!c) {
-      c = { ...EMPTY_CHAT, oldestSeq: 0 };
-      this.chats.set(id, c);
-    }
-    return c;
-  }
-
-  private patchChat(id: string, patch: Partial<Chat>): void {
-    this.chats.set(id, { ...this.chat(id), ...patch });
-  }
-
-  /** Une conversation qui existe pour ce navigateur : le dot principal ou un sous-dot connu. */
-  private knows(chat: string): boolean {
-    return chat === MAIN_CHAT || this.dots.some((d) => d.id === chat);
+  private patchChat(patch: Partial<Chat>): void {
+    this.chat = { ...this.chat, ...patch };
   }
 
   /* -- Cycle de vie ---------------------------------------------------------------------------- */
@@ -179,17 +131,15 @@ export class GatewayClient {
 
   dispose(): void {
     this.disposed = true;
-    this.previews.cancel();
     this.ready = false;
     this.clearTimers();
     this.cancelFetches();
     this.uploads.retain(() => false);
     this.reactions.retain(() => false);
-    this.drafts.clear();
+    this.draft = { text: "" };
     this.answers.clear();
     this.saved.clear();
-    this.chats.clear();
-    this.dots = [];
+    this.chat = { ...EMPTY_CHAT, oldestSeq: 0 };
     this.snapshot = EMPTY_SNAPSHOT;
     const ws = this.ws;
     this.ws = null;
@@ -212,58 +162,14 @@ export class GatewayClient {
     this.open();
   }
 
-  /** Nouvelle version de l'agent dans le store (nom, palette) : même gateway, même session. */
-  setAgent(agent: WebAgent): void {
-    this.agent = agent;
-  }
-
-  /**
-   * Présence déclarée au gateway : onglet visible et actif ET cet agent à l'écran. Un gateway qui
-   * croit l'app au premier plan ne pousse plus vers le téléphone : un agent caché derrière un autre
-   * doit continuer à notifier.
-   */
-  private get present(): boolean {
-    return this.foreground && this.active;
-  }
-
-  private updatePresence(change: () => void): void {
-    const before = this.present;
-    change();
-    if (this.ready && this.present !== before) this.sendFrame({ type: "presence", foreground: this.present });
-    this.clearUnreadIfSeen();
-  }
-
-  /** Onglet visible et actif. */
   setForeground(foreground: boolean): void {
-    this.updatePresence(() => (this.foreground = foreground));
-  }
-
-  /** Cet agent est celui affiché dans le chat. */
-  setActive(active: boolean): void {
-    this.updatePresence(() => (this.active = active));
-  }
-
-  /** La conversation ouverte est sous les yeux : ses non lus disparaissent. */
-  private clearUnreadIfSeen(): void {
-    if (this.present && this.chat(this.activeChat).unread > 0) {
-      this.patchChat(this.activeChat, { unread: 0 });
+    if (this.foreground === foreground) return;
+    this.foreground = foreground;
+    if (this.ready) this.sendFrame({ type: "presence", foreground });
+    if (foreground && this.chat.unread) {
+      this.patchChat({ unread: 0 });
       this.publish();
     }
-  }
-
-  /** Ouvre la conversation du dot principal ou d'un sous-dot ; sa première page est demandée au besoin. */
-  selectChat(chat: string): void {
-    const target = this.knows(chat) ? chat : MAIN_CHAT;
-    if (target === this.activeChat) return;
-    this.activeChat = target;
-    this.loadIfNeeded(target);
-    this.publish();
-    this.clearUnreadIfSeen();
-  }
-
-  private loadIfNeeded(chat: string): void {
-    const c = this.chat(chat);
-    if (!c.loaded && !this.pageQueue(chat).includes("first")) this.requestPage(chat, null, PAGE_SIZE, "first");
   }
 
   /* -- Transport ------------------------------------------------------------------------------- */
@@ -282,7 +188,7 @@ export class GatewayClient {
     }
     this.ws = ws;
     this.ready = false;
-    this.pageQueues.clear();
+    this.pages.length = 0;
     this.status = "connecting";
     this.publish();
     this.connectTimer = window.setTimeout(() => {
@@ -292,7 +198,7 @@ export class GatewayClient {
     ws.onopen = () => {
       if (this.ws !== ws) return;
       // Pas de `lang` : le gateway la garde pour tous ses textes (push, libellés), c'est celle du téléphone.
-      ws.send(JSON.stringify({ type: "hello", last_seq: this.lastSeq, reactions: true, forget: true, revision: this.revision, foreground: this.present }));
+      ws.send(JSON.stringify({ type: "hello", last_seq: this.lastSeq, reactions: true, forget: true, revision: this.revision, foreground: this.foreground }));
     };
     ws.onmessage = (e) => {
       if (this.ws !== ws || typeof e.data !== "string") return;
@@ -311,10 +217,9 @@ export class GatewayClient {
   }
 
   private onDropped(code: number): void {
-    this.previews.cancel();
     this.ws = null;
     this.ready = false;
-    this.pageQueues.clear();
+    this.pages.length = 0;
     if (this.connectTimer != null) clearTimeout(this.connectTimer);
     if (this.disposed) return;
     if (code === CLOSE_UNAUTHORIZED) {
@@ -326,7 +231,7 @@ export class GatewayClient {
     this.status = "offline";
     this.cancelFetches();
     this.uploads.disconnect();
-    for (const [id, c] of this.chats) this.chats.set(id, { ...c, activity: "idle", loadingOlder: false });
+    this.patchChat({ activity: "idle", loadingOlder: false });
     this.publish();
     this.scheduleRetry();
   }
@@ -365,6 +270,7 @@ export class GatewayClient {
   }
 
   private onFrame(frame: Json): void {
+    if (!isOwner(frame)) return;
     switch (frame.type) {
       case "welcome":
         return this.onWelcome(frame);
@@ -374,27 +280,25 @@ export class GatewayClient {
         if (!frame.id || !frame.client_id) return;
         this.bumpSeq(frame);
         this.uploads.forget(frame.client_id);
-        for (const [chat, c] of this.chats) {
-          const pending = c.messages.find((m) => m.key === frame.client_id && !m.id);
-          if (!pending) continue;
-          const messages = c.messages.filter((m) => m !== pending);
-          if (!frame.cleared && !messages.some((m) => m.id === frame.id)) {
-            messages.push({
-              ...pending, id: String(frame.id), seq: Number(frame.seq) || 0,
-              ts: Number(frame.ts) || pending.ts, uploadFailed: false, delivery: "sent",
-            });
-          }
-          this.patchChat(chat, { messages: sortMessages(messages) });
-          this.publish();
-          break;
+        const c = this.chat;
+        const pending = c.messages.find((m) => m.key === frame.client_id && !m.id);
+        if (!pending) return;
+        const messages = c.messages.filter((m) => m !== pending);
+        if (!frame.cleared && !messages.some((m) => m.id === frame.id)) {
+          messages.push({
+            ...pending, id: String(frame.id), seq: Number(frame.seq) || 0,
+            ts: Number(frame.ts) || pending.ts, uploadFailed: false, delivery: "sent",
+          });
         }
+        this.patchChat({ messages: sortMessages(messages) });
+        this.publish();
         return;
       }
       case "main_cleared":
         if (frame.result === "ok") {
           this.bumpSeq(frame);
-          this.forgetChat(MAIN_CHAT);
-          this.patchChat(MAIN_CHAT, { loaded: true });
+          this.forgetChat();
+          this.patchChat({ loaded: true });
           this.publish();
         }
         return;
@@ -408,9 +312,7 @@ export class GatewayClient {
           (m) => ({ ...m, delivery: "read" }),
         );
       case "activity": {
-        const chat = chatOf(frame);
-        if (!this.knows(chat)) return;
-        this.patchChat(chat, { activity: toActivity(frame.state) });
+        this.patchChat({ activity: toActivity(frame.state) });
         return this.publish();
       }
       case "message":
@@ -419,10 +321,6 @@ export class GatewayClient {
       case "tool":
         this.bumpSeq(frame);
         return this.merge([frame], true);
-      case "dots":
-        return this.onDots(toDots(frame.dots));
-      case "dot_deleted":
-        return this.onDots(this.dots.filter((d) => d.id !== frame.id));
       case "edit":
         // Pas de `chat` sur `edit` : l'id suffit, il n'existe que dans une conversation.
         return this.updateMessages(
@@ -436,7 +334,7 @@ export class GatewayClient {
           durationMs: typeof frame.duration_ms === "number" ? frame.duration_ms : t.durationMs,
         }));
       case "reaction_ack":
-        if (!this.reactions.finish(chatOf(frame), frame.message_id, frame.client_id)) return;
+        if (!this.reactions.finish(MAIN_CHAT, frame.message_id, frame.client_id)) return;
         return this.onReaction(frame);
       case "reaction":
         return this.onReaction(frame);
@@ -455,8 +353,6 @@ export class GatewayClient {
           (m) => m.id === frame.id && m.kind === "takeover",
           (m) => ({ ...m, status: frame.expired ? "expired" : "done" }),
         );
-      case "link_preview":
-        return this.previews.receive(frame);
       case "audio":
       case "file_data":
         return this.onFileData(frame);
@@ -470,11 +366,8 @@ export class GatewayClient {
   }
 
   private onReaction(frame: Json) {
-    // Legacy broadcasts omitted both actor and chat.
-    const chat = frame.chat ? chatOf(frame) : [...this.chats].find(([, c]) =>
-      c.messages.some((m) => m.id === frame.message_id))?.[0];
-    if (!chat || !this.knows(chat) || !frame.message_id) return;
-    const messages = this.chat(chat).messages.map((m) => {
+    if (!frame.message_id) return;
+    const messages = this.chat.messages.map((m) => {
       if (m.id !== frame.message_id) return m;
       const reactions = frame.reactions ? reactionsOf(frame.reactions) : { ...m.reactions };
       if (!frame.reactions && frame.type === "reaction") {
@@ -484,19 +377,19 @@ export class GatewayClient {
       }
       return { ...m, reactions, reactionFailed: frame.ok === false };
     });
-    this.patchChat(chat, { messages });
+    this.patchChat({ messages });
     this.publish();
   }
 
-  private forgetChat(chat: string) {
-    if (chat === MAIN_CHAT) this.cleared++;
-    this.pageQueues.delete(chat);
-    for (const m of this.chats.get(chat)?.messages ?? []) if (m.id) this.answers.delete(m.id);
-    this.drafts.delete(chat);
-    this.chats.delete(chat);
-    this.uploads.retain((id) => id !== chat);
-    this.reactions.retain((id) => id !== chat);
-    this.saved.retain((id) => id !== chat);
+  private forgetChat() {
+    this.cleared++;
+    this.pages.length = 0;
+    this.answers.clear();
+    this.draft = { text: "" };
+    this.chat = { ...EMPTY_CHAT, oldestSeq: 0 };
+    this.uploads.retain(() => false);
+    this.reactions.retain(() => false);
+    this.saved.retain((id) => id !== MAIN_CHAT);
   }
 
   /** Messages she asked Menaka to forget, live or while this browser was offline. */
@@ -509,9 +402,8 @@ export class GatewayClient {
       this.forgotten.add(id);
     }
     this.saved.drop(MAIN_CHAT, ids);
-    const c = this.chats.get(MAIN_CHAT);
-    if (!c) return;
-    this.patchChat(MAIN_CHAT, {
+    const c = this.chat;
+    this.patchChat({
       messages: c.messages.filter((m) => !m.id || !ids.has(m.id)).map((m) =>
         // Something still waiting to be sent mustn't bring the quote back.
         !m.id && m.replyTo && ids.has(m.replyTo) ? { ...m, replyTo: undefined, text: m.text.replace(/^> [^\n]+(?:\n\n|$)/, "") } : m),
@@ -519,84 +411,57 @@ export class GatewayClient {
     });
   }
 
-  /** Nouvelle liste des sous-dots : on oublie les conversations fermées. */
-  private onDots(dots: SubDot[]): void {
-    this.dots = dots;
-    this.saved.retain((id) => this.knows(id));
-    for (const id of [...this.chats.keys()]) {
-      if (!this.knows(id)) this.forgetChat(id);
-    }
-    if (!this.knows(this.activeChat)) this.activeChat = MAIN_CHAT;
-    this.publish();
-  }
-
   private onWelcome(frame: Json): void {
     if (this.connectTimer != null) clearTimeout(this.connectTimer);
     this.ready = true;
     this.supportsReactions = frame.reactions === true;
     this.revision = Number.isSafeInteger(frame.revision) && frame.revision >= 0 ? frame.revision : 0;
-    if (this.lastSeq && frame.reset_seq > this.lastSeq) this.forgetChat(MAIN_CHAT);
+    if (this.lastSeq && frame.reset_seq > this.lastSeq) this.forgetChat();
     this.attempt = 0;
-    if (Array.isArray(frame.dots)) this.onDots(toDots(frame.dots));
     const history: Json[] = Array.isArray(frame.history) ? frame.history : [];
     const activities: Json = frame.activities && typeof frame.activities === "object" ? frame.activities : {};
 
     if (frame.reset) {
-      // Nouvelle fenêtre (premier chargement, ou trop de retard) : le gateway n'envoie que la page
-      // récente du dot principal. On la prend, et les sous-dots repartent de zéro : leur page sera
-      // redemandée à leur ouverture. Ce qui a été tapé ici sans être enregistré est gardé.
-      for (const [id, c] of this.chats) {
-        const unsent = c.messages.filter((m) => m.role === "user" && m.id == null);
-        this.chats.set(id, { ...EMPTY_CHAT, oldestSeq: 0, messages: unsent, unread: c.unread });
-      }
-      const main = history.filter((e) => chatOf(e) === MAIN_CHAT);
-      // `loaded` avant la fusion : une conversation non chargée ne garde pas les événements.
-      this.patchChat(MAIN_CHAT, { oldestSeq: minSeq(main), hasMore: !!frame.has_more && minSeq(main) > 1, loaded: true });
+      // Keep only locally queued messages. A reconnect never copies another chat into this one.
+      const messages = this.chat.messages.filter((m) => m.role === "user" && m.id == null);
+      const main = history.filter(isOwner);
+      const oldestSeq = minSeq(main);
+      this.chat = { ...EMPTY_CHAT, messages, unread: this.chat.unread, oldestSeq, loaded: true,
+        hasMore: !!frame.has_more && oldestSeq > 1 };
       this.merge(main, false);
     } else {
-      // Rattrapage d'une coupure, toutes conversations confondues : ce que les dots ont écrit
-      // entre-temps compte comme non lu.
-      this.patchChat(MAIN_CHAT, { loaded: true });
+      this.patchChat({ loaded: true });
       this.merge(history, true);
       // Une réponse en streaming, un outil ou une carte peut avoir changé pendant la coupure : ces
       // mises à jour modifient l'événement sans nouveau `seq`, donc `hello` ne les rejoue pas.
       if (Array.isArray(frame.patches)) {
         this.merge(frame.patches.filter((p: Json) => {
           // A patch outside our loaded window must not create a gap in paginated history.
-          const chat = this.chats.get(chatOf(p));
-          return chat && (p.type === "tool" ? chat.tools : chat.messages).some((item) => item.id === p.id);
+          return isOwner(p) && (p.type === "tool" ? this.chat.tools : this.chat.messages).some((item) => item.id === p.id);
         }), false);
-      } else {
-        for (const [id, c] of this.chats) {
-          if (c.loaded && hasStaleEvents(c)) this.requestPage(id, this.lastSeq + 1, MAX_PAGE, "refresh");
-        }
+      } else if (hasStaleEvents(this.chat)) {
+        this.requestPage(this.lastSeq + 1, MAX_PAGE, "refresh");
       }
     }
     this.forgetMessages(frame.forgotten, frame.forgotten_ids);
-    for (const [id, c] of this.chats) {
-      this.chats.set(id, { ...c, activity: toActivity(activities[id] ?? (id === MAIN_CHAT ? frame.activity : "idle")) });
-    }
+    this.patchChat({ activity: toActivity(activities[MAIN_CHAT] ?? frame.activity) });
     if (typeof frame.seq === "number") this.lastSeq = Math.max(this.lastSeq, frame.seq);
     this.status = "online";
-    this.serverName = frame.agent ? String(frame.agent) : null;
-    this.loadIfNeeded(this.activeChat);
     this.publish();
     this.flushUnsent();
     for (const change of this.reactions.pending()) this.sendReaction(change);
   }
 
   private onHistoryPage(frame: Json): void {
-    const chat = chatOf(frame);
-    const mode = this.pageQueues.get(chat)?.shift();
-    if (!mode || !this.knows(chat)) return;
-    const events: Json[] = Array.isArray(frame.events) ? frame.events.filter((e: Json) => chatOf(e) === chat) : [];
+    const mode = this.pages.shift();
+    if (!mode) return;
+    const events: Json[] = Array.isArray(frame.events) ? frame.events.filter(isOwner) : [];
     if (mode !== "refresh") {
-      // `loaded` avant la fusion : une conversation non chargée ne garde pas les événements.
-      const c = this.chat(chat);
+      const c = this.chat;
       const oldest = minSeq(events);
-      this.patchChat(chat, {
+      this.patchChat({
         oldestSeq: oldest > 0 ? (c.oldestSeq === 0 ? oldest : Math.min(c.oldestSeq, oldest)) : c.oldestSeq,
-        hasMore: !!frame.has_more && oldest > 1 && (mode === "first" || oldest < c.oldestSeq),
+        hasMore: !!frame.has_more && oldest > 1 && oldest < c.oldestSeq,
         loadingOlder: false,
         loaded: true,
       });
@@ -623,44 +488,23 @@ export class GatewayClient {
 
   /* -- Fusion des événements ------------------------------------------------------------------- */
 
-  /**
-   * Insère ou remplace par id les messages et outils reçus (welcome, page, trame live), chacun dans
-   * sa conversation, en gardant ce que seul ce navigateur sait : clé locale, réactions, réponse à
-   * une question. Une conversation pas encore chargée ne garde rien : elle compte ses non lus.
-   */
   private merge(events: Json[], live: boolean): void {
     if (events.length === 0) return;
     let changed = false;
     for (const event of events) {
-      const chatId = chatOf(event);
-      if (!this.knows(chatId)) continue;
-      const c = this.chat(chatId);
-      const seen = this.present && chatId === this.activeChat;
-
-      if (!c.loaded) {
-        if (live && event.type !== "tool" && !seen) {
-          const incoming = toMessage(event);
-          if (incoming?.role === "agent") {
-            this.patchChat(chatId, { unread: c.unread + 1 });
-            changed = true;
-          }
-        }
-        continue;
-      }
-
+      if (!isOwner(event)) continue;
+      const c = this.chat;
       if (event.type === "tool") {
-        const tool = toTool(event, toolLabel);
+        const tool = toTool(event);
         if (!tool) continue;
         const index = c.tools.findIndex((t) => t.id === tool.id);
         const tools = index < 0 ? [...c.tools, tool] : c.tools.map((t, i) => (i === index ? { ...tool, seq: tool.seq || t.seq } : t));
-        this.patchChat(chatId, { tools });
+        this.patchChat({ tools });
         changed = true;
         continue;
       }
       const incoming = toMessage(event);
       if (!incoming) continue;
-      // A welcome can contain catch-up history marked live for unread counts.
-      incoming.livePreview = live && this.status === "online" && chatId === this.activeChat && previewsEnabled();
       let messages = c.messages;
       let unread = c.unread;
       let index = messages.findIndex((m) => m.id === incoming.id);
@@ -671,7 +515,7 @@ export class GatewayClient {
       if (index < 0) {
         const answer = incoming.clarify ? this.answers.get(incoming.id!) : undefined;
         messages = [...messages, answer ? { ...incoming, clarify: { ...incoming.clarify!, answer } } : incoming];
-        if (live && incoming.role === "agent" && !seen) unread++;
+        if (live && incoming.role === "agent" && !this.foreground) unread++;
       } else {
         const existing = messages[index];
         const merged: ChatMessage = {
@@ -689,78 +533,47 @@ export class GatewayClient {
         };
         messages = messages.map((m, i) => (i === index ? merged : m));
       }
-      this.patchChat(chatId, { messages: sortMessages(messages), unread });
+      this.patchChat({ messages: sortMessages(messages), unread });
       changed = true;
     }
     if (changed) this.publish();
   }
 
-  /** Applique [transform] aux messages qui correspondent, dans toutes les conversations. */
   private updateMessages(match: (m: ChatMessage) => boolean, transform: (m: ChatMessage) => ChatMessage): void {
-    let changed = false;
-    for (const [id, c] of this.chats) {
-      if (!c.messages.some(match)) continue;
-      this.chats.set(id, { ...c, messages: c.messages.map((m) => (match(m) ? transform(m) : m)) });
-      changed = true;
-    }
-    if (changed) this.publish();
+    if (!this.chat.messages.some(match)) return;
+    this.patchChat({ messages: this.chat.messages.map((m) => match(m) ? transform(m) : m) });
+    this.publish();
   }
 
   private updateTools(toolId: unknown, transform: (t: ToolCall) => ToolCall): void {
-    for (const [id, c] of this.chats) {
-      if (!c.tools.some((t) => t.id === toolId)) continue;
-      this.chats.set(id, { ...c, tools: c.tools.map((t) => (t.id === toolId ? transform(t) : t)) });
-      this.publish();
-      return;
-    }
+    if (!this.chat.tools.some((t) => t.id === toolId)) return;
+    this.patchChat({ tools: this.chat.tools.map((t) => t.id === toolId ? transform(t) : t) });
+    this.publish();
   }
 
-  private pageQueue(chat: string): PageMode[] {
-    let queue = this.pageQueues.get(chat);
-    if (!queue) {
-      queue = [];
-      this.pageQueues.set(chat, queue);
-    }
-    return queue;
-  }
-
-  /** `before` null : la page la plus récente. */
-  private requestPage(chat: string, before: number | null, limit: number, mode: PageMode): boolean {
-    if (!this.ready) return false;
-    const frame: Json = { type: "history_page", chat, limit };
-    if (before != null) frame.before_seq = before;
-    if (!this.sendFrame(frame)) return false;
-    this.pageQueue(chat).push(mode);
+  private requestPage(before_seq: number, limit: number, mode: PageMode): boolean {
+    if (!this.ready || !this.sendFrame({ type: "history_page", chat: MAIN_CHAT, limit, before_seq })) return false;
+    this.pages.push(mode);
     return true;
   }
 
   /** Renvoie ce qui a été tapé pendant la coupure ; le plugin déduplique par client_id. */
   private flushUnsent(): void {
-    for (const [chat, c] of this.chats) {
-      for (const m of c.messages) {
-        if (m.role === "user" && m.id == null && m.kind === "text") {
-          this.sendFrame({ type: "message", client_id: m.key, text: m.text, chat, reply_to: m.replyTo });
-        }
+    for (const m of this.chat.messages) {
+      if (m.role === "user" && m.id == null && m.kind === "text") {
+        this.sendFrame({ type: "message", client_id: m.key, text: m.text, chat: MAIN_CHAT, reply_to: m.replyTo });
       }
     }
-  }
-
-  private findMessage(key: string): ChatMessage | undefined {
-    for (const c of this.chats.values()) {
-      const found = c.messages.find((m) => m.key === key);
-      if (found) return found;
-    }
-    return undefined;
   }
 
   /* -- Actions de l'interface ------------------------------------------------------------------ */
 
   getDraft(): Draft {
-    return this.drafts.get(this.activeChat) ?? { text: "" };
+    return this.draft;
   }
 
   setDraft(draft: Draft) {
-    if (!this.disposed) this.drafts.set(this.activeChat, draft);
+    if (!this.disposed) this.draft = draft;
   }
 
   /** A reply being written loses its quote once Menaka has forgotten that message. */
@@ -772,11 +585,12 @@ export class GatewayClient {
     const targets = new Set(ids);
     const valid = this.snapshot.messages.flatMap((m) => m.id && targets.has(m.id) ? [m.id] : []);
     if (!valid.length) return;
-    this.saved.toggle(this.activeChat, mark, valid);
+    this.saved.toggle(MAIN_CHAT, mark, valid);
     this.publish();
   }
 
   send(input: string | Draft): boolean {
+    if (typeof input !== "string" && input.reply && this.chat.messages.some(m => m.id === input.reply?.id && m.group)) return false;
     const draft: Draft = typeof input === "string" ? { text: input } : { ...input, reply: this.current(input.reply) };
     if (this.disposed || (!draft.file && !draft.text.trim())) return false;
     if (draft.file && (!validFile(draft.file) || !captionFits(draft))) return false;
@@ -790,21 +604,18 @@ export class GatewayClient {
   }
 
   private enqueue(text: string, replyTo?: string, file?: File): boolean {
-    const chat = this.activeChat;
     const message: ChatMessage = {
       key: newClientId(), id: null, type: "message", role: "user", kind: file ? "file" : "text",
       text, replyTo, ts: Date.now(), seq: 0, turn: null, final: true, delivery: "sending", reactions: {},
       ...(file && { name: file.name.slice(0, 120), mime: file.type || "application/octet-stream", size: file.size }),
-      livePreview: previewsEnabled(),
     };
-    this.previews.sent(this.agent.session_id + ":" + chat, message.key);
-    this.patchChat(chat, { messages: [...this.chat(chat).messages, message] });
+    this.patchChat({ messages: [...this.chat.messages, message] });
     this.publish();
     if (file) {
-      this.uploads.add(message.key, chat, file);
+      this.uploads.add(message.key, MAIN_CHAT, file);
       this.sendUpload(message);
     } else if (this.ready) {
-      this.sendFrame({ type: "message", client_id: message.key, text, chat, reply_to: replyTo });
+      this.sendFrame({ type: "message", client_id: message.key, text, chat: MAIN_CHAT, reply_to: replyTo });
     }
     return true;
   }
@@ -815,25 +626,24 @@ export class GatewayClient {
   }
 
   recoverFile(key: string, retry: boolean) {
-    const chat = this.activeChat;
-    const { messages } = this.chat(chat);
+    const { messages } = this.chat;
     const pending = messages.find((m) => m.key === key && !m.id && m.uploadFailed);
     if (!pending) return;
     if (retry) {
-      this.patchChat(chat, { messages: messages.map((m) => m === pending ? { ...m, uploadFailed: false } : m) });
+      this.patchChat({ messages: messages.map((m) => m === pending ? { ...m, uploadFailed: false } : m) });
       this.sendUpload(pending);
     } else {
       this.uploads.forget(key);
-      this.patchChat(chat, { messages: messages.filter((m) => m !== pending) });
+      this.patchChat({ messages: messages.filter((m) => m !== pending) });
     }
     this.publish();
   }
 
   toggleReaction(key: string, emoji: string): void {
     const target = this.snapshot.messages.find((m) => m.key === key);
-    if (!target?.id || this.disposed || (!this.ready && !this.supportsReactions)) return;
+    if (!target?.id || target.group || this.disposed || (!this.ready && !this.supportsReactions)) return;
     const next = target.reactions.user === emoji ? null : emoji;
-    const change = this.reactions.queue(this.activeChat, target.id, next, newClientId());
+    const change = this.reactions.queue(MAIN_CHAT, target.id, next, newClientId());
     this.publish();
     if (this.ready) this.sendReaction(change);
   }
@@ -847,8 +657,8 @@ export class GatewayClient {
 
   /** Approuver = `once`, Refuser = `deny`, comme l'app. */
   answerApproval(key: string, approve: boolean): void {
-    const target = this.findMessage(key);
-    if (!target?.approval || target.approval.resolved || !target.id) return;
+    const target = this.chat.messages.find(m => m.key === key);
+    if (!target?.approval || target.group || target.approval.resolved || !target.id) return;
     const choice = approve ? "once" : "deny";
     if (!this.sendFrame({ type: "approval", approval_id: target.id, choice })) return;
     this.updateMessages(
@@ -858,8 +668,8 @@ export class GatewayClient {
   }
 
   answerClarify(key: string, response: string): void {
-    const target = this.findMessage(key);
-    if (!target?.clarify || target.clarify.answer != null || !target.id || !response.trim()) return;
+    const target = this.chat.messages.find(m => m.key === key);
+    if (!target?.clarify || target.group || target.clarify.answer != null || !target.id || !response.trim()) return;
     if (!this.sendFrame({ type: "clarify", clarify_id: target.id, response })) return;
     this.answers.set(target.id, response);
     this.updateMessages(
@@ -870,16 +680,15 @@ export class GatewayClient {
 
   /** Interrompt le tour en cours de la conversation ouverte (`/stop`, non écrit dans la conversation). */
   stop(): void {
-    this.sendFrame({ type: "stop", chat: this.activeChat });
+    this.sendFrame({ type: "stop", chat: MAIN_CHAT });
   }
 
   /** Page plus ancienne de la conversation ouverte, quand le haut du fil apparaît. */
   loadOlder(): void {
-    const chat = this.activeChat;
-    const c = this.chat(chat);
+    const c = this.chat;
     if (!c.loaded || !c.hasMore || c.loadingOlder || c.oldestSeq <= 1) return;
-    if (this.requestPage(chat, c.oldestSeq, PAGE_SIZE, "older")) {
-      this.patchChat(chat, { loadingOlder: true });
+    if (this.requestPage(c.oldestSeq, PAGE_SIZE, "older")) {
+      this.patchChat({ loadingOlder: true });
       this.publish();
     }
   }

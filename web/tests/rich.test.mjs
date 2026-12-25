@@ -7,7 +7,6 @@ import { chromium } from "playwright";
 
 const config = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url)));
 const headers = Object.fromEntries(config.headers[0].headers.map(({ key, value }) => [key, value]));
-const raster = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgQIAZTfNBwAAAABJRU5ErkJggg==";
 let browser;
 before(async () => {
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
@@ -21,7 +20,7 @@ function fence(html, language = "html-preview") {
   return "```" + language + "\n" + html + "\n```";
 }
 
-async function openChat(t, history = [], disabled = false) {
+async function openChat(t, history = []) {
   const page = await browser.newPage({ viewport: { width: 1120, height: 840 }, locale: "en-US" });
   page.setDefaultTimeout(5000);
   const errors = [];
@@ -39,7 +38,7 @@ async function openChat(t, history = [], disabled = false) {
     assert.deepEqual(errors, []);
     assert.deepEqual(outside, []);
   });
-  await page.route("**/*", async (route) => {
+  await page.context().route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== "https://menaka.test") {
       outside.push(url.origin);
@@ -48,13 +47,12 @@ async function openChat(t, history = [], disabled = false) {
     const path = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
     await route.fulfill({ path: "dist/" + path, headers });
   });
-  await page.addInitScript(({ history, disabled }) => {
+  await page.addInitScript(({ history }) => {
     if (window !== top) return;
     localStorage.setItem("dots.agents.v1", JSON.stringify([{
-      session_id: "here", url: "wss://gateway.test/ws", token: "synthetic", agent_id: "a",
+      session_id: "here", url: "wss://menaka.theom.app/dots/ws", token: "synthetic", agent_id: "a",
       name: "Menaka", species: "galet", palette: "sky", accessory: "none",
     }]));
-    if (disabled) localStorage.setItem("dots.linkPreviews.v1", "off");
     Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { window.copied = text; } } });
     window.requests = [];
     window.WebSocket = class FakeSocket {
@@ -74,13 +72,12 @@ async function openChat(t, history = [], disabled = false) {
         else window.requests.push(request);
       }
     };
-  }, { history, disabled });
+  }, { history });
   await page.goto("https://menaka.test/");
   await page.locator(".composer-field textarea").waitFor();
   const emit = frame => page.evaluate((f) => window.frame(f), frame);
   const previews = () => page.evaluate(() => window.requests.filter((f) => f.type === "link_preview"));
-  const waitFor = (count) => page.waitForFunction((n) => window.requests.filter((f) => f.type === "link_preview").length === n, count);
-  return { page, emit, previews, waitFor };
+  return { page, emit, previews };
 }
 
 test("Edited appears only on finalized agent edits, including reconnect patches", async t => {
@@ -132,7 +129,7 @@ test("a reply being written loses its quote when that message is forgotten", asy
   assert.equal(frame.reply_to, undefined);
 });
 
-test("GFM on both sides and captions, safe links, original copy, local tasks, opt-in image", async t => {
+test("GFM on both sides and captions, safe links, original copy, local tasks, linked image", async t => {
   const source = [
     "# Review", "", "~~draft~~ **Hello** &amp; $a^2+b^2$", "", "- [x] Read", "- [ ] Reply", "",
     "| Name | Count |", "| --- | ---: |", "| Menaka | 42 |", "",
@@ -140,7 +137,7 @@ test("GFM on both sides and captions, safe links, original copy, local tasks, op
     "[link](https://example.com/a?x=1&amp;y=2) [bad](javascript:alert(1))", "",
     "![sample](https://images.example.com/p.png)", "", '<img src="https://outside.test/leak" onerror="alert(9)">',
   ].join("\n");
-  const { page, emit, previews, waitFor } = await openChat(t, [
+  const { page, previews } = await openChat(t, [
     message(1, source, { role: "user" }),
     message(2, "[caption](https://example.org/page)", { kind: "file", name: "x.pdf", mime: "application/pdf" }),
     message(3, "Read https://example.com/ok. [secret](https://user:pass@bad.com/)"),
@@ -151,10 +148,10 @@ test("GFM on both sides and captions, safe links, original copy, local tasks, op
   assert.equal(await user.locator("del").textContent(), "draft");
   assert.equal(await user.locator(".md-code code").textContent(), "const n = 42;");
   assert.equal(await user.locator("td").last().textContent(), "42");
-  assert.equal(await user.locator(".md a").getAttribute("href"), "https://example.com/a?x=1&y=2");
+  assert.equal(await user.locator(".md a").first().getAttribute("href"), "https://example.com/a?x=1&y=2");
   assert.equal(await page.locator(".attachment-caption .md a").getAttribute("rel"), "noopener noreferrer");
   assert.deepEqual(await page.locator(".md a").evaluateAll(nodes => nodes.map(a => a.href)),
-    ["https://example.com/a?x=1&y=2", "https://example.org/page", "https://example.com/ok"]);
+    ["https://example.com/a?x=1&y=2", "https://images.example.com/p.png", "https://example.org/page", "https://example.com/ok"]);
   assert.equal(await user.locator("img").count(), 0);
   await user.getByRole("button", { name: "Steps" }).click();
   await user.getByText("Done", { exact: true }).waitFor();
@@ -163,13 +160,6 @@ test("GFM on both sides and captions, safe links, original copy, local tasks, op
   await user.locator(".md-original").press("Enter");
   assert.equal(await page.evaluate(() => window.copied), source);
   assert.deepEqual(await previews(), []);
-  await user.getByRole("button", { name: /Load image/ }).click();
-  await waitFor(1);
-  const [request] = await previews();
-  assert.equal(request.url, "https://images.example.com/p.png");
-  await emit({ ...request, title: "", description: "", image: raster });
-  await user.locator("img").waitFor();
-  assert.equal(await user.locator("img").getAttribute("src"), raster);
   assert.equal(await page.evaluate(() => window.requests.some(f => ["edit", "message"].includes(f.type))), false);
 });
 
@@ -256,88 +246,36 @@ test("HTML attachment uses the paired file socket once and previews only on clic
   await page.frameLocator("iframe").getByText("From attachment").waitFor();
 });
 
-test("draft debounce and dismissal carry through send, live citation cache, failure and opt-out", async t => {
-  const { page, emit, previews, waitFor } = await openChat(t, [message(1, "https://history.example.org/read")]);
+test("draft links stay local through debounce and deletion, sent links remain clickable", async t => {
+  const { page } = await openChat(t, [message(1, "https://history.example.org/read")]);
   const composer = page.locator(".composer-field textarea");
-  await composer.fill("https://example.com/artic");
-  await composer.fill("https://example.com/article#part1");
-  await waitFor(1);
-  const [first] = await previews();
-  assert.equal(first.url, "https://example.com/article");
-  assert.ok(first.ref);
-  await emit({ ...first, url: "https://wrong.test/", title: "wrong", description: "", image: "" });
-  await emit({ ...first, title: "Story", description: "Notes", image: raster });
-  await page.locator(".draft-preview").getByText("Story").waitFor();
-  if (process.env.RICH_TEST_ARTIFACTS) await page.screenshot({ path: process.env.RICH_TEST_ARTIFACTS + "/draft.png" });
-  await page.locator(".draft-preview").getByRole("button", { name: "Dismiss preview" }).click();
+  const draft = "https://example.org/unsent?private=1";
+  await composer.fill(draft);
+  // Advance past the former draft preview debounce before erasing the URL.
+  await page.waitForTimeout(800);
+  await composer.fill("");
+  assert.equal(await page.evaluate(() => JSON.stringify(window.requests).includes("example.org")), false);
+  const sent = "https://example.org/published#part";
+  await composer.fill(sent);
   await composer.press("Enter");
-  await page.locator(".bubble-user .md").waitFor();
-  assert.equal(await page.locator(".bubble-user .link-card").count(), 0);
-  await emit(message(2, "[article](https://example.com/article#part2) [second](https://example.org/second) [again](https://example.org/second)"));
-  await waitFor(2);
-  assert.equal(await page.locator(".bubble-agent .link-card a").getAttribute("href"), "https://example.com/article#part2");
-  const second = (await previews())[1];
-  assert.equal(second.url, "https://example.org/second");
-  await emit({ ...second, title: "<img src=x>", description: "", image: "data:image/svg+xml;base64,PHN2Zz4=" });
-  await page.getByText("<img src=x>", { exact: true }).waitFor();
-  assert.equal(await page.locator(".link-card img").count(), 1);
-  await page.locator(".link-card button").first().click();
-  assert.equal(await page.locator(".link-card").count(), 1);
-  await emit(message(3, "https://foo.example.org/failure"));
-  await waitFor(3);
-  await emit({ ...(await previews())[2], error: "unavailable" });
-  await emit(message(4, "https://foo.example.org/failure"));
-  await page.getByRole("button", { name: "More" }).click();
-  await page.getByRole("menuitemcheckbox", { name: "Link previews" }).click();
-  assert.equal(await page.evaluate(() => localStorage.getItem("dots.linkPreviews.v1")), "off");
-  assert.equal(await page.locator(".link-card, .md-image").count(), 0);
-  await composer.fill("https://private.example.org/draft");
-  await emit(message(5, "https://private.example.org/agent"));
-  await page.waitForTimeout(720);
-  assert.equal((await previews()).length, 3);
+  await page.locator(".bubble-user a").waitFor();
+  assert.equal(await page.locator(".bubble-user a").getAttribute("href"), sent);
+  const requests = await page.evaluate(() => window.requests.filter(f => f.type !== "presence"));
+  assert.deepEqual(requests.map(f => [f.type, f.chat, f.text]), [["message", "owner", sent]]);
 });
 
-test("no history, partial, local, code or offline requests, new completed links only", async t => {
-  const { page, emit, previews, waitFor } = await openChat(t, [
-    message(1, "[earlier](https://old.example.com/one)"),
-    message(2, "[earlier](https://old.example.com/two)", { role: "user" }),
+test("group history keeps its speaker and has no path to reply or react", async t => {
+  const { page, emit } = await openChat(t, [
+    message(1, "Old request", { role: "user", room: ["dot-a"] }),
+    message(2, "Archived message from our earlier group discussion", { speaker: "dot-a", speaker_name: "Guest" }),
+    message(3, "Hidden", { chat: "dot-a" }),
   ]);
-  await emit(message(3, "https://example.org/incomp", { final: false }));
-  await page.locator(".stream-caret").waitFor();
-  assert.equal(await page.locator(".bubble-agent").last().locator("a").count(), 0);
-  assert.deepEqual(await previews(), []);
-  const text = "https://example.org/complete https://127.0.0.1/test https://local.home/ \u0060https://example.org/code\u0060";
-  await emit({ type: "edit", id: "3", final: true, text });
-  await waitFor(1);
-  const [request] = await previews();
-  assert.equal(request.url, "https://example.org/complete");
-  await emit({ ...request, title: "Result", description: "", image: "https://outside.test/evil" });
-  await page.getByText("Result", { exact: true }).waitFor();
-  assert.equal(await page.locator(".link-card img").count(), 0);
-  await page.locator(".bubble-user .md-image").click();
-  await waitFor(2);
-  assert.equal((await previews())[1].url, "https://old.example.com/two");
-  await page.evaluate(() => window.disconnect());
-  await page.locator(".chat-status.is-offline").waitFor();
-  await page.locator("textarea").fill("https://offline.example.org/entry");
-  await page.waitForTimeout(700);
-  assert.equal((await previews()).length, 2);
-});
-
-test("newly sent links use automatic cards and disabled preference survives startup", async t => {
-  const { page, emit, previews, waitFor } = await openChat(t, [], true);
-  const composer = page.locator(".composer-field textarea");
-  await emit(message(1, "https://example.org/one"));
-  await composer.fill("https://example.org/two");
-  await page.waitForTimeout(700);
-  assert.deepEqual(await previews(), []);
-  await page.getByRole("button", { name: "More" }).click();
-  await page.getByRole("menuitemcheckbox", { name: "Link previews" }).click();
-  await composer.press("Enter");
-  await waitFor(1);
-  const request = (await previews()).find(f => f.url === "https://example.org/two");
-  await emit({ ...request, title: "Sent", description: "", image: "" });
-  await page.locator(".bubble-user .link-card").getByText("Sent", { exact: true }).waitFor();
+  await emit({ type: "dots", dots: [{ id: "dot-a", name: "Other" }] });
+  await page.getByText("Group history · Guest").waitFor();
+  assert.equal(await page.getByText("Hidden").count(), 0);
+  assert.equal(await page.locator(".message-options, .dot-switcher, .agent-item").count(), 0);
+  await page.getByText("Archived message from our earlier group discussion").dblclick({ position: { x: 8, y: 8 } });
+  assert.equal(await page.evaluate(() => window.requests.some(f => f.type === "reaction")), false);
 });
 
 test("unfinished, quoted and decorated fences remain source, only one preview starts automatically", async t => {

@@ -62,7 +62,7 @@ class AttachmentExportTest {
         ui.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
                 DotsTheme(DotAppearance().palette, dark = true) {
-                    ChatScreen(state, ConnectionState.Connected("test", 0), DotAppearance(zenMode = true),
+                    ChatScreen(state, ConnectionState.Connected("test", 0), DotAppearance(),
                         { error("Unexpected send") }, { _, _ -> }, { _, _ -> }, { _, _ -> }, {},
                         VoiceControls(mutableStateOf(null), Playback(), { true }, {}, {}, {}, { _, _ -> }),
                         attachments = AttachmentControls(load, { _, _ -> error("Unexpected open") }))

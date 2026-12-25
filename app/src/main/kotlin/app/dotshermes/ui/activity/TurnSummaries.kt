@@ -64,9 +64,6 @@ fun currentTurnTools(messages: List<ChatMessage>, tools: List<ToolCall>, busy: B
     return tools.filter { it.turn == turn }
 }
 
-/** L'agent est sur son navigateur en ce moment : sa dernière action du tour en cours est web. */
-fun isBrowsingNow(currentTools: List<ToolCall>): Boolean = currentTools.lastOrNull()?.kind == ToolKind.Web
-
 private fun requestLabel(content: MessageContent): String = when (content) {
     is MessageContent.Action -> content.label
     is MessageContent.Text -> content.text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim()

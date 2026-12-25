@@ -6,7 +6,6 @@ import app.dotshermes.data.model.CronAction
 import app.dotshermes.data.model.ScreenInput
 import app.dotshermes.data.model.ScreenState
 import app.dotshermes.data.model.SubDot
-import app.dotshermes.data.model.SubDotDraft
 import app.dotshermes.data.model.AgentProfile
 import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.ConnectionState
@@ -48,8 +47,6 @@ interface ChatRepository {
     val dots: StateFlow<List<SubDot>>
     /** Conversation affichée : `messages`, `tools`, `activity`… décrivent celle-ci. */
     val activeChat: StateFlow<String>
-    /** Activité de chaque conversation, pour animer les dots qui travaillent en arrière-plan. */
-    val chatActivity: StateFlow<Map<String, AgentActivity>>
     /** Messages de l'agent arrivés dans une conversation qui n'était pas affichée. */
     val unread: StateFlow<Map<String, Int>>
 
@@ -60,9 +57,6 @@ interface ChatRepository {
     val room: StateFlow<List<String>> get() = NoRoom
     /** Qui parle en ce moment dans ce salon ; null : le dot de la conversation (ou pas de débat en cours). */
     val speaker: StateFlow<String?> get() = NoSpeaker
-
-    /** Invite ces sous-dots dans le salon de la conversation affichée (liste vide : salon fermé). */
-    fun setRoom(dots: List<String>) {}
 
     /** Dernière fenêtre de consommation reçue (carte « Consommation » de la vue Activité) ; null : rien encore. */
     val usage: StateFlow<UsageWindow?> get() = NoUsage
@@ -99,15 +93,7 @@ interface ChatRepository {
 
     fun cronAction(id: String, action: CronAction) {}
 
-    fun selectChat(chat: String) {}
-
-    fun createDot(draft: SubDotDraft) {}
-
-    fun updateDot(id: String, draft: SubDotDraft) {}
-
-    /** Ferme un sous-dot : sa conversation est effacée côté gateway. */
     suspend fun clearMain(fresh: Boolean): String = "unsupported"
-    fun deleteDot(id: String) {}
 
     /** Rend la main à l'agent après une prise en main qu'il avait demandée. */
     fun finishTakeover(messageId: String) {}

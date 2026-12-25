@@ -6,7 +6,6 @@ import type { ChatMessage } from "../gateway/model";
 import { Icon } from "./icons";
 import { CodeBlock } from "./rich/CodeBlock";
 import { CopyButton } from "./rich/CopyButton";
-import { LinkCards, RemoteImage } from "./rich/LinkCards";
 import { isHtmlFence, parseMessage, safeHref } from "./rich/parse";
 import { labels } from "./rich/strings";
 import "./rich/rich.css";
@@ -102,7 +101,7 @@ function renderTokens(tokens: Token[], agent: boolean, final: boolean, topLevel 
       case "image": {
         const href = safeHref(token.href);
         return final && href?.startsWith("http")
-          ? <RemoteImage key={href} href={href} alt={token.text} />
+          ? <a href={href} title={href} target="_blank" rel="noopener noreferrer">{token.text || href}</a>
           : token.text || token.raw;
       }
       case "math": case "mathBlock": return final
@@ -114,13 +113,12 @@ function renderTokens(tokens: Token[], agent: boolean, final: boolean, topLevel 
 }
 
 export function Markdown({ message }: { message: ChatMessage }) {
-  const { text, final, key, role, livePreview } = message;
-  const { tokens, links } = useMemo(() => parseMessage(text), [text]);
-  const body = useMemo(() => renderTokens(tokens, role === "agent", final), [tokens, role, final]);
+  const { text, final, role } = message;
+  const { tokens } = useMemo(() => parseMessage(text), [text]);
+  const body = useMemo(() => renderTokens(tokens, role === "agent" && !message.group, final), [tokens, role, final, message.group]);
   return (
     <>
       <div class="md">{body}</div>
-      {final && !!links.length && <LinkCards links={links} owner={key} auto={!!livePreview} />}
       {final && <CopyButton text={text} original />}
     </>
   );

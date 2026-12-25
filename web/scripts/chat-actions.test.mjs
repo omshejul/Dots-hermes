@@ -65,7 +65,7 @@ const sent = (type) => socket.sent.filter((x) => x.type === type);
 
 test("negotiates reactions, advances revision only on welcome and overlays pending changes on patches", (t) => {
   const c = setup(t);
-  assert.deepEqual(socket.sent[0], { type: "hello", last_seq: 0, reactions: true, revision: 0, foreground: false });
+  assert.deepEqual(socket.sent[0], { type: "hello", last_seq: 0, reactions: true, forget: true, revision: 0, foreground: true });
   assert.deepEqual(last(c).reactions, initial.reactions);
   socket.frame({ type: "reaction", message_id: "one", emoji: null, revision: 30 });
   assert.deepEqual(last(c).reactions, { user: "🙌" });
@@ -120,19 +120,47 @@ test("legacy gateway sends once, accepts unscoped agent changes and preserves lo
   assert.deepEqual(last(c).reactions, { agent: "🥳", user: "👍" });
 });
 
-test("offline reactions stay on their original dot and are forgotten on deletion", (t) => {
-  const c = setup(t, { dots: [{ id: "dot-a" }] });
-  c.selectChat("dot-a");
-  socket.frame({ type: "history_page", chat: "dot-a", events: [{ ...initial, chat: "dot-a" }] });
-  socket.close();
-  c.toggleReaction("one", "👍");
-  c.selectChat("owner");
-  reconnect(c);
-  assert.equal(sent("reaction")[0].chat, "dot-a");
-  assert.deepEqual(last(c).reactions, initial.reactions);
-  socket.frame({ type: "dot_deleted", id: "dot-a" });
-  reconnect(c);
+test("legacy stores retain only a unique Menaka pairing, never a different gateway", async () => {
+  const { loadAgent } = await import("../src/store.ts");
+  const { validatePayload } = await import("../src/pairing/crypto.ts");
+  const menaka = { ...agent, url: "wss://menaka.theom.app/dots/ws", session_id: "menaka" };
+  const stored = (...agents) => {
+    localStorage.setItem("dots.agents.v1", JSON.stringify(agents));
+    return loadAgent();
+  };
+  assert.deepEqual(stored(agent, menaka), menaka);
+  assert.equal(stored(agent), null);
+  assert.equal(stored(menaka, { ...menaka, session_id: "other" }), null);
+  assert.throws(() => validatePayload({ v: 1, agents: [agent] }));
+  assert.throws(() => validatePayload({ v: 1, agents: [menaka, agent] }));
+  assert.equal(validatePayload({ v: 1, agents: [menaka] }).agents[0].session_id, "menaka");
+  stored();
+});
+
+test("legacy chats never enter owner, historical groups retain attribution without actions", t => {
+  const other = msg("hidden", 9, { chat: "dot-a" });
+  const c = setup(t, { dots: [{ id: "dot-a" }], history: [other, initial] });
+  socket.frame({ type: "edit", id: "one", chat: "dot-a", text: "Other" });
+  socket.frame(msg("hidden2", 11, { chat: "" }));
+  socket.frame(other);
+  assert.equal(c.getSnapshot().messages.length, 1);
+  assert.equal(last(c).text, "Hello");
+  socket.frame(msg("question", 12, { role: "user", room: ["dot-a"] }));
+  socket.frame(msg("guest", 13, { speaker: "dot-a", speaker_name: "Guest", turn: "question" }));
+  assert.equal(last(c).speaker, "Guest");
+  assert.equal(c.send({ text: "Reply", reply: { id: "guest", quote: "Hello" } }), false);
+  c.toggleReaction("guest", "👍");
+  c.followUp("guest", "continue");
+  socket.frame(msg("host", 14, { room: ["dot-a"], turn: "question" }));
+  c.followUp("host", "continue");
+  assert.deepEqual(sent("message"), []);
   assert.deepEqual(sent("reaction"), []);
+  socket.close();
+  c.send("Fresh");
+  reconnect(c, { history: [other] });
+  assert.equal(sent("message").length, 1);
+  assert.equal(sent("message")[0].chat, "owner");
+  assert.equal(sent("message")[0].text, "Fresh");
 });
 
 test("linked reply uses remote ID including attachments, survives retry and does not merge equal text", (t) => {
@@ -201,16 +229,12 @@ test("attachment retries are reconciled on history by client ID, even if ack was
 });
 
 test("pins, stars, files, clarification answers and drafts are isolated and revoke purges state", async (t) => {
-  const c = setup(t, { dots: [{ id: "dot-a" }] });
+  const c = setup(t);
   c.setDraft({ text: "private draft" });
   c.toggleMark("pin", ["one"]);
   c.toggleMark("star", ["one", "not-a-message"]);
   assert.deepEqual([...new SavedMessages(agent).get("owner").star], ["one"]);
   assert.equal(new SavedMessages({ session_id: "other" }).get("owner").star.size, 0);
-  c.selectChat("dot-a");
-  assert.equal(c.getSnapshot().marks.pin.size, 0);
-  assert.equal(c.getDraft().text, "");
-  c.selectChat("owner");
   assert.equal(c.getDraft().text, "private draft");
   socket.frame({ type: "clarify", id: "q", seq: 11, question: "Example?" });
   c.answerClarify("q", "private answer");
@@ -292,19 +316,14 @@ test("local date and keyword combine across captions, transcripts, links, media,
   assert.match(excerpt(rows[3]), /Plan a trip/);
 });
 
-test("timeout keeps the file recoverable on the original dot, even while reading another chat", async (t) => {
+test("timeout keeps the file recoverable with its original ID", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const c = setup(t, { dots: [{ id: "dot-b" }] });
-  c.selectChat("dot-b");
-  socket.frame({ type: "history_page", chat: "dot-b", events: [] });
+  const c = setup(t, { history: [] });
   c.send({ text: "", file: new File(["content"], "example") });
   const key = last(c).key;
-  c.selectChat("owner");
   await tick();
-  assert.equal(sent("file")[0].chat, "dot-b");
+  assert.equal(sent("file")[0].chat, "owner");
   t.mock.timers.tick(90000);
-  assert.equal(last(c).uploadFailed, undefined);
-  c.selectChat("dot-b");
   assert.equal(last(c).uploadFailed, true);
   c.recoverFile(key, true);
   await tick();

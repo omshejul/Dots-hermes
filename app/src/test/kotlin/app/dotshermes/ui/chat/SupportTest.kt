@@ -297,14 +297,12 @@ class SupportTest {
                 .put("label", label).put("detail", "Details $index")
             GatewayProtocol.toMessage(event)!!
         }
-        for (zen in listOf(false, true)) {
-            val rows = buildChatRows(records, AgentActivity.Idle, zenMode = zen)
-            val receipts = rows.filterIsInstance<ChatRow.Action>()
-            assertEquals(listOf("Problem report sent", "Change request sent"), receipts.map { it.record.label })
-            assertEquals(listOf("Details 1", "Details 0"), receipts.map { it.record.detail })
-            assertTrue(rows.none { it is ChatRow.Bubble })
-            assertNull(rows.withUnread(setOf(1L, 2L)).divider)
-        }
+        val rows = buildChatRows(records, AgentActivity.Idle)
+        val receipts = rows.filterIsInstance<ChatRow.Action>()
+        assertEquals(listOf("Problem report sent", "Change request sent"), receipts.map { it.record.label })
+        assertEquals(listOf("Details 1", "Details 0"), receipts.map { it.record.detail })
+        assertTrue(rows.none { it is ChatRow.Bubble })
+        assertNull(rows.withUnread(setOf(1L, 2L)).divider)
     }
 
     @Test fun settingsRequiresTextAndKeepsItOnBusyOrOffline() {
@@ -314,7 +312,7 @@ class SupportTest {
         rule.setContent {
             DotsTheme(DotAppearance().palette, dark = true) {
                 Box(Modifier.verticalScroll(rememberScrollState())) {
-                    AgentSettings(AgentProfile("Menaka", ""), ConnectionState.Connected("test", 1), DotAppearance(),
+                    AgentSettings(ConnectionState.Connected("test", 1), DotAppearance(),
                         {}, {}, {}, {}, "1", "Check for updates", {}, {}, onDoodles = {},
                         onRequestChange = { opened = true })
                 }
