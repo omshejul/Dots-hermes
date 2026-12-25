@@ -122,7 +122,7 @@ internal class GuideCaption(
     init {
         val d = resources.displayMetrics.density
         fun dp(x: Int) = (x * d).roundToInt()
-        val tint = 0xFFB4D9FF.toInt()
+        val tint = 0xFF94E5BB.toInt()
         val textView = object : TextView(context) {
             val brush = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = tint
@@ -152,8 +152,9 @@ internal class GuideCaption(
             ellipsize = if (expanded) null else TextUtils.TruncateAt.END
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             text = SpannableStringBuilder(status).apply label@{
-                val color = if (status == "Screen visible") 0xFF94F1C2.toInt() else 0xFFFFDF9A.toInt()
-                setSpan(ForegroundColorSpan(color), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (status == "Screen visible") {
+                    setSpan(ForegroundColorSpan(tint), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
                 if (hint == null) return@label
                 if (isNotEmpty()) append("\n")
                 val titleStart = length
@@ -163,14 +164,15 @@ internal class GuideCaption(
                     append("\n")
                     val start = length
                     append(hint.detail)
-                    setSpan(ForegroundColorSpan(0xFFDEEDFF.toInt()), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    setSpan(ForegroundColorSpan(0xFFD6D7DB.toInt()), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     setSpan(RelativeSizeSpan(.93f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
             }.also { words = CaptionWords(it) }
             if (hint != null) setOnClickListener { toggle() }
         }
         background = GradientDrawable().apply {
-            setColor(0xFF103358.toInt())
+            setColor(0xFF202124.toInt())
+            setStroke(dp(1), 0x30FFFFFF)
             val r = 23 * d
             cornerRadii = floatArrayOf(r, r, r, r, 7 * d, 7 * d, r, r)
         }
