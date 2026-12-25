@@ -448,7 +448,7 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
             raise delegation.UsageSkipped
         payload = json.dumps({**data, **recall, **extra}, ensure_ascii=False, separators=(",", ":"))
         raw = await asyncio.to_thread(isolated_reply, prompt, payload, SOL, r.home / "codex/auth.json",
-                                      max_chars=3200, timeout=45, tools_off=True, effort="low", stage="heartbeat")
+                                      max_chars=3200, timeout=120, tools_off=True, effort="high", stage="heartbeat")
         items = _planner_output(raw, originals)
         if not isinstance(items, (dict, list)):
             raise ValueError("Invalid heartbeat plan")
