@@ -1270,6 +1270,8 @@ class DotsAdapter(BasePlatformAdapter):
         if self._agent_name == "Menaka":
             from gateway.run import _gateway_runner_ref
             from .steering import install
+            from .reminder_voice import install_review_route
+            install_review_route(get_hermes_home())
             runner = _gateway_runner_ref()
             install(runner)
             if not is_reconnect:

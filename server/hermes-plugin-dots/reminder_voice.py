@@ -179,3 +179,35 @@ def search_json(auth, request, candidates=None):
     if not isinstance(data, dict):
         raise ValueError("Invalid search response")
     return data
+
+
+def install_review_route(home):
+    """Keep Hermes' restricted review loop, but use the login that actually ran the turn."""
+    from agent import background_review as review
+    from agent import credential_sources
+    from hermes_cli import auth_codex
+    from hermes_constants import get_hermes_home
+
+    original = review._resolve_review_runtime
+    if getattr(original, "_menaka_route", False):
+        return
+
+    def resolve(agent, task_cfg=None):
+        if (getattr(agent, "platform", None) not in ("dots", "instagram")
+                or getattr(agent, "api_mode", None) != "codex_app_server"
+                or agent.provider != "custom" or get_hermes_home() != home):
+            return original(agent, task_cfg)
+        task = review._background_review_task_config(task_cfg)
+        if task.get("provider") not in (None, "", "auto") or task.get("api_key") or task.get("base_url"):
+            return original(agent, task_cfg)
+        # App-server never used the parent's direct API key. Read only the current
+        # access token per fork; Codex alone owns storage and refresh.
+        tokens = credential_sources.adopt_external_logins_enabled() and auth_codex._import_codex_cli_tokens()
+        if not tokens:
+            raise RuntimeError("Menaka review needs the active Codex login")
+        return dict(provider="openai-codex", model=agent.model, api_mode="codex_responses",
+                    base_url=auth_codex.DEFAULT_CODEX_BASE_URL, api_key=tokens["access_token"],
+                    credential_pool=None, request_overrides={}, routed=False)
+
+    resolve._menaka_route = True
+    review._resolve_review_runtime = resolve

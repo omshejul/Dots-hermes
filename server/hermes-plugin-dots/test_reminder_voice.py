@@ -129,3 +129,36 @@ class AudioIsolation(TestCase):
                 voice.isolated_reply("Listen", "Transcribe", voice.ASTRA, Path("/unused"), audio=Path("/note.wav"))
             client.request.assert_called_once()
             client.close.assert_called_once()
+
+
+class ReviewRoute(TestCase):
+    def test_only_default_menaka_reviews_borrow_the_active_login(self):
+        from types import SimpleNamespace
+        from agent import background_review as review
+        from hermes_cli.auth_codex import DEFAULT_CODEX_BASE_URL
+        from hermes_constants import get_hermes_home
+        parent = SimpleNamespace(platform="dots", api_mode="codex_app_server", provider="custom",
+            model="synthetic", _current_main_runtime=lambda: dict(api_mode="codex_app_server",
+            api_key="unused", base_url="https://example.invalid"))
+        original = review._resolve_review_runtime
+        self.addCleanup(setattr, review, "_resolve_review_runtime", original)
+        read = self.enterContext(patch("hermes_cli.auth_codex._import_codex_cli_tokens",
+                                       return_value={"access_token": "fixture"}))
+        self.enterContext(patch("agent.credential_sources.adopt_external_logins_enabled", return_value=True))
+        voice.install_review_route(get_hermes_home())
+        voice.install_review_route(get_hermes_home())
+        for platform in ("dots", "instagram"):
+            parent.platform = platform
+            route = review._resolve_review_runtime(parent, {"provider":"auto"})
+            self.assertEqual((route["provider"], route["api_mode"], route["base_url"], route["api_key"]),
+                             ("openai-codex", "codex_responses", DEFAULT_CODEX_BASE_URL, "fixture"))
+            self.assertIsNone(route["credential_pool"])
+        read.return_value = None
+        with self.assertRaises(RuntimeError):
+            review._resolve_review_runtime(parent, {})
+        parent.platform = "cli"
+        self.assertEqual(review._resolve_review_runtime(parent, {})["api_key"], "unused")
+        parent.platform = "dots"
+        parent.api_mode = "codex_responses"
+        self.assertEqual(review._resolve_review_runtime(parent, {})["api_key"], "unused")
+        self.assertEqual(read.call_count, 3)

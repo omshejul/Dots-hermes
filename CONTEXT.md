@@ -12,7 +12,7 @@ Settings opens [PortraitViewer](app/src/main/kotlin/app/dotshermes/ui/components
 
 [ChatHaptics.kt](app/src/main/kotlin/app/dotshermes/ui/chat/ChatHaptics.kt) uses Android’s light touch feedback for message gestures and toggles. Keep passive updates quiet. Verify with `ChatNavigationUiTest`.
 
-Hermes voice notes and downloaded WhatsApp audio use [voice_notes.py](server/hermes-plugin-dots/voice_notes.py) on the VPS. Set `stt.provider` to `menaka` with a command provider running `~/.local/share/hermes-agent/.venv314/bin/python -B ~/.hermes/plugins/dots/voice_notes.py {input_path}`. Astra Medium transcribes first. Only failed or empty transcripts go to `sarvam-transcribe`. Live composer dictation is separate.
+Hermes voice notes and downloaded WhatsApp audio use [voice_notes.py](server/hermes-plugin-dots/voice_notes.py) on the VPS. Set `stt.provider` to `menaka` with a command provider running `~/.local/share/hermes-agent/.venv314/bin/python -B ~/.hermes/plugins/dots/voice_notes.py {input_path}`. Astra Medium transcribes first. Only failed or empty transcripts go to `sarvam-transcribe`. Live composer dictation is separate. Default Menaka background reviews use the active Codex login read-only via reminder_voice.install_review_route. Test with test_reminder_voice.
 
 For dropped calls, inspect the bounded metadata in ~/.hermes/platforms/dots/calls.jsonl. Compare first_pcm, received, visible and the final event. Android's CallGuide waits five seconds for a receipt before showing unconfirmed delivery. Only visible means the screen was read. Verify with CallGuideTest, ScreenProjectionTest and test_voice_call.
 
