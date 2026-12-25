@@ -590,11 +590,27 @@ class PlaceBridge:
             args["delivery"] = delivery
             args["turn"] = turn
         else:
-            phones = [ws for ws, c in self.adapter._clients.items()
-                      if c.get("web") is None and not ws.closed and
-                      (c.get("device_info") if device else c.get("places") and c.get("foreground"))]
-            if len(phones) != 1:
-                return {"error": "Open the updated Menaka chat on one phone and retry."}
+            # Allow brief reconnects only before dispatch. Never replay a phone request.
+            turn = getattr(self.adapter, "_turns", {}).get("owner")
+            for attempt in range(9):
+                clients = [(ws, c) for ws, c in self.adapter._clients.items()
+                           if c.get("web") is None and not ws.closed]
+                phones = [ws for ws, c in clients if
+                          (c.get("device_info") if device else c.get("places") and c.get("foreground"))]
+                if phones or device or not turn or attempt == 8:
+                    break
+                await asyncio.sleep(0.25)
+                if (getattr(self.adapter, "_turns", {}).get("owner") != turn
+                        or "owner" in getattr(self.adapter, "_rooms", {})):
+                    return {"error": "Chat turn changed. No request sent."}
+            if len(phones) > 1:
+                return {"error": "Multiple eligible phone sessions. Keep just one open and retry."}
+            if not phones:
+                if device or not clients:
+                    return {"error": "No eligible phone connected. Reconnect Menaka and retry."}
+                if not any(c.get("places") for _, c in clients):
+                    return {"error": "No connected phone reported location reminder support."}
+                return {"error": "Keep the private Menaka chat visible on your phone and retry."}
             ws = phones[0]
             if extra and not self.adapter._clients[ws].get("native"):
                 return {"error": "Paired Android phone required."}
@@ -664,7 +680,10 @@ class PlaceBridge:
                 if "screen" in args["sections"] and result.get("screenshot_jpeg") and hasattr(self.adapter, "reminders"):
                     await self.adapter.reminders.confirmed("Screenshot shared", "You shared one image with Menaka.")
                 return result
-            return await asyncio.wait_for(future, 6 if args["action"] == "list" else 45)
+            result = await asyncio.wait_for(future, 6 if args["action"] == "list" else 45)
+            if args["action"] != "list" and result.get("error") == "Phone disconnected.":
+                return {"status": "unconfirmed", "instruction": "Phone disconnected. Check Places. Do not repeat the change."}
+            return result
         except asyncio.TimeoutError:
             if draft:
                 return {"error": "No confirmation before timeout. Check the destination or Reminders. Do not retry."}

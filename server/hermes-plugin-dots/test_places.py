@@ -39,6 +39,24 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             finally:
                 bridge.close()
 
+    async def test_reconnect_before_dispatch_only(self):
+        phone = Phone()
+        adapter = SimpleNamespace(_clients={}, _turns={"owner": "turn"})
+        bridge = PlaceBridge(adapter)
+
+        async def push(frame, target):
+            self.assertIs(target, phone)
+            bridge.receive(phone, dict(ref=frame["ref"], result={"status": "saved"}))
+
+        adapter._push = AsyncMock(side_effect=push)
+        asyncio.get_running_loop().call_soon(adapter._clients.update, {phone: dict(places=True, foreground=True)})
+        result = await bridge.call({"action": "add", "place": "test", "task": "test"})
+        self.assertEqual(result, {"status": "saved"})
+        adapter._push.assert_awaited_once()
+        adapter._clients[Phone()] = dict(places=True, foreground=True)
+        self.assertIn("Multiple", (await bridge.call({"action": "list"}))["error"])
+        adapter._push.assert_awaited_once()
+
     async def test_offline_retry_adds_one_chat_message(self):
         events = {}
         def add(event):
@@ -57,3 +75,16 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("error", personal_tools.location_reminder("add", "home", "call", after="25:12"))
         self.assertIn("error", personal_tools.location_reminder("edit", "home", "call"))
         self.assertIn("error", personal_tools.location_reminder("add", "home"))
+
+    async def test_changed_turn_cancels_wait_and_disconnect_never_replays(self):
+        phone = Phone()
+        adapter = SimpleNamespace(_clients={}, _turns={"owner": "turn"}, _push=AsyncMock())
+        bridge = PlaceBridge(adapter)
+        args = dict(action="add", place="studio", task="test")
+        asyncio.get_running_loop().call_soon(adapter._turns.update, {"owner":"other"})
+        self.assertIn("turn changed", (await bridge.call(args))["error"])
+        adapter._push.assert_not_awaited()
+        adapter._clients[phone] = dict(places=True, foreground=True)
+        adapter._push.side_effect = lambda frame, ws: bridge.disconnected(ws)
+        self.assertEqual((await bridge.call(args))["status"], "unconfirmed")
+        adapter._push.assert_awaited_once()
