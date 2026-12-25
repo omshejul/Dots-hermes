@@ -27,22 +27,12 @@ internal fun supportPreview(content: MessageContent): String? = when (content) {
     else -> null
 }
 
-private val sensitive = Regex(
-    """[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]|""" +
-        """\b(?:password|passcode|passwd|otp|pin|bearer|authorization|cookie|secret|""" +
-        """(?:api|private|access)[ _-]?key|(?:access|refresh)?[ _-]?token|verification code)\b|""" +
-        """^\s*\d{4,8}\s*$|\b(?:code|passphrase|cvv)\s*(?:is|[:=])?\s*\d{3,8}\b|""" +
-        """\b(?:one[ -]?time (?:code|password)|recovery phrase|seed phrase|passphrase)\b|""" +
-        """\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza)[\w-]+|""" +
-        """[a-z0-9_+/=-]{32,}|https?://\S*[?@#]|data:\S+;base64,""", RegexOption.IGNORE_CASE
-)
-
-internal fun supportSensitive(link: AgentLink, value: String): Boolean =
-    sensitive.containsMatchIn(value) || value.contains(link.token.trim())
+internal fun containsConnectionToken(link: AgentLink, value: String): Boolean =
+    link.token.isNotBlank() && value.contains(link.token.trim())
 
 internal fun supportPayload(link: AgentLink, message: ChatMessage?, comment: String): String? {
     if (link.url != BuildConfig.DEFAULT_GATEWAY_URL || link.remoteId.isNullOrBlank() || link.token.isBlank()) return null
-    if (comment.length > COMMENT_LIMIT || supportSensitive(link, comment) || (message == null && comment.isBlank())) return null
+    if (comment.length > COMMENT_LIMIT || containsConnectionToken(link, comment) || (message == null && comment.isBlank())) return null
     return JSONObject().apply {
         put("action", if (message == null) "change" else "problem")
         put("agent_id", link.remoteId)
@@ -55,7 +45,7 @@ internal fun supportPayload(link: AgentLink, message: ChatMessage?, comment: Str
             // Part of the signed payload. Older dialogs promised a preview-only report.
             put("context", "relevant")
             put("message_id", message.remoteId)
-            put("message", if (supportSensitive(link, preview)) REFERENCE_ONLY else preview)
+            put("message", if (containsConnectionToken(link, preview)) REFERENCE_ONLY else preview)
         }
     }.toString()
 }
@@ -100,7 +90,7 @@ internal suspend fun changeProgress(context: Context, agent: String, id: String)
 
 internal suspend fun sendSupport(context: Context, link: AgentLink, message: ChatMessage?, comment: String): String {
     if (!currentSupportLink(context, link)) return "offline"
-    if (supportSensitive(link, comment)) return "unsafe_comment"
+    if (containsConnectionToken(link, comment)) return "connection_token"
     if (message != null && (message.remoteId.isNullOrBlank() || message.speaker != null ||
             supportPreview(message.content).isNullOrBlank())) return "missing_message"
     val raw = supportPayload(link, message, comment) ?: return "invalid"

@@ -82,18 +82,17 @@ class SupportTest {
         assertNull(supportPayload(link.copy(url = "wss://other.invalid"), message, "test"))
         assertNull(supportPayload(link, null, "  "))
         assertNull(supportPayload(link, null, "x ".repeat(501)))
-        for (bad in listOf(link.token, "password: private", "API_KEY=abc", "Bearer abc", "code\u202etext")) {
-            assertNull(supportPayload(link, null, bad))
-            assertNull(supportPayload(link, message, bad))
-        }
-        for (text in listOf("Drop a location pin. 📌", "PIN 1234", "Your code is 4567", link.token, "https://example.org/?x=y")) {
-            val raw = supportPayload(link, message.copy(content = MessageContent.Text(text)), "Please check")!!
-            assertFalse(raw.contains(text))
-            val report = JSONObject(raw)
-            assertEquals("[Message preview omitted]", report.getString("message"))
-            assertEquals("relevant", report.getString("context"))
-            assertEquals("selected", report.getString("message_id"))
-            assertEquals("Please check", report.getString("comment"))
+        assertNull(supportPayload(link, null, link.token))
+        assertNull(supportPayload(link, message, link.token))
+        val protected = supportPayload(link, message.copy(content = MessageContent.Text(link.token)), "")!!
+        assertFalse(protected.contains(link.token))
+        assertEquals("[Message preview omitted]", JSONObject(protected).getString("message"))
+        for (text in listOf("Drop a location pin. 📌", "PIN 1234", "Your code is 4567", "password reset", "123456",
+                "API_KEY=example", "name@example.org", "https://example.org/?x=y", "a".repeat(64))) {
+            val report = JSONObject(supportPayload(link, message.copy(content = MessageContent.Text(text)), text)!!)
+            assertEquals(text, report.getString("message"))
+            assertEquals(text, report.getString("comment"))
+            assertEquals(text, JSONObject(supportPayload(link, null, text)!!).getString("comment"))
         }
         val change = JSONObject(supportPayload(link, null, "  Larger text  ")!!)
         assertEquals("change", change.getString("action"))
@@ -112,27 +111,28 @@ class SupportTest {
         }
     }
 
-    @Test fun filteredMessageCanBeReportedWithoutCopyingIt() {
-        val text = "Drop a location pin. 📌"
+    @Test fun reportLocationPinWithComment() {
+        val text = "I sent a location pin for the library."
         val selected = message.copy(content = MessageContent.Text(text))
+        val attempts = mutableListOf<String>()
         rule.setContent {
             DotsTheme(DotAppearance().palette, dark = true) {
-                SupportDialog(text, {}, referenceOnly = app.dotshermes.device.supportSensitive(link, text)) {
-                    if (supportPayload(link, selected, it) == null) "unsafe_comment" else "sent"
+                SupportDialog(text, {}) {
+                    attempts += supportPayload(link, selected, it)!!
+                    if (attempts.size == 1) "offline" else "sent"
                 }
             }
         }
-        rule.onNodeWithText(text).assertDoesNotExist()
-        rule.onNodeWithText("Preview hidden", substring = true).assertIsDisplayed()
-        val field = rule.onNodeWithText("Comment (optional)")
-        field.performTextInput("PIN 1234")
+        rule.onNodeWithText(text).assertIsDisplayed()
+        val comment = "The pin opens the wrong address."
+        rule.onNodeWithText("Comment (optional)").performTextInput(comment)
+        snapshot("map")
         rule.onNodeWithText("Send report").performClick()
-        rule.onNodeWithText("Remove private details", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Reconnect", substring = true).assertIsDisplayed()
         snapshot("error")
-        field.performTextReplacement("Please check the map.")
-        snapshot("hidden")
         rule.onNodeWithText("Send report").performClick()
         rule.onNodeWithText("Problem report sent").assertIsDisplayed()
+        assertEquals(comment, JSONObject(attempts.last()).getString("comment"))
         snapshot("sent")
     }
 

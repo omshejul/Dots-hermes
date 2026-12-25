@@ -46,7 +46,7 @@ import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.MAIN_CHAT
 import app.dotshermes.device.sendSupport
 import app.dotshermes.device.supportPreview
-import app.dotshermes.device.supportSensitive
+import app.dotshermes.device.containsConnectionToken
 import app.dotshermes.device.DeviceAccess
 import app.dotshermes.device.DeviceAccessDialog
 import app.dotshermes.ui.agent.AgentSettings
@@ -521,7 +521,7 @@ fun HermesApp(
         if (supportOpen && supportLink != null) {
             val target = selectedMessage
             val preview = target?.let { supportPreview(it.content).orEmpty() }
-            SupportDialog(preview, referenceOnly = preview != null && supportSensitive(supportLink, preview), onDismiss = {
+            SupportDialog(preview, referenceOnly = preview != null && containsConnectionToken(supportLink, preview), onDismiss = {
                 supportOpen = false
                 selectedMessage = null
             }) { comment -> sendSupport(context, supportLink, target, comment) }

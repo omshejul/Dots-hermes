@@ -64,7 +64,7 @@ internal fun SupportDialog(
                     Text(if (problem) "Report a problem" else "Request a change",
                         Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall, color = Ink.Primary)
                     if (referenceOnly) {
-                        Text("Preview hidden because this message may contain private details.",
+                        Text("Preview hidden because it contains the app’s connection token.",
                             color = Ink.Primary, style = MaterialTheme.typography.bodyMedium)
                     } else if (preview != null) ReportPreview(preview, accent)
                     val overLimit = comment.length > COMMENT_LIMIT
@@ -98,7 +98,7 @@ internal fun SupportDialog(
                             color = muted, style = MaterialTheme.typography.bodySmall)
                     }
                     result?.let {
-                        Text(supportError(it, problem), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        Text(supportError(it), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -122,7 +122,7 @@ internal fun SupportDialog(
                             result = try {
                                 when (val status = send(input)) {
                                     "sent", "busy", "offline", "unpaired", "invalid", "skipped", "unavailable",
-                                    "unsafe_comment", "missing_message" -> status
+                                    "connection_token", "missing_message" -> status
                                     else -> "unknown"
                                 }
                             } catch (e: CancellationException) {
@@ -201,12 +201,11 @@ private fun SupportReceipt(problem: Boolean, status: String?, comment: String, a
     }
 }
 
-private fun supportError(status: String, problem: Boolean) = when (status) {
+private fun supportError(status: String) = when (status) {
     "busy" -> "Support is busy. Nothing was sent. Try again in a moment."
     "offline" -> "Reconnect to your private chat and try again."
     "unpaired" -> "Couldn’t verify this phone. Check your connection to Menaka and try again."
-    "unsafe_comment" -> if (problem) "Remove private details, reword your comment or leave it blank."
-        else "Remove private details or reword your request and try again."
+    "connection_token" -> "Remove the app’s connection token and try again."
     "invalid" -> "Couldn’t verify these details. Nothing was sent."
     else -> "Support is unavailable. Nothing was sent. Try again later."
 }

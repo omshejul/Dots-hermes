@@ -182,6 +182,18 @@ class TechnicalRepairs(unittest.TestCase):
         self.assertEqual(broker.handle(self.feedback(**old, context="relevant"))["status"], "sent")
         self.assertEqual(len(self.sent), 1)
 
+    def test_feedback_keeps_user_text_in_the_private_report(self):
+        for text in ("Drop a location pin.", "OTP 123456", "Password reset", "123456",
+                     "https://example.invalid/?code=123", "api_key=ABC", "x" * 40):
+            for fields in (dict(action="change", comment=text),
+                           dict(action="problem", message_id="selected", message=text,
+                                comment=text, context="relevant")):
+                self.assertEqual(broker.handle(self.feedback(**fields))["status"], "sent")
+                body = json.loads(self.sent[-1].split("\n\n")[1])["untrusted_feedback"]
+                self.assertEqual(body["comment"], text)
+                if fields["action"] == "problem":
+                    self.assertEqual(body["message"], text)
+
     def test_reject_invalid_support_before_work(self):
         request = self.feedback()
         problem = self.feedback(action="problem", message="Yes", message_id="selected")
@@ -194,10 +206,8 @@ class TechnicalRepairs(unittest.TestCase):
                       self.feedback(action="problem", message="Yes", message_id="\ud800"),
                       dict(request, thread_id="other"), self.feedback(ts=0), self.feedback(chat="other"),
                       self.feedback(comment=" \n"), self.feedback(action="problem"), self.feedback(action="approve"),
-                      self.feedback(comment="a " * 501), self.feedback(history=[]), self.feedback(comment="OTP 123456"),
-                      self.feedback(comment="https://example.invalid/?code=123"), self.feedback(comment="api_key=ABC"),
-                      self.feedback(comment="123456"), self.feedback(comment="Your code is 234567."),
-                      self.feedback(action="problem", message="Password: abc", message_id="id"),
+                      self.feedback(comment="a " * 501), self.feedback(history=[]), self.feedback(comment="\ud800"),
+                      self.feedback(action="problem", message="\ud800", message_id="id"),
                       self.feedback(action="problem", message="x " * 601, message_id="id")):
             self.assertEqual(broker.handle(value), dict(status="invalid"))
         self.run.assert_not_called()
@@ -246,9 +256,9 @@ class TechnicalRepairs(unittest.TestCase):
         return broker.handle(dict(action="status", id=pending["id"]))
 
     def test_consult_with_technical_context_uses_existing_thread_and_receipt(self):
-        text = "List refreshed but cached counts were stale after reconnect."
+        text = "Password reset timed out for user@example.invalid after reconnect."
         brief = dict(CONSULT, context=text)
-        for value in (" ", "x " * 251, "password: confidential", "someone@example.com"):
+        for value in (" ", "x " * 251, "\ud800"):
             self.assertEqual(broker.handle(dict(CONSULT, context=value)), {"status": "invalid"})
         self.run.assert_not_called()
         result = self.consult_and_read(brief)
@@ -267,8 +277,8 @@ class TechnicalRepairs(unittest.TestCase):
         self.assertIn("reproduce independently with synthetic data", self.sent[0])
         self.assertNotIn("Only for verified_defect", self.sent[0])
         follow = dict(action="follow_up", id=first["id"], outcome="still_failing",
-                      context="Synthetic link at character 241 still missing.")
-        for invalid in (" ", "x" * 501, "password: fictional", "user@example.invalid"):
+                      context="Synthetic link https://example.invalid/?user=a@b still missing at character 241.")
+        for invalid in (" ", "x" * 501, "\ud800"):
             self.assertEqual(broker.handle(dict(follow, context=invalid)), {"status": "invalid"})
         second = self.consult_and_read(follow)
         self.assertEqual(second["status"], "answered")

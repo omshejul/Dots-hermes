@@ -77,15 +77,16 @@ data access, credentials, system, policy or safety changes. Never include privat
 logs, commits or replies. Give only a short technical outcome.
 """
 
-# Reject likely credentials, opaque tokens, signed links and invisible control characters.
-SENSITIVE = re.compile(
-    r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff\u202a-\u202e\u2066-\u2069]|"
-    r"\b(?:password|passcode|passwd|otp|pin|bearer|authorization|cookie|secret|"
-    r"(?:api|private|access)[ _-]?key|(?:access|refresh)?[ _-]?token|verification code)\b|"
-    r"^\s*\d{4,8}\s*$|\b(?:code|passphrase|cvv)\s*(?:is|[:=])?\s*\d{3,8}\b|"
-    r"\b(?:one[ -]?time (?:code|password)|recovery phrase|seed phrase|passphrase)\b|"
-    r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza)[\w-]+|"
-    r"[a-z0-9_+/=-]{32,}|https?://\S*[?@#]|data:\S+;base64,", re.I)
+
+def valid_text(value):
+    # Escaped lone surrogates can survive json.loads but cannot be sent as UTF-8.
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def support_data(request):
@@ -93,7 +94,7 @@ def support_data(request):
     if set(request) != {"action", "payload", "proof"}:
         return None
     raw, proof = request["payload"], request["proof"]
-    if not isinstance(raw, str) or len(raw) > 16000 or not isinstance(proof, str) or not re.fullmatch("[a-f0-9]{64}", proof):
+    if not valid_text(raw) or len(raw) > 16000 or not isinstance(proof, str) or not re.fullmatch("[a-f0-9]{64}", proof):
         return None
     key = (DB.parent / "device.key").read_text().strip()
     if not re.fullmatch("[a-f0-9]{64}", key) or not hmac.compare_digest(
@@ -113,20 +114,17 @@ def support_data(request):
             fields.add("context")
     if (data.keys() != fields or data["chat"] != "owner" or type(data["ts"]) is not int
             or abs(data["ts"] - time.time() * 1000) > 90000
-            or not all(isinstance(data[k], str) for k in fields - {"ts"})
+            or not all(valid_text(data[k]) for k in fields - {"ts"})
             or not 0 < len(data["agent_id"]) <= 64 or len(data["comment"]) > 1000
             or (not problem and not data["comment"].strip())
             or (problem and (not data["message_id"].strip() or len(data["message_id"]) > 128
-                             or re.search(r"[\ud800-\udfff]", data["message_id"])
                              or not data["message"].strip() or len(data["message"]) > 1200))):
-        return None
-    if any(SENSITIVE.search(value) for value in (data.get("message", ""), data["comment"])):
         return None
     return data
 
 
 def valid(request):
-    if not isinstance(request, dict) or not all(isinstance(v, str) for v in request.values()):
+    if not isinstance(request, dict) or not all(valid_text(v) for v in request.values()):
         return False
     fields = FIELDS.get(request.get("action"))
     if fields is None:
@@ -134,7 +132,7 @@ def valid(request):
     expected = {"action", *fields}
     if request["action"] in ("consult", "follow_up") and "context" in request:
         context = request["context"]
-        if not context.strip() or len(context) > 500 or SENSITIVE.search(context) or "@" in context:
+        if not context.strip() or len(context) > 500:
             return False
         expected.add("context")
     if request["action"] in ("status", "follow_up"):
