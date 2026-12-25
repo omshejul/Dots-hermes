@@ -158,11 +158,13 @@ def ready(thread, limit=8, *, reading=False, support=False):
     if (info["threadId"] != thread or info["runtimeMode"] != "full-access" or info["archived"] is not False
             or type(info["settled"]) is not bool or (info["settled"] and not support) or info.get("readOnly")):
         raise ValueError
-    queue = support and info["status"] == "running" and bool(info.get("activeRunId"))
-    if not queue and info["status"] not in ("idle", "completed") and not ((reading or support) and info["status"] in FAILED):
+    # A status read may inspect an earlier run without permitting a new consultation.
+    active = info.get("activeRunId")
+    busy_ok = (support or reading) and info["status"] == "running" and isinstance(active, str) and bool(active)
+    if not busy_ok and info["status"] not in ("idle", "completed") and not ((reading or support) and info["status"] in FAILED):
         return None
     if (type(info["pendingRequestCount"]) is not int
-            or info["pendingRequestCount"] != 0 or (info.get("activeRunId") and not queue) or info.get("waitingForInput")
+            or info["pendingRequestCount"] != 0 or (active and not busy_ok) or info.get("waitingForInput")
             or info.get("pendingQuestionRequestIds") or info.get("pendingBackgroundTasks")):
         return None
     if not isinstance(data["messages"], list):
@@ -178,11 +180,13 @@ def answer(db, thread, row):
     if advice:
         return dict(status="answered", id=uid, advice=advice)
     marker = "MENAKA-" + uid + "\n"
-    for limit in (8, 64):
+    for limit in (8, 64, 256):
         data = ready(thread, limit, reading=True)
         if data is None:
             break
         info, messages = data["thread"], data["messages"]
+        if info["status"] == "running" and (not run or run in (info["activeRunId"], info.get("latestRunId"))):
+            break  # Never take an in-progress reply, or infer a lost receipt while busy.
         # An ambiguous send can lose its receipt. Recover only from this exact request in the same run.
         runs = {run} if run else {m["runId"] for m in messages if m.get("role") == "user" and m.get("runId")
                                   and m.get("sourceThreadId", thread) == thread and marker in (m.get("text") or "")}

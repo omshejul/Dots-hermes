@@ -46,7 +46,7 @@ class TechnicalRepairs(unittest.TestCase):
         self.assertEqual(kwargs["cwd"], self.root)
         prefix = [self.root / ".local/bin/t3", "thread"]
         if cmd[2] == "show":
-            self.assertIn(cmd[5], ("0", "8", "64"))
+            self.assertIn(cmd[5], ("0", "8", "64", "256"))
             self.assertEqual(cmd, prefix + ["show", self.info["threadId"], "--messages", cmd[5], "--json"])
             self.limits.append(int(cmd[5]))
             value = dict(thread=self.info, messages=self.messages[-self.limits[-1]:] if self.limits[-1] else [])
@@ -325,7 +325,39 @@ class TechnicalRepairs(unittest.TestCase):
         original = self.messages.pop(0)
         self.assertEqual(broker.handle(CONSULT), pending)
         self.messages.insert(0, original)
+        with patch.dict(self.info, status="running", activeRunId="run-2", latestRunId="run-2"):
+            self.assertEqual(broker.handle(dict(action="status", id=pending["id"])), pending)
         self.assertEqual(broker.handle(dict(action="status", id=pending["id"]))["advice"], ADVICE)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_completed_reply_during_another_run_never_unlocks_sends(self):
+        pending = broker.handle(CONSULT)
+        status = dict(action="status", id=pending["id"])
+        self.info.update(status="running", activeRunId="run-2", latestRunId="run-2")
+        for change in (dict(activeRunId="run-1", latestRunId="run-1"), dict(activeRunId=None),
+                       dict(latestRunId="run-1"), dict(pendingRequestCount=1), dict(pendingQuestionRequestIds=["q"]),
+                       dict(waitingForInput=True), dict(pendingBackgroundTasks=["task"])):
+            with patch.dict(self.info, change):
+                self.assertEqual(broker.handle(status), pending)
+        valid = self.messages[-1]
+        self.messages[-1] = dict(valid, textTruncated=True)
+        self.messages.append(dict(valid, runId="run-2"))
+        self.assertEqual(broker.handle(status), pending)
+        self.messages[-2] = valid
+        self.assertEqual(broker.handle(status), dict(status="answered", id=pending["id"], advice=ADVICE))
+        self.assertEqual(broker.handle(REPORT), {"status": "busy"})
+        self.assertEqual(broker.handle(dict(status, action="follow_up", outcome="resolved")), {"status": "busy"})
+        self.assertEqual(len(self.sent), 1)
+
+    def test_reply_older_than_64_messages_has_bounded_lookup(self):
+        pending = broker.handle(CONSULT)
+        status = dict(action="status", id=pending["id"])
+        self.messages.extend([dict(role="assistant", runId="other", text="unrelated")] * 256)
+        self.limits.clear()
+        self.assertEqual(broker.handle(status), pending)
+        self.assertEqual(self.limits, [8, 64, 256])
+        del self.messages[-100:]
+        self.assertEqual(broker.handle(status)["advice"], ADVICE)
         self.assertEqual(len(self.sent), 1)
 
     def test_older_reply_expands_once_and_checks_source_run_and_marker(self):

@@ -38,7 +38,7 @@ For decisions without a commit, include the reason and a way to revisit it in th
 
 ## How to reply
 
-- When Menaka asks for help, answer here with her exact MENAKA case marker on its own line. Give the verified outcome or one safe next step and how to check it. Menaka retrieves your reply with `technical_consult` using `status` and the case ID. She verifies the result and sends `follow_up` on that case if needed.
+- When Menaka asks for help, answer here with her exact MENAKA case marker on its own line. Give the verified outcome or one safe next step and how to check it. Menaka retrieves your reply with `technical_consult` using `status` and the case ID. Status can recover an exact earlier receipt during another run. She verifies the result and sends `follow_up` on that case if needed.
 - [Hand off every outcome to Menaka](AGENTS.md#hand-off-every-outcome-to-menaka), including holds and internal work. Include the relevant commit or design note. Record her decision or any handoff failure here, separately from the ticket stage.
 - For a chat request, return the result to Menaka in the same conversation. For app reports and releases, ask Menaka through her existing `reminder_voice.isolated_reply` with her configured model and a short factual summary. Exclude private text and secrets. Ask for one natural chat reply or `SKIP`.
 - Menaka decides whether an outcome is important or user-facing enough to announce. Keep routine internal work and duplicates quiet. Never send `SKIP` or treat a pending result as a fix.
