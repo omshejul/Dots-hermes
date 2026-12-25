@@ -71,7 +71,6 @@ class Albums(IsolatedAsyncioTestCase):
             adapter.handle_message.assert_awaited_once()
 
             # What an upload quotes may be forgotten while its files are being saved.
-            adapter._chat_of = lambda frame: "owner"
             quoted = "a" * 32
             write = Path.write_bytes
 

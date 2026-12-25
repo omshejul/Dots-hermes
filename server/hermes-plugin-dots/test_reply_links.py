@@ -20,7 +20,6 @@ class ReplyLinks(IsolatedAsyncioTestCase):
         self.ws = object()
         self.adapter = a = SimpleNamespace(
             _history=history, _files_dir=self.root, _push=AsyncMock(), _push_others=AsyncMock(),
-            _chat_of=lambda f: "owner", _room_speakers=lambda *args: [], _cancel_room=AsyncMock(),
             handle_message=AsyncMock(), _source=lambda *args: None, _channel_prompt=lambda _: "")
         a._ack = lambda *args: DotsAdapter._ack(a, *args)
         a._is_duplicate = lambda *args: DotsAdapter._is_duplicate(a, *args)

@@ -25,7 +25,7 @@ class ChatConfirmation(IsolatedAsyncioTestCase):
         self.adapter = a = SimpleNamespace(
             _history=history, _push=AsyncMock(), _push_others=AsyncMock(), handle_message=AsyncMock(),
             _clients={self.phone: dict(web=None, foreground=True, drafts=True, one_time=True, chat_consent=True)},
-            _turns={"owner": "turn"}, _chat_of=lambda f: f["chat"], _room_speakers=lambda *_: [],
+            _turns={"owner": "turn"},
         )
         a._is_duplicate = lambda *args: DotsAdapter._is_duplicate(a, *args)
         a._ack = lambda *args: DotsAdapter._ack(a, *args)

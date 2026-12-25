@@ -212,3 +212,27 @@ class TeamGateway(IsolatedAsyncioTestCase):
         rows = [("Email","ref","Kai")]
         self.assertNotIn("urgent", h.review(rows,"0:safety")[0][-1])
         self.assertIn("urgent", h.review(rows,"!0:safety")[0][-1])
+
+    async def test_chat_interrupts_unlock(self):
+        from . import unlock
+        unlock.decide(self.db, {"reason": "Review drawings"}, self.now)
+        self.assertTrue(unlock.confirm(self.r, unlock.offer(self.r)))
+        self.team.wakes["planning"] = self.now
+        self.phone["routines"] = None
+
+        def interrupt(*args, **kwargs):
+            self.r.hist.seq += 1
+            return "{}"
+
+        self.reply.side_effect = interrupt
+        with patch.object(h, "collect", return_value={}):
+            await h.tick(self.r)
+            self.assertIsNotNone(unlock.triggered(self.db, self.now))
+            self.assertGreater(self.team.wakes["planning"], self.now)
+            self.reply.side_effect = None
+            self.reply.return_value = "{}"
+            await h.tick(self.r)
+            self.assertEqual(json.loads(self.reply.call_args.args[1])["wake_reason"], "Review drawings")
+            self.assertIsNone(unlock.triggered(self.db, self.now))
+            await h.tick(self.r)
+            self.assertIsNone(json.loads(self.reply.call_args.args[1])["wake_reason"])

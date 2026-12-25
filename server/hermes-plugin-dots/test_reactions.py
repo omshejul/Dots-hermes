@@ -18,18 +18,17 @@ class Reactions(IsolatedAsyncioTestCase):
             _history=_History(self.path), _clients={self.phone: {}, self.web: {"reactions": True},
                                                    self.legacy: {"web": "old"}},
             _push=AsyncMock(), _reaction_handler=AsyncMock(),
-            _agent_name="fixture", _agent_id="fixture", _public_activities=lambda: ({}, {}),
-            _dots_payload=lambda: [],
+            _agent_name="fixture", _agent_id="fixture", _public_activities=lambda: {},
         )
         a._on_user_reaction = lambda *args: DotsAdapter._on_user_reaction(a, *args)
         a._agent_reaction = lambda *args: DotsAdapter._agent_reaction(a, *args)
         self.addCleanup(lambda: self.a._history._db.close())
-        a._history.add(dict(type="message", role="agent", id="a", chat="other", text="partial"))
+        a._history.add(dict(type="message", role="agent", id="a", chat="owner", text="partial"))
         a._history.add(dict(type="message", role="user", id="b", chat="owner", read=True))
         a._history.add(dict(type="tool", id="t", chat="owner"))
 
     async def send(self, client, emoji, **kwargs):
-        frame = dict(type="reaction", message_id="a", chat="other", emoji=emoji, client_id=client)
+        frame = dict(type="reaction", message_id="a", chat="owner", emoji=emoji, client_id=client)
         self.a._push.reset_mock()
         await DotsAdapter._on_frame(self.a, {**frame, **kwargs}, self.phone)
         ack, peer = self.a._push.await_args_list[0].args
@@ -44,9 +43,9 @@ class Reactions(IsolatedAsyncioTestCase):
         self.assertTrue(ack["ok"])
         self.assertEqual(ack["reactions"], {"user": "👍"})
         self.assertEqual(a._push.await_count, 2)
-        a._push.assert_awaited_with(dict(type="reaction", message_id="a", chat="other", actor="user",
+        a._push.assert_awaited_with(dict(type="reaction", message_id="a", chat="owner", actor="user",
                                         emoji="👍", reactions={"user": "👍"}), self.web)
-        self.assertEqual(a._reaction_handler.await_args.args[0]["channel_id"], "other")
+        self.assertEqual(a._reaction_handler.await_args.args[0]["channel_id"], "owner")
         await self.send("two", "👍")
         a._reaction_handler.assert_awaited_once()
         await self.send("three", "❤️")
@@ -63,8 +62,8 @@ class Reactions(IsolatedAsyncioTestCase):
         self.assertEqual(a._reaction_handler.await_args.args[0]["event_name"], "reaction:removed")
         self.assertEqual(a._history.changes(rev, 3)[0]["reactions"], {})
         self.assertEqual(a._history.seq, 3)
-        self.assertEqual(a._history.page("other", None, 10)[0][0]["reactions"], {})
-        a._history.delete_chat("other")
+        self.assertEqual(a._history.page("owner", None, 10)[0][0]["reactions"], {})
+        a._history.delete_chat("owner")
         self.assertEqual(a._history._db.execute("SELECT COUNT(*) FROM reaction_receipts").fetchone()[0], 0)
         self.assertFalse((await self.send("one", "👍"))["ok"])
         self.assertIsNone(a._history.get("a"))
@@ -74,11 +73,11 @@ class Reactions(IsolatedAsyncioTestCase):
         a._reaction_handler = None
         await self.send("one", "🥳")
         a._history.update("a", text="final")
-        await DotsAdapter._add_reaction(a, "speaker~other", "a", "👀")
+        await DotsAdapter._add_reaction(a, "owner", "a", "👀")
         both = {"user": "🥳", "agent": "👀"}
         self.assertEqual(a._history.get("a")["reactions"], both)
         self.assertEqual(a._push.await_args.args[0]["actor"], "agent")
-        self.assertEqual(a._push.await_args.args[0]["chat"], "other")
+        self.assertEqual(a._push.await_args.args[0]["chat"], "owner")
         await DotsAdapter._on_frame(a, dict(type="hello", last_seq=3, revision=0, reactions=True), self.phone)
         welcome = a._push.await_args.args[0]
         self.assertTrue(welcome["reactions"])
@@ -86,9 +85,9 @@ class Reactions(IsolatedAsyncioTestCase):
         self.assertEqual(welcome["history"], [])
         self.assertEqual(welcome["patches"][0]["reactions"], both)
         self.assertEqual(welcome["patches"][0]["text"], "final")
-        await DotsAdapter._remove_reaction(a, "owner", "a")
+        await DotsAdapter._remove_reaction(a, "speaker~owner", "a")
         self.assertEqual(a._history.get("a")["reactions"], both)
-        await DotsAdapter._remove_reaction(a, "other", "a")
+        await DotsAdapter._remove_reaction(a, "owner", "a")
         self.assertEqual(a._history.get("a")["reactions"], {"user": "🥳"})
         await DotsAdapter._add_reaction(a, "owner", "b", "👍")
         self.assertTrue(a._history.get("b")["read"])
@@ -96,7 +95,7 @@ class Reactions(IsolatedAsyncioTestCase):
 
     async def test_legacy_id_only_and_invalid_target(self):
         a = self.a
-        for kwargs in (dict(chat="owner"), dict(message_id="missing"), dict(message_id="t", chat="owner")):
+        for kwargs in (dict(chat="other"), dict(message_id="missing"), dict(message_id="t", chat="owner")):
             self.assertFalse((await self.send("bad", "👍", **kwargs))["ok"])
         for value in (42, {}, ["👍"], "x" * 65):
             self.assertFalse((await self.send("bad", value))["ok"])
@@ -106,5 +105,5 @@ class Reactions(IsolatedAsyncioTestCase):
             await DotsAdapter._on_frame(a, dict(type="reaction", message_id="a", emoji="👍"), self.legacy)
         a._reaction_handler.assert_awaited_once()
         self.assertEqual(a._history.get("a")["reactions"], {"user": "👍"})
-        self.assertEqual(a._reaction_handler.await_args.args[0]["channel_id"], "other")
+        self.assertEqual(a._reaction_handler.await_args.args[0]["channel_id"], "owner")
         self.assertNotIn("reactions", a._history.get("b"))

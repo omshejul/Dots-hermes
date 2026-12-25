@@ -31,7 +31,7 @@ class WorkReturns(IsolatedAsyncioTestCase):
         a._history, a._files_dir, a._agent_name = self.hist, home, "Menaka"
         a._work_return = a._work_turn = a._work_ack = a._work_timer = None
         a._turns, a._rooms, a._activities, a._clients = {"owner":self.turn}, {}, {}, {}
-        a._active_sessions, a._pending_messages, a._room_waiters = {}, {}, {}
+        a._active_sessions, a._pending_messages = {}, {}
         a._tool_started, a._voice_turns = {}, set()
         a._source = lambda chat: NS(chat_id=chat)
         a._channel_prompt = lambda chat: "Private owner guide"
@@ -344,7 +344,7 @@ Booking reference | K7QX2M
         self.assertIn(self.request, self.event.text)
         self.assertIn("Useful facts", self.event.text)
         self.assertIn(self.turn, self.event.channel_context)
-        self.assertEqual(self.a._public_activities()[0]["owner"], "idle")
+        self.assertEqual(self.a._public_activities()["owner"], "idle")
         await self.a.send_typing("owner")
         await self.a.send("owner", "I will check those dates.")
         await self.a.tool_started("example", "terminal", {})

@@ -915,8 +915,7 @@ class ReminderChat(IsolatedAsyncioTestCase):
     async def test_fcm_keeps_complete_choices_under_byte_limit(self):
         from .adapter import DotsAdapter
         sender = NS(enabled=True, tokens=["token"], send=AsyncMock())
-        adapter = NS(_foreground=False, _agent_id="test", _push_sender=sender, _history=self.hist,
-                     _room_parts=lambda chat: None)
+        adapter = NS(_foreground=False, _agent_id="test", _push_sender=sender, _history=self.hist)
         args = dict(title="🔔"*120, description="🗝"*500, question="❓"*180, options=["ह"*60, "म"*60])
         await self.s.immediate(args)
         DotsAdapter._notify(adapter, *self.a._notify.call_args.args)

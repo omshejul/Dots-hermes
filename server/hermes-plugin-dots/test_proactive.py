@@ -155,7 +155,6 @@ class Plans(IsolatedAsyncioTestCase):
         self.assertGreater(ticket["ticket_until"],self.now*1000)
         self.assertTrue(all(m["reminder"] and m["ticket"] and not m.get("turn") for m in (card,ticket)))
         self.assertNotIn("A4",str(self.a._notify.call_args))
-        self.assertNotIn("Sky",DotsAdapter._room_lines(self.a,"owner",self.hist.seq-2))
         with self.assertRaises(ValueError):
             await self.bridge.present_ticket(self.ticket, None)
         self.assertEqual(self.a._notify.call_count,2)

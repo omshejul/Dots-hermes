@@ -19,7 +19,7 @@ class WorkActivity(IsolatedAsyncioTestCase):
         self.a = a = object.__new__(DotsAdapter)
         a._history, a._agent_name, a._lang = self.hist, "Menaka", "en"
         a._work_turn = a._work_ack = a._work_timer = None
-        a._activities, a._turns, a._room_waiters, a._rooms = {}, {}, {}, {}
+        a._activities, a._turns, a._rooms = {}, {}, {}
         a._tool_started, a._voice_turns, a._browser_task = {}, set(), None
         a._push, a._notify = AsyncMock(), Mock()
         a.reminders = NS(db=self.hist._db, flush_actions=AsyncMock())
@@ -144,7 +144,7 @@ class WorkActivity(IsolatedAsyncioTestCase):
         self.assertTrue(update["control"] and update["final"])
         self.assertTrue(update["reminder"])  # Android skips socket and replay notification previews.
         self.assertEqual(self.a._activity_of("owner"), "thinking")
-        self.assertEqual(self.a._public_activities()[0]["owner"], "idle")
+        self.assertEqual(self.a._public_activities()["owner"], "idle")
         with patch.object(asyncio, "to_thread", new=AsyncMock(return_value=[])):
             snapshot = await self.a._activity_snapshot()
         self.assertEqual(snapshot["state"], "idle")
@@ -204,7 +204,7 @@ class WorkActivity(IsolatedAsyncioTestCase):
             await self.a._work_timer
         self.assertFalse(self.updates())
         self.assertEqual(self.a._push.await_args.args[0], dict(type="activity", chat="owner", state="idle"))
-        self.assertEqual(self.a._public_activities()[0]["owner"], "idle")
+        self.assertEqual(self.a._public_activities()["owner"], "idle")
         self.assertIsNone(self.a._work_ack)
 
     async def test_unusable_update_uses_localized_fallback_and_tool_names_are_private(self):
@@ -255,7 +255,7 @@ class WorkActivity(IsolatedAsyncioTestCase):
         a = self.a
         a._clients, a._source, a.handle_message = {}, Mock(), AsyncMock()
         a._channel_prompt = Mock(return_value="")
-        a._ack, a._push_others, a._cancel_room = AsyncMock(), AsyncMock(), AsyncMock()
+        a._ack, a._push_others = AsyncMock(), AsyncMock()
         a._is_duplicate = AsyncMock(return_value=False)
         self.enterContext(patch.object(adapter, "MessageEvent"))
         await self.begin()
@@ -301,6 +301,5 @@ class WorkActivity(IsolatedAsyncioTestCase):
         self.hist.add(dict(type="message", id="answer", chat="owner", role="agent",
                            work_result=True, text="The synthetic result"))
         current = self.hist.get(event.message_id)
-        self.assertEqual(self.a._room_lines("owner", current["seq"]), "(nothing new)")
         self.assertNotIn("The synthetic result", ticket_context(self.a, current))
         self.assertIsNone(ticket_context(self.a, dict(current, room=["guest"])))

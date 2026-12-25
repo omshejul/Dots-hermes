@@ -23,10 +23,9 @@ class NotificationCard(IsolatedAsyncioTestCase):
         self.a = SimpleNamespace(
             _clients={self.phone: dict(native=True, web=None), self.web: dict(native=False, web="browser")},
             _history=self.history, _push=AsyncMock(), _foreground=False, _lang="en",
-            _dots={"other": {"name": "Other"}}, _agent_id="fixture",
+            _agent_id="fixture",
             _push_sender=SimpleNamespace(enabled=True, tokens=["synthetic"], send=AsyncMock()))
-        for method in ("_known", "_room_parts", "_chat_name", "_t"):
-            setattr(self.a, method, getattr(DotsAdapter, method).__get__(self.a))
+        self.a._t = DotsAdapter._t.__get__(self.a)
 
     def add(self, **fields):
         return self.history.add(dict(dict(type="message", id="event", role="agent", chat="owner",
@@ -92,8 +91,6 @@ class NotificationCard(IsolatedAsyncioTestCase):
         self.assertEqual(await self.request(event), rejected)
         other = self.add(chat="other")
         self.assertEqual(await self.request(other, chat="owner"), rejected)
-        self.assertTrue((await self.request(other))["ok"])
-        self.a._dots.clear()
         self.assertEqual(await self.request(other), rejected)
 
     async def test_only_final_ordinary_agent_cards_can_be_fetched(self):

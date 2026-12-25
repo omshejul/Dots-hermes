@@ -146,7 +146,7 @@ class LiveVoice(IsolatedAsyncioTestCase):
         a._history = adapter._History(home / "calls.db")
         self.addCleanup(a._history._db.close)
         a._agent_name, a._files_dir = "Menaka", home
-        a._call_replies, a._turns, a._activities, a._rooms, a._room_waiters = {}, {}, {}, {}, {}
+        a._call_replies, a._turns, a._activities, a._rooms = {}, {}, {}, {}
         a._work_turn, a._voice_turns, a._tool_started = None, set(), {}
         a._owner_room_admissions = 0
         a.places = SimpleNamespace(review=None)
@@ -393,14 +393,12 @@ class LiveVoice(IsolatedAsyncioTestCase):
     async def test_room_cannot_take_call_and_cron_delivery_stays_independent(self):
         a = self.gateway()
         a._authorized = lambda request: True
-        a._room_speakers = lambda chat, ids: [{"id": "expert"}]
 
         async def respond(event):
             await a.on_processing_start(event)
             await a._on_frame(dict(type="message", text="Talk", room=["expert"], client_id="m"), self.phone)
             self.assertEqual(a._history.seq, 0)
-            self.assertEqual(a._push.await_args.args[0]["code"], "busy")
-            self.assertEqual(a._owner_room_admissions, 0)
+            self.assertEqual(a._push.await_args.args[0]["code"], "bad_message")
             await a.send("owner", "Private answer")
             await a._handle_local_send(SimpleNamespace(remote="127.0.0.1",
                                                        json=AsyncMock(return_value={"text": "Daily digest"})))

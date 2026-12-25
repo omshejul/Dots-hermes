@@ -30,7 +30,7 @@ Pixel (app Hermes) ──wss://<domaine>/dots/ws──▶ Caddy (TLS Let's Encry
 
 - URL : `wss://<domaine>/dots/ws`. L'authentification passe par l'en-tête `Authorization: Bearer <DOTS_TOKEN>`. Un jeton invalide reçoit un HTTP 401 avant l'upgrade.
 - Navigateur (app web) : jeton web propre au navigateur, offert en sous-protocole (`dots.v1`, `dots.token.<jeton>`), `Origin` vérifiée contre `DOTS_WEB_ORIGINS`. Voir [appairage-web.md](appairage-web.md).
-- Un seul utilisateur (`owner`) possède la conversation principale (`chat = "owner"`) et les conversations de ses sous-dots.
+- Sur le téléphone comme sur le web, la seule conversation active est celle avec Menaka (`chat = "owner"`).
 - Un ping WebSocket est envoyé toutes les 30 s. L'app se reconnecte avec un backoff de 1, 2, 5, 10 puis 30 s.
 
 ## Trames
@@ -41,7 +41,7 @@ Toutes les trames sont du JSON avec un champ `type`. Les identifiants de message
 
 | `type` | Champs | Effet |
 |---|---|---|
-| `hello` | `last_seq`, `foreground`, `push_token` (facultatif), `lang` (facultatif, `en` / `fr`) | `last_seq = 0` : la page la plus récente (120 événements) ; sinon ce qui a été manqué (600 max, au-delà la page récente avec `reset`) ; déclare la présence, le jeton FCM et la langue du téléphone (textes rédigés par le plugin : push, libellés d'outils, consignes des sous-dots ; anglais par défaut, mémorisée dans `~/.hermes/platforms/dots/app_language`) |
+| `hello` | `last_seq`, `foreground`, `push_token` (facultatif), `lang` (facultatif, `en` / `fr`) | `last_seq = 0` : la page la plus récente (120 événements) ; sinon ce qui a été manqué (600 max, au-delà la page récente avec `reset`) ; déclare la présence, le jeton FCM et la langue du téléphone (textes rédigés par le plugin : push, libellés d'outils ; anglais par défaut, mémorisée dans `~/.hermes/platforms/dots/app_language`) |
 | `history_page` | `before_seq`, `limit` (200 max) | Page d'historique plus ancienne (défilement vers le haut) |
 | `message` | `client_id`, `text` | Message de l'utilisateur, transmis à `handle_message` |
 | `reaction` | `chat`, `message_id`, `emoji` (`null` = retirer), `client_id` | État souhaité de la réaction utilisateur. Conserver le même identifiant lors des nouvelles tentatives. |
@@ -110,7 +110,7 @@ L'adaptateur conserve toute la conversation (messages, cartes, outils, résoluti
 | Carte d'approbation (Approuver / Refuser) | `approval` / `approval_resolved` ; Approuver = `once`, Refuser = `deny` |
 | Réactions emoji | `reaction` (dans les deux sens) |
 | Carte de tâche | Pas d'équivalent natif dans Hermes 0.22 : elle reste disponible pour une version ultérieure |
-| Sur-messages d'outils (capsule au-dessus de la réponse, dépliable en frise) | `tool` / `tool_update`, regroupés par `turn` et placés avant la réponse de l'agent qui les suit |
+| Outils dans la vue Activité sur Android | `tool` / `tool_update`, regroupés par `turn` |
 | Notification push | FCM, voir ci-dessous |
 
 ## Outils et skills
@@ -177,12 +177,9 @@ Ce que l'utilisateur tape va directement sur la page. Rien ne passe par la conve
 
 Pour une demande d'approbation, l'app affiche une notification à part, avec les boutons « Refuser » et « Approuver ». La décision part par la socket de l'app si elle est connectée, sinon par une connexion éclair qui attend `approval_resolved`. Si la demande est tranchée ailleurs (dans l'app, sur un autre appareil), la notification disparaît.
 
-## Plusieurs agents
+## Identité de la connexion
 
-Un plugin sert **un** agent : le profil Hermes dans lequel il est installé (`HERMES_HOME`). Pour
-plusieurs agents indépendants, chacun a son profil, donc son gateway, son jeton, son port et sa route
-derrière Caddy. L'app tient une connexion par agent appairé ; rien n'est partagé entre deux
-connexions, et l'isolation (mémoire, outils, skills, identifiants) est celle des profils Hermes.
+Le téléphone vérifie l’identité de la connexion avant de traiter une notification ou une réponse rapide.
 
 | Champ | Où | Rôle |
 |---|---|---|
@@ -191,56 +188,9 @@ connexions, et l'isolation (mémoire, outils, skills, identifiants) est celle de
 | `agent` | données push | `agent_id` de l'agent qui notifie : l'app y rattache la notification, sa réponse rapide et ses boutons de feu vert |
 | `agent_id` | `GET /dots/health` | Même identifiant, pour vérifier quel profil répond sur un port |
 
-Compatibilité : ces champs sont des ajouts. Une app d'avant les ignore ; une app récente face à un
-plugin d'avant 1.2 range tout dans l'agent unique. Une notification sans `agent`, ou dont l'agent
-est inconnu, n'est affichée que si l'app peut l'attribuer sans ambiguïté (voir `routePush` dans
-`AgentStore.kt`) : une réponse rapide ne doit jamais partir vers un autre agent.
+## Anciens clients et historique
 
-## Sous-dots
-
-Le dot principal est la conversation `owner`. Chaque sous-dot a sa propre conversation, `dot-<id>`, donc sa propre session Hermes : Hermes isole les sessions privées par `chat_id`, et le contexte n'est pas partagé (vérifié : un mot-code confié à un dot reste inconnu d'un autre). Outils, mémoire et skills restent communs.
-
-| Type | Rôle | Fin de vie |
-|---|---|---|
-| `temporary` | Une mission ; s'il n'a pas de nom, il prend les premiers mots de sa mission | Fermé une fois la mission faite (l'agent le signale) |
-| `permanent` | Un spécialiste durable avec son nom, sa mascotte et sa couleur | Supprimé seulement à la demande |
-
-- **Registre** : `~/.hermes/platforms/dots/dots.json` (`id`, `name`, `kind`, `mission`, `species`, `palette`, `accessory`, `created_at`). Il est sur le serveur, donc commun à tous les appareils.
-- **Identité** : à chaque message, la mission ou la spécialisation part dans `MessageEvent.channel_prompt`, la consigne par conversation de Hermes. Elle est appliquée à chaque appel et jamais écrite dans le transcript : modifier un dot change son comportement dès le message suivant.
-- **Historique** : une seule table, avec une colonne `chat`. Les pages (`history_page`) se demandent par conversation. Fermer un dot efface ses lignes et interrompt son tour s'il travaillait.
-- **Routage** : les messages de l'app portent `chat` (par défaut `owner`), et les événements du serveur aussi. L'activité est suivie par conversation (`activity` + `chat`, `welcome.activities`). Les outils retrouvent leur conversation grâce à `HERMES_SESSION_CHAT_ID`, et les approbations grâce à leur `session_key`. Les crons et les cibles inconnues arrivent dans le dot principal.
-
-| App → gateway | Champs |
-|---|---|
-| `dot_create` | `ref`, `dot` {name, kind, mission, species, palette, accessory} |
-| `dot_update` | `id`, `dot` (mêmes champs) |
-| `dot_delete` | `id` |
-
-| Gateway → app | Champs |
-|---|---|
-| `dots` | `dots[]` (avec `last_ts`) : diffusé après chaque changement, et inclus dans `welcome` |
-| `dot_created` | `id`, `ref` : l'app qui l'a créé ouvre sa conversation |
-| `dot_deleted` | `id` |
-
-Push : `chat` et `title` (le nom du sous-dot ; vide pour le principal) dans les données. Toutes les notifications partagent un fil, chaque dot sous son nom. « Répondre » et l'ouverture de l'app mènent à la conversation du dernier message.
-
-## Salon de groupe
-
-Depuis le bouton « + », on invite des sous-dots dans la conversation affichée. Chaque message tapé dans ce salon est débattu : chaque invité parle à son tour pendant 2 tours (3 au plus), en voyant ce que les autres viennent de dire, puis le dot de la conversation conclut.
-
-- **Sessions** : un invité parle dans une session Hermes à part, `<id du dot>~<conversation>` (par exemple `dot-ab12~owner`). Sa conversation privée reste intacte, et il se souvient des débats précédents de ce salon. Le plugin ne lui envoie que ce qu'il n'a pas encore lu (40 événements au plus), sans ses propres répliques.
-- **Consignes** : l'invité reçoit en `channel_prompt` son identité, sa spécialité, l'animateur et les autres participants, avec la consigne de répondre en quelques phrases. Le dot qui conclut reçoit la transcription du débat et sa consigne habituelle.
-- **Fil** : tout ce que dit un invité (messages, outils, approbations, prises en main) est rangé dans la conversation du salon, avec `speaker` (id du sous-dot) et `speaker_name`. Toutes les répliques portent le `turn` du message de l'utilisateur.
-- **Activité** : `activity` porte `speaker` tant qu'un invité a la parole. Le salon reste occupé d'un invité à l'autre, puis repasse en `idle` après la conclusion. `welcome.speakers` donne l'intervenant en cours à la reconnexion.
-- **Stop** : `stop` sur la conversation arrête le débat entier et le tour de l'intervenant en cours. Un nouveau message dans la conversation remplace le débat en cours.
-- **Push** : les répliques des invités ne notifient pas ; seule la conclusion notifie. Approbations et questions notifient toujours, avec le nom de l'invité.
-
-| App → gateway | Champs |
-|---|---|
-| `message` | `room` (ids des sous-dots invités, 4 au plus, dans l'ordre de parole), `rounds` (facultatif, 1 à 3, 2 par défaut) |
-
-| Gateway → app | Champs |
-|---|---|
-| `message`, `tool`, `approval`, `clarify` | `speaker`, `speaker_name` quand un invité parle |
-| `activity` | `speaker` quand un invité a la parole |
-| `welcome` | `speakers` : conversation → intervenant en cours |
+- Les messages privés acceptent `chat: "owner"` ou l’absence de `chat`. Les anciens téléphones peuvent envoyer `room: []`.
+- Une autre cible, un salon non vide ou une réponse à un message de salon sont refusés. Le client conserve la cible d’origine des envois en attente. Il ne doit jamais les réexpédier à Menaka en retirant la cible.
+- Les commandes de création, modification et suppression des anciens assistants ne sont plus prises en charge. Pour les anciens clients, `welcome.dots` et `welcome.speakers` restent vides.
+- Les pages, le rattrapage et les corrections ne contiennent que les événements de la conversation `owner`. Les autres conversations restent séparées en base. Les anciens échanges de groupe du fil conservent `speaker` et `speaker_name`. La réponse finale de Menaka reçoit aussi le champ `room` de la question lors de la lecture, même si cette question figure sur une autre page.

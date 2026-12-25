@@ -4,14 +4,13 @@ Protocol: docs/protocole-gateway.md in the app repository. The server listens on
 (127.0.0.1:8787) and is meant to sit behind a TLS reverse proxy. Env: DOTS_TOKEN (required),
 DOTS_BIND, DOTS_ALLOWED_USERS, DOTS_HOME_CHANNEL, DOTS_FCM_CREDENTIALS (service account JSON,
 default ``~/.hermes/platforms/dots/fcm-service-account.json``; push is off when it is missing),
-DOTS_AGENT_ID / DOTS_AGENT_NAME (identity of this agent in a multi-agent app, see ``_agent_identity``),
+DOTS_AGENT_ID / DOTS_AGENT_NAME (identity of this gateway, see ``_agent_identity``),
 DOTS_WEB_ORIGINS (comma-separated origins of the web app, e.g. ``https://dots.vercel.app``; the web app
 is refused while it is unset).
 
 Identity: the bearer token is the trust boundary; every authenticated client is the single
 ``owner`` user, and the main chat is ``chat_id == "owner"``. Browsers never see DOTS_TOKEN: the phone
-mints them a revocable web token of their own (``web_token_create``, see ``_WebTokens``). One plugin serves one Hermes profile:
-several independent agents are several profiles, each with its own gateway, token and port.
+mints them a revocable web token of their own (``web_token_create``, see ``_WebTokens``).
 """
 
 import asyncio
@@ -77,14 +76,6 @@ TAKEOVER_FPS_DELAY = 0.12  # faster while the owner drives the page: their taps 
 _KEYS = {"Enter": ("Enter", "Enter", 13, "\r"), "Backspace": ("Backspace", "Backspace", 8, ""),
          "Tab": ("Tab", "Tab", 9, ""), "Escape": ("Escape", "Escape", 27, "")}
 SCREEN_SCALE = 0.6  # downscale frames: phone-sized, ~40-80 KB JPEG each
-# Group room: the owner invites sub-dots into the current conversation; they debate for a few rounds,
-# each in its own Hermes session ``<dot id>~<host chat>``, then the host dot concludes.
-ROOM_SEP = "~"
-ROOM_ROUNDS = 2
-ROOM_MAX_ROUNDS = 3
-ROOM_MAX_SPEAKERS = 4
-ROOM_TURN_TIMEOUT_S = 600
-ROOM_CONTEXT_EVENTS = 40  # at most this many recent events of the room are replayed to a speaker
 # Usage heatmap: how often the token totals of Hermes' sessions are sampled, and the widest window
 # the app may ask for at once (a month and a few days of margin for its time zone).
 USAGE_SAMPLE_S = 300
@@ -161,7 +152,6 @@ _TOOL_LABELS: dict[str, tuple[str, str, str]] = {
 # the ``lang`` of the last ``hello``. Any other language falls back to English, like the app.
 LANGUAGES = ("en", "fr")
 DEFAULT_LANGUAGE = "en"
-_LANGUAGE_NAMES = {"en": "English", "fr": "French"}
 _TEXTS: dict[str, dict[str, str]] = {
     "en": {
         "browsing": "Browses the web",
@@ -172,7 +162,6 @@ _TEXTS: dict[str, dict[str, str]] = {
         "file": "file",
         "file_too_big": "(file too large for the app: {mb} MB)",
         "takeover_reason": "Take over my browser.",
-        "default_mission": "help the owner",
         "work_inbox": "I’ll check your messages and get back to you with what I find.",
         "work_review": "I’ll go through this and send you my take.",
         "work_research": "I’ll look into this and get back to you with what I find.",
@@ -187,7 +176,6 @@ _TEXTS: dict[str, dict[str, str]] = {
         "file": "fichier",
         "file_too_big": "(fichier trop lourd pour l'app : {mb} Mo)",
         "takeover_reason": "Prends la main sur mon navigateur.",
-        "default_mission": "aider le propriétaire",
         "work_inbox": "Je vais vérifier tes messages et te dire ce que je trouve.",
         "work_review": "Je vais regarder ça en détail et te donner mon avis.",
         "work_research": "Je vais me renseigner et te dire ce que je trouve.",
@@ -206,9 +194,15 @@ def _card_caption(body: str, start: int, fallback: str) -> str:
     return fallback
 
 
+def _owner_target(frame: dict) -> bool:
+    # Older phones omit chat or include an empty room for a private message.
+    return (frame.get("chat", OWNER) == OWNER and frame.get("room", []) == []
+            and "speaker" not in frame and "rounds" not in frame)
+
+
 def _notification_card(event: Optional[dict], chat: str) -> bool:
     """Only an ordinary final agent reply may supply a notification image."""
-    if (not event or event.get("chat") != chat or ROOM_SEP in chat or event.get("type") != "message"
+    if (not event or event.get("chat") != chat or chat != OWNER or event.get("type") != "message"
             or event.get("role") != "agent" or event.get("final") is not True
             or event.get("kind") not in (None, "text") or not isinstance(event.get("text"), str)
             or any(event.get(key) for key in ("speaker", "room", "reminder", "personal_check", "control",
@@ -261,7 +255,7 @@ def _token(extra: Optional[dict] = None) -> str:
 def _agent_identity(extra: Optional[dict] = None) -> tuple[str, str]:
     """Stable id and display name of the agent this gateway serves.
 
-    The app keeps one connection per agent and uses the id to route pushes to the right one. By
+    The app uses this id to check which connection a push belongs to. By
     default the id derives from the profile's home directory (stable across restarts and token
     rotations, distinct per profile) and the name is the profile's (``~/.hermes/profiles/<name>``),
     or "Hermes" for the default profile.
@@ -540,7 +534,7 @@ class _History:
         self._db = sqlite3.connect(path, isolation_level=None)  # autocommit: one statement, one write
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, id TEXT, data TEXT NOT NULL)")
-        # One conversation per dot: rows carry their chat (the main dot is ``owner``).
+        # Keep retired chats separate from owner history, including after upgrades.
         if "chat" not in [r[1] for r in self._db.execute("PRAGMA table_info(events)")]:
             self._db.execute(f"ALTER TABLE events ADD COLUMN chat TEXT NOT NULL DEFAULT '{OWNER}'")
         self._db.execute("CREATE INDEX IF NOT EXISTS events_id ON events(id)")
@@ -583,8 +577,6 @@ class _History:
                 DELETE FROM reaction_receipts WHERE seq=OLD.seq;
             END;
         """)
-        # Set by the adapter: rewrites an event before it is stored (a room speaker's session -> its room).
-        self.route: Any = lambda event: event
 
     def receipt(self, client: str):
         row = self._db.execute("SELECT id,seq,ts,chat FROM phone_receipts WHERE client=?", (client,)).fetchone()
@@ -603,7 +595,8 @@ class _History:
 
     def changes(self, revision: int, through: int):
         rows = self._db.execute("SELECT data FROM phone_edits JOIN events USING(seq) "
-                                "WHERE rev>? AND seq<=? ORDER BY rev LIMIT ?", (revision, through, REPLAY_LIMIT + 1))
+                                "WHERE chat=? AND rev>? AND seq<=? ORDER BY rev LIMIT ?",
+                                (OWNER, revision, through, REPLAY_LIMIT + 1))
         return [json.loads(row[0]) for row in rows]
 
     def _migrate_jsonl(self, legacy: Path) -> None:
@@ -617,13 +610,13 @@ class _History:
             except json.JSONDecodeError:
                 continue
             if isinstance(event.get("seq"), int):
-                rows.append((event["seq"], event.get("id"), json.dumps(event, ensure_ascii=False)))
-        self._db.executemany("INSERT OR IGNORE INTO events (seq, id, data) VALUES (?, ?, ?)", rows)
+                rows.append((event["seq"], event.get("id"), json.dumps(event, ensure_ascii=False), event.get("chat", OWNER)))
+        self._db.executemany("INSERT OR IGNORE INTO events (seq, id, data, chat) VALUES (?, ?, ?, ?)", rows)
         legacy.replace(legacy.with_name("history.jsonl.migrated"))
 
     def add(self, event: dict[str, Any]) -> dict[str, Any]:
         self.seq += 1
-        event = self.route({**event, "seq": self.seq, "chat": event.get("chat") or OWNER})
+        event = {**event, "seq": self.seq, "chat": event.get("chat", OWNER)}
         self._db.execute("INSERT INTO events (seq, id, data, chat) VALUES (?, ?, ?, ?)",
                          (self.seq, event.get("id"), json.dumps(event, ensure_ascii=False), event["chat"]))
         return event
@@ -696,7 +689,8 @@ class _History:
 
     def since(self, seq: int) -> tuple[list[dict[str, Any]], bool]:
         """Events after ``seq`` for a reconnecting app; (latest page, True) when the gap is too big."""
-        rows = self._db.execute("SELECT data FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (seq, REPLAY_LIMIT + 1)).fetchall()
+        rows = self._db.execute("SELECT data FROM events WHERE chat=? AND seq > ? ORDER BY seq LIMIT ?",
+                                (OWNER, seq, REPLAY_LIMIT + 1)).fetchall()
         if len(rows) <= REPLAY_LIMIT:
             return [json.loads(r[0]) for r in rows], False
         return self.page(OWNER, None, INITIAL_PAGE)[0], True
@@ -710,14 +704,30 @@ class _History:
         return [json.loads(r[0]) for r in reversed(rows[:limit])], has_more
 
     def after(self, chat: str, seq: int, limit: int) -> list[dict[str, Any]]:
-        """The last ``limit`` events of one chat after ``seq``, oldest first (what a room speaker missed)."""
+        """The last ``limit`` events of one chat after ``seq``, oldest first."""
         rows = self._db.execute("SELECT data FROM events WHERE chat = ? AND seq > ? ORDER BY seq DESC LIMIT ?",
                                 (chat, seq, limit)).fetchall()
         return [json.loads(r[0]) for r in reversed(rows)]
 
-    def last_ts(self, chat: str) -> int:
-        row = self._db.execute("SELECT data FROM events WHERE chat = ? ORDER BY seq DESC LIMIT 1", (chat,)).fetchone()
-        return int(json.loads(row[0]).get("ts", 0)) if row else 0
+    def mark_rooms(self, events):
+        """Old host replies have only a turn ID. Label them even across replay page boundaries."""
+        turns = {m["turn"] for m in events if m.get("turn")}
+        if not turns:
+            return
+        marks = ",".join("?" for _ in turns)
+        rooms = {mid: json.loads(data)["room"] for mid, data in self._db.execute(
+            f"SELECT id,data FROM events WHERE chat=? AND id IN ({marks}) AND json_array_length(data,'$.room')>0",
+            (OWNER, *turns))}
+        for event in events:
+            if event.get("turn") in rooms:
+                event["room"] = rooms[event["turn"]]
+
+    def retired_target(self, mid):
+        event = self.get(mid) if isinstance(mid, str) and mid else None
+        if not event:
+            return False
+        self.mark_rooms([event])
+        return event.get("chat", OWNER) != OWNER or bool(event.get("room") or event.get("speaker"))
 
     def clear_owner(self, fresh=False):
         # Keep a durable sequence boundary so an offline phone cannot replay erased history.
@@ -874,60 +884,6 @@ class _Usage:
             rows = self._db.execute("SELECT hour, tokens FROM usage_hours WHERE hour >= ? AND hour < ?",
                                     (start_ms // 3_600_000, -(-end_ms // 3_600_000))).fetchall()
         return {int(hour): int(tokens) for hour, tokens in rows}
-
-
-class _Dots:
-    """Sub-dots of the owner: ``temporary`` (one mission, meant to be closed) or ``permanent``
-    (a lasting specialist with its own name and mascot). Each one is its own chat, hence its own
-    Hermes session; the main dot stays the ``owner`` chat."""
-
-    FIELDS = ("name", "kind", "mission", "species", "palette", "accessory")
-
-    def __init__(self, path: Path):
-        self._path = path
-        try:
-            self._dots: list[dict[str, Any]] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
-        except json.JSONDecodeError:
-            self._dots = []
-
-    def all(self) -> list[dict[str, Any]]:
-        return list(self._dots)
-
-    def get(self, dot_id: str) -> Optional[dict[str, Any]]:
-        return next((d for d in self._dots if d["id"] == dot_id), None)
-
-    def create(self, fields: dict[str, Any]) -> dict[str, Any]:
-        dot = {"id": f"dot-{uuid.uuid4().hex[:10]}", "created_at": _now_ms(), **self._clean(fields)}
-        dot.setdefault("kind", "temporary")
-        if not dot.get("name"):  # unnamed temporary dot: the first words of its mission
-            dot["name"] = " ".join(str(dot.get("mission") or "Mission").split()[:3])[:40].capitalize() or "Mission"
-        self._dots.append(dot)
-        self._save()
-        return dot
-
-    def update(self, dot_id: str, fields: dict[str, Any]) -> Optional[dict[str, Any]]:
-        dot = self.get(dot_id)
-        if dot is not None:
-            dot.update(self._clean(fields))
-            self._save()
-        return dot
-
-    def delete(self, dot_id: str) -> bool:
-        before = len(self._dots)
-        self._dots = [d for d in self._dots if d["id"] != dot_id]
-        self._save()
-        return len(self._dots) < before
-
-    def _clean(self, fields: dict[str, Any]) -> dict[str, Any]:
-        out = {k: str(v).strip()[:2000 if k == "mission" else 40] for k, v in fields.items() if k in self.FIELDS and v is not None}
-        if out.get("kind") not in (None, "temporary", "permanent"):
-            out.pop("kind")
-        return out
-
-    def _save(self) -> None:
-        tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._dots, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(self._path)
 
 
 def _describe_tool(name: str, args: Any, lang: str = DEFAULT_LANGUAGE) -> tuple[str, str, str]:
@@ -1222,17 +1178,11 @@ class DotsAdapter(BasePlatformAdapter):
         self._agent_id, self._agent_name = _agent_identity(extra)
         self._host, self._port = _parse_bind(_extra_or_secret(extra, "bind", "DOTS_BIND", DEFAULT_BIND))
         self._history = _History(get_hermes_home() / "platforms" / "dots" / "history.db")
-        self._dots = _Dots(get_hermes_home() / "platforms" / "dots" / "dots.json")
-        self._history.route = self._outward
         self._usage = _Usage(get_hermes_home() / "platforms" / "dots" / "usage.db", get_hermes_home() / "state.db")
         self._usage_task: Optional[asyncio.Task] = None
-        # Group rooms: host chat -> running debate; synthetic message id -> its end of processing;
-        # speaker session -> last history seq it has read.
-        self._rooms: dict[str, asyncio.Task] = {}
+        # Legacy privacy guards still consult these during owner-only work.
+        self._rooms = {}
         self._owner_room_admissions = 0
-        self._room_waiters: dict[str, asyncio.Future] = {}
-        self._room_seen: dict[str, int] = {}
-        self._room_current: dict[str, str] = {}  # host chat -> session speaking now (a speaker's, or the host's)
         self._runner: Optional["web.AppRunner"] = None
         # Every connected app (phone, quick reply from a notification, a second device, a browser): each
         # one says whether it is on screen and whether it watches the browser; ``web`` is the id of a
@@ -1514,6 +1464,8 @@ class DotsAdapter(BasePlatformAdapter):
         if request.remote not in ("127.0.0.1", "::1") or not self._authorized(request):
             return web.json_response({"ok": False}, status=403)
         body = await request.json()
+        if not _owner_target(body):
+            return web.json_response({"ok": False}, status=400)
         result = await self.send(OWNER, str(body.get("text", "")), metadata={"independent": True})
         return web.json_response({"ok": result.success, "message_id": result.message_id})
 
@@ -1528,7 +1480,6 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def _push(self, frame: dict[str, Any], ws: Optional["web.WebSocketResponse"] = None) -> None:
         """To one app (reply to its request) or to all of them (conversation events)."""
-        frame = self._outward(frame)
         targets = [ws] if ws is not None else list(self._clients)
         if not targets:
             return
@@ -1565,6 +1516,16 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def _on_frame(self, frame: dict[str, Any], ws: "web.WebSocketResponse") -> None:
         kind = frame.get("type")
+        if kind in ("message", "voice", "file", "file_part", "album", "stop", "history_page", "approval", "clarify",
+                    "personal_send", "personal_check", "reminder_check", "reminder_edit", "reminder_action",
+                    "clear_main", "forget", "place_message", "phone_action"):
+            if not _owner_target(frame) or ("reply_to" in frame and self._history.retired_target(frame["reply_to"])):
+                if kind == "file_part":
+                    self._clients[ws].pop("upload", None)
+                code = {"message": "bad_message", "voice": "bad_voice", "file": "bad_file",
+                        "file_part": "bad_file", "album": "bad_file"}.get(kind, "unknown_chat")
+                await self._push(dict(type="error", code=code, client_id=frame.get("client_id")), ws)
+                return
         if kind == "portrait_ramp":
             client = self._clients.get(ws, {})
             if self._agent_name == "Menaka" and client.get("native") and client.get("web") is None:
@@ -1642,15 +1603,17 @@ class DotsAdapter(BasePlatformAdapter):
                 if len(patches) > REPLAY_LIMIT:
                     (history, has_more) = self._history.page(OWNER, None, INITIAL_PAGE)
                     reset, patches = True, []
-            activities, speakers = self._public_activities()
+            self._history.mark_rooms(history)
+            self._history.mark_rooms(patches)
+            activities = self._public_activities()
             await self._push({
                 "type": "welcome", "agent": self._agent_name, "agent_id": self._agent_id, "seq": self._history.seq, "activity": activities.get(OWNER, "idle"),
-                "activities": activities, "speakers": speakers, "history": history, "reset": reset, "has_more": has_more,
+                "activities": activities, "speakers": {}, "history": history, "reset": reset, "has_more": has_more,
                 "patches": patches, "revision": self._history.revision, "reset_seq": self._history.reset_seq,
                 "reactions": True, **self._history.forgotten(),
                 "next_ms": self.reminders.hint() if hasattr(self, "reminders") else 0,
                 "followup_until": self.reminders.followup_until() if hasattr(self, "reminders") else 0,
-                "dots": self._dots_payload(),
+                "dots": [],
             }, ws)
             # In-place read updates aren't part of the incremental history replay.
             pending = frame.get("pending_reads")
@@ -1659,7 +1622,7 @@ class DotsAdapter(BasePlatformAdapter):
                     if not isinstance(message_id, str) or len(message_id) > 128:
                         continue
                     event = self._history.get(message_id)
-                    if event and event.get("role") == "user" and event.get("read") is True:
+                    if event and event.get("chat", OWNER) == OWNER and event.get("role") == "user" and event.get("read") is True:
                         await self._push({"type": "read", "id": message_id}, ws)
             if self._clients[ws]["profile_reminders"] and hasattr(self, "reminders"):
                 await self._push(self.reminders.profile(), ws)
@@ -1677,8 +1640,7 @@ class DotsAdapter(BasePlatformAdapter):
             if client.get("native") is True and client.get("web") is None:
                 client["foreground"] = False  # Background one-shot, without a history replay.
                 if (valid_ref and isinstance(ident, str) and ident.isascii() and 0 < len(ident) <= 256
-                        and type(seq) is int and seq > 0 and isinstance(chat, str) and ROOM_SEP not in chat
-                        and self._known(chat) == chat):
+                        and type(seq) is int and seq > 0 and chat == OWNER):
                     event = self._history.get(ident)
                     if (event and event.get("id") == ident and event.get("seq") == seq
                             and _notification_card(event, chat)):
@@ -1706,29 +1668,15 @@ class DotsAdapter(BasePlatformAdapter):
             from .messaging_diagnostics import support
             await support(self, frame, ws)
         elif kind == "message":
-            # Room admission yields while acknowledging the question, before _rooms is populated.
-            if frame.get("room") and (frame.get("chat") or OWNER) == OWNER:
-                self._owner_room_admissions += 1
-                try:
-                    await self._on_user_message(frame, ws)
-                finally:
-                    self._owner_room_admissions -= 1
-            else:
-                await self._on_user_message(frame, ws)
+            await self._on_user_message(frame, ws)
         elif kind == "voice":
             await self._on_user_voice(frame, ws)
         elif kind == "history_page":
-            chat = self._chat_of(frame)
+            chat = OWNER
             before = int(frame.get("before_seq") or 0) or None
             events, has_more = self._history.page(chat, before, min(int(frame.get("limit") or 80), MAX_PAGE))
+            self._history.mark_rooms(events)
             await self._push({"type": "history_page", "chat": chat, "before_seq": before, "events": events, "has_more": has_more}, ws)
-        elif kind == "dot_create":
-            dot = self._dots.create(frame.get("dot") or {})
-            await self._push({"type": "dot_created", "id": dot["id"], "ref": frame.get("ref")}, ws)
-            await self._push_dots()
-        elif kind == "dot_update":
-            if self._dots.update(str(frame.get("id") or ""), frame.get("dot") or {}):
-                await self._push_dots()
         elif kind == "phone_proof" and hasattr(self, "places") and self._clients[ws].get("web") is None:
             self._clients[ws]["foreground"] = False
             await self.places.phone_proof(frame, ws)
@@ -1858,8 +1806,6 @@ class DotsAdapter(BasePlatformAdapter):
                         await other.close()  # It reconnects and starts its page again.
             await self._push({"type": "forget_result", "ref": frame.get("ref"), "result": result,
                               "seqs": seqs, "count": count}, ws)
-        elif kind == "dot_delete":
-            await self._delete_dot(str(frame.get("id") or ""))
         elif kind in ("audio_get", "file_get"):
             await self._send_stored(str(frame.get("id") or ""), ws, reply="audio" if kind == "audio_get" else "file_data")
         elif kind == "file_part" and self._clients[ws].get("web") is None:
@@ -1899,14 +1845,14 @@ class DotsAdapter(BasePlatformAdapter):
             await self._cron_action(str(frame.get("id") or ""), str(frame.get("action") or ""))
             await self._push(await self._activity_snapshot(), ws)
         elif kind == "stop":
-            chat = self._chat_of(frame)
-            if not await self._cancel_room(chat):  # a debate stops as a whole, its current speaker included
-                await self._stop_turn(chat)
+            await self._stop_turn(OWNER)
         elif kind == "reaction":
             await self._on_user_reaction(frame, ws)
         elif kind == "approval":
             await self._on_approval(frame)
         elif kind == "clarify":
+            if self._history.retired_target(frame.get("clarify_id")):
+                return
             from tools.clarify_gateway import resolve_gateway_clarify
             resolve_gateway_clarify(str(frame.get("clarify_id", "")), str(frame.get("response", "")))
         elif kind == "presence":
@@ -1960,24 +1906,6 @@ class DotsAdapter(BasePlatformAdapter):
         logger.info("[%s] Web session %s paired for %s", self.name, session_id, origin)
         await self._push({"type": "web_token", "ref": frame.get("ref"), "token": token, "id": session_id}, ws)
 
-    # -- Chats (main dot + sub-dots) -------------------------------------------------------------
-
-    def _chat_of(self, frame: dict[str, Any]) -> str:
-        """Target chat of an app frame; anything unknown falls back to the main dot."""
-        chat = str(frame.get("chat") or OWNER)
-        return chat if chat == OWNER or self._dots.get(chat) else OWNER
-
-    def _chat_name(self, chat: str) -> str:
-        room = self._room_parts(chat)
-        dot = self._dots.get(room[0] if room else chat)
-        return dot["name"] if dot else self._agent_name
-
-    def _dots_payload(self) -> list[dict[str, Any]]:
-        return [{**d, "last_ts": self._history.last_ts(d["id"])} for d in self._dots.all()]
-
-    async def _push_dots(self) -> None:
-        await self._push({"type": "dots", "dots": self._dots_payload()})
-
     def _set_language(self, value: Any) -> None:
         lang = _language(value)
         if lang == self._lang:
@@ -1992,44 +1920,16 @@ class DotsAdapter(BasePlatformAdapter):
         return _text(self._lang, key, **args)
 
     def _channel_prompt(self, chat: str) -> Optional[str]:
-        """A sub-dot's identity, as Hermes' per-channel prompt: applied on every call, never stored."""
         if chat == OWNER and hasattr(self, "reminders"):
             guide = Path(__file__).with_name("ROUTINES.md").read_text(encoding="utf-8")
             if chat in getattr(self, "_rooms", {}):
                 return guide
             return guide + self.reminders.last_prompt()
-        dot = self._dots.get(chat)
-        if dot is None:
-            return None
-        mission = dot.get("mission") or self._t("default_mission")
-        intro = (f"In this conversation you are \"{dot['name']}\", a sub-dot of the owner's main assistant: a separate, "
-                 "focused conversation in the same Hermes app, with its own name and mascot. You keep your tools, "
-                 f"memory and skills. Answer in {_LANGUAGE_NAMES[self._lang]} unless asked otherwise. ")
-        if dot.get("kind") == "permanent":
-            return intro + f"Your lasting specialization: {mission}. Stay in this role; for unrelated requests, " \
-                           "suggest the owner asks the main dot instead."
-        return intro + f"You are temporary, created for one mission: {mission}. Work on it until it is done, then " \
-                       "say clearly that the mission is complete, so the owner can close this dot."
+        return None
 
     def _source(self, chat: str, message_id: Optional[str] = None):
-        return self.build_source(chat_id=chat, chat_name=self._chat_name(chat), chat_type="dm", user_id=OWNER,
+        return self.build_source(chat_id=chat, chat_name=self._agent_name, chat_type="dm", user_id=OWNER,
                                  user_name=OWNER, message_id=message_id)
-
-    async def _delete_dot(self, dot_id: str) -> None:
-        """Close a sub-dot: interrupt its turn if any, drop its conversation, forget it."""
-        if not self._dots.get(dot_id):
-            return
-        if self._activity_of(dot_id) != "idle":
-            await self._stop_turn(dot_id)
-        await self._cancel_room(dot_id)  # before it is forgotten: its speaker's words still land in its room
-        self._dots.delete(dot_id)
-        self._history.delete_chat(dot_id)
-        self._activities.pop(dot_id, None)
-        self._turns.pop(dot_id, None)
-        for session in [s for s in self._room_seen if s.startswith(dot_id + ROOM_SEP) or s.endswith(ROOM_SEP + dot_id)]:
-            self._room_seen.pop(session, None)
-        await self._push({"type": "dot_deleted", "id": dot_id})
-        await self._push_dots()
 
     async def _voice_call(self, ws) -> None:
         from .voice_call import Call, live_call
@@ -2113,30 +2013,24 @@ class DotsAdapter(BasePlatformAdapter):
         text = str(frame.get("text") or "").strip()
         if await self._is_duplicate(client_id, ws):
             return
-        chat = self._chat_of(frame)
-        if not text or chat != (frame.get("chat") or OWNER):
+        chat = OWNER
+        if not text or not _owner_target(frame):
             await self._push(dict(type="error", code="bad_message", client_id=client_id), ws)
             return
         text = self._history.unquoted(frame, text) or text
-        speakers = self._room_speakers(chat, frame.get("room"))
-        if chat == OWNER and speakers and self._call_active:
-            await self._push(dict(type="error", code="busy", client_id=client_id), ws)
-            return
         command = text.split(maxsplit=1)[0].casefold() if text.startswith("/") else ""
-        if (chat == OWNER and not speakers and not frame.get("room") and command in ("/stop", "/new", "/reset")
+        if (command in ("/stop", "/new", "/reset")
                 and getattr(self, "_agent_name", None) == "Menaka" and OWNER not in self._rooms):
             self._end_work(cancel=True, reset=command != "/stop")
-        decision = self.places.take_answer(ws, frame) if chat == OWNER and hasattr(self, "places") else None
+        decision = self.places.take_answer(ws, frame) if hasattr(self, "places") else None
         event = self._history.add({
             "client_id": client_id,
             "type": "message", "id": uuid.uuid4().hex, "role": "user", "text": text, "ts": _now_ms(), "final": True, "chat": chat,
             **self._history.reply_link(frame, chat),
-            **({"room": [d["id"] for d in speakers]} if speakers else {}),
             **({"exchange": self.places.review["turn"]} if decision else {}),
         })
         response = None
-        if (chat == OWNER and (frame.get("chat") or OWNER) == OWNER and not frame.get("room")
-                and hasattr(self, "reminders") and text.startswith("/")):
+        if hasattr(self, "reminders") and text.startswith("/"):
             from .initiative import command
             response = command(self.reminders.db, text, event["seq"])
         await self._ack(self._history.receipt(client_id), ws)
@@ -2152,165 +2046,15 @@ class DotsAdapter(BasePlatformAdapter):
                 await self._push(self._history.add(dict(type="message", id=uuid.uuid4().hex, role="agent",
                     chat=OWNER, text=response, ts=_now_ms(), final=True, control=True, reminder=True)))
             return
-        if chat == OWNER and hasattr(self, "places"):
-            self.places.owner_turn(ws, event["id"] if not speakers and not frame.get("room") else None)
-        # A new message replaces a debate still running in this conversation.
-        await self._cancel_room(chat, stop_host=False)
-        if speakers:
-            rounds = min(max(int(frame.get("rounds") or ROOM_ROUNDS), 1), ROOM_MAX_ROUNDS)
-            self._rooms[chat] = asyncio.ensure_future(self._run_room(chat, event, speakers, rounds))
-            return
+        if hasattr(self, "places"):
+            self.places.owner_turn(ws, event["id"])
         await self.handle_message(MessageEvent(
             text=text, message_type=MessageType.TEXT, source=self._source(chat, event["id"]), message_id=event["id"],
             raw_message=frame, timestamp=datetime.now(tz=UTC), channel_prompt=self._channel_prompt(chat),
             channel_context=ticket_context(self, event)))
 
-    # -- Group room (sub-dots invited into a conversation) ---------------------------------------
-
-    def _room_parts(self, chat: Any) -> Optional[tuple[str, str]]:
-        """``<dot>~<host>`` -> (speaking dot, conversation shown in the app); None for a plain chat."""
-        if not isinstance(chat, str) or ROOM_SEP not in chat:
-            return None
-        dot, _, host = chat.partition(ROOM_SEP)
-        return dot, host if host == OWNER or self._dots.get(host) else OWNER
-
-    def _outward(self, event: dict[str, Any]) -> dict[str, Any]:
-        """What a speaker says in its room session is stored and shown in the room, under its name."""
-        room = self._room_parts(event.get("chat"))
-        if room is None:
-            return event
-        # The name too: the room keeps showing who spoke after that sub-dot is closed.
-        return {**event, "chat": room[1], "speaker": room[0], "speaker_name": self._chat_name(room[0])}
-
-    def _room_speakers(self, host: str, ids: Any) -> list[dict[str, Any]]:
-        """Sub-dots invited by the app, in its order: known, distinct, never the host itself."""
-        if not isinstance(ids, list):
-            return []
-        speakers: list[dict[str, Any]] = []
-        for dot_id in ids:
-            dot = self._dots.get(str(dot_id))
-            if dot and dot["id"] != host and dot not in speakers:
-                speakers.append(dot)
-        return speakers[:ROOM_MAX_SPEAKERS]
-
-    def _public_activities(self) -> tuple[dict[str, str], dict[str, str]]:
-        """Activity per conversation as the app knows them: a busy speaker makes its room busy."""
-        activities = {chat: state for chat, state in self._activities.items() if self._room_parts(chat) is None}
-        if self._quiet_work(OWNER):
-            activities[OWNER] = "idle"
-        speakers: dict[str, str] = {}
-        for chat, state in self._activities.items():
-            room = self._room_parts(chat)
-            if room and state != "idle":
-                activities[room[1]], speakers[room[1]] = state, room[0]
-        return activities, speakers
-
-    async def _push_activity(self, chat: str, state: str) -> None:
-        """Always sent (no change check): it also clears the speaker shown by the app."""
-        self._activities[chat] = state
-        await self._push({"type": "activity", "chat": chat, "state": state})
-
-    async def _cancel_room(self, host: str, *, stop_host: bool = True) -> bool:
-        """Stop the debate running in ``host``, and the turn of whoever is speaking. ``stop_host`` False:
-        a new owner message replaces the debate, and that message already takes over the host's turn."""
-        task = self._rooms.pop(host, None)
-        if task is None or task.done():
-            return False
-        task.cancel()
-        speaking = self._room_current.pop(host, host)
-        if speaking != host:
-            # Quiet from now on: a reply already on its way must not show its room as busy again.
-            self._activities[speaking] = "idle"
-        if speaking != host or stop_host:
-            await self._stop_turn(speaking)
-        return True
-
-    def _room_lines(self, host: str, since: int, exclude: Optional[str] = None) -> str:
-        """The room since ``since`` as a transcript, without what ``exclude`` said itself (it knows)."""
-        lines = []
-        for event in self._history.after(host, since, ROOM_CONTEXT_EVENTS):
-            if (event.get("type") != "message" or event.get("control") or event.get("work_result")
-                    or event.get("personal_check") or event.get("ticket") or event.get("audio_call")
-                    or (exclude and event.get("speaker") == exclude)):
-                continue
-            text = str(event.get("text") or event.get("transcript") or "").strip()
-            if event.get("kind") == "file":
-                text = f"[{event.get('name') or self._t('file')}] {text}".strip()
-            if text:
-                who = "Owner" if event.get("role") == "user" else self._chat_name(event.get("speaker") or host)
-                lines.append(f"{who}: {text}")
-        return "\n\n".join(lines) or "(nothing new)"
-
-    def _room_prompt(self, dot: dict[str, Any], host: str, speakers: list[dict[str, Any]]) -> str:
-        others = ", ".join(f"\"{d['name']}\"" for d in speakers if d["id"] != dot["id"]) or "nobody else"
-        mission = dot.get("mission") or self._t("default_mission")
-        return (f"In this conversation you are \"{dot['name']}\", a sub-dot of the owner's assistant, taking part in a "
-                f"group discussion in the Hermes app. \"{self._chat_name(host)}\" moderates it and will conclude; the "
-                f"other participants are {others}. Your specialty: {mission}. Speak only as yourself, in a few sentences: "
-                "react to what the others just said, agree or disagree with reasons, add what your specialty brings, "
-                "never repeat a point already made. No greeting, no heading, no sign-off. Use tools only when the "
-                f"discussion really needs a fact. Answer in {_LANGUAGE_NAMES[self._lang]} unless asked otherwise.")
-
-    async def _room_turn(self, chat: str, text: str, channel_prompt: Optional[str]) -> None:
-        """One synthetic message to ``chat``'s session; returns once Hermes has finished answering it."""
-        message_id = uuid.uuid4().hex
-        done = asyncio.get_running_loop().create_future()
-        self._room_waiters[message_id] = done
-        try:
-            await self.handle_message(MessageEvent(
-                text=text, message_type=MessageType.TEXT, source=self._source(chat, message_id), message_id=message_id,
-                raw_message={"type": "room"}, timestamp=datetime.now(tz=UTC), channel_prompt=channel_prompt))
-            try:
-                await asyncio.wait_for(asyncio.shield(done), ROOM_TURN_TIMEOUT_S)
-            except asyncio.TimeoutError:
-                logger.warning("[%s] Room speaker %s timed out", self.name, chat)
-                await self._stop_turn(chat)
-        finally:
-            self._room_waiters.pop(message_id, None)
-
-    async def _run_room(self, host: str, question: dict[str, Any], speakers: list[dict[str, Any]], rounds: int) -> None:
-        """Each invited sub-dot speaks in turn for ``rounds`` rounds, seeing what the others said;
-        then the host dot (the conversation's own) answers the owner with a conclusion."""
-        current = host
-        self._turns[host] = question["id"]
-        await self._mark_read(question["id"])
-        await self._push_activity(host, "thinking")
-        try:
-            for round_no in range(1, rounds + 1):
-                for dot in speakers:
-                    if not self._dots.get(dot["id"]):  # closed during the debate
-                        continue
-                    current = self._room_current[host] = f"{dot['id']}{ROOM_SEP}{host}"
-                    self._turns[current] = question["id"]
-                    lines = self._room_lines(host, self._room_seen.get(current, question["seq"] - 1), exclude=dot["id"])
-                    await self._room_turn(current, f"[Group discussion · round {round_no}/{rounds}]\n\n{lines}\n\n"
-                                                   f"Your turn, {dot['name']}.", self._room_prompt(dot, host, speakers))
-                    self._room_seen[current] = self._history.seq
-                    self._turns.pop(current, None)
-            current = self._room_current[host] = host
-            names = ", ".join(d["name"] for d in speakers)
-            await self._push_activity(host, "thinking")  # the host speaks now: no speaker shown any more
-            await self._room_turn(host, f"[Group discussion with {names}; you moderate it]\n\n"
-                                        f"{self._room_lines(host, question['seq'] - 1)}\n\n"
-                                        "The discussion is over: now answer the owner yourself. Synthesize what matters, "
-                                        "settle the disagreements and give a clear conclusion or next step, briefly, "
-                                        "without repeating each participant.", self._channel_prompt(host))
-        except asyncio.CancelledError:
-            # _cancel_room already stopped the speaker; a debate that replaces this one sets its own activity.
-            if host not in self._rooms:
-                await self._push_activity(host, "idle")
-            raise
-        except Exception:
-            logger.exception("[%s] Group room failed", self.name)
-            await self._push_activity(host, "idle")
-        finally:
-            if self._turns.get(host) == question["id"]:
-                self._turns.pop(host, None)
-            if current != host:
-                self._turns.pop(current, None)
-            if self._rooms.get(host) is asyncio.current_task():
-                self._rooms.pop(host, None)
-                self._room_current.pop(host, None)
+    def _public_activities(self) -> dict[str, str]:
+        return {OWNER: "idle" if self._quiet_work(OWNER) else self._activity_of(OWNER)}
 
     async def _on_user_voice(self, frame: dict[str, Any], ws: "web.WebSocketResponse") -> None:
         """Voice note: stored on disk, replayable by the app, handed to Hermes as a VOICE event
@@ -2323,9 +2067,9 @@ class DotsAdapter(BasePlatformAdapter):
             data = base64.b64decode(str(frame.get("audio") or ""), validate=True)
         except (ValueError, TypeError):
             data = b""
-        chat = self._chat_of(frame)
+        chat = OWNER
         if (mime not in VOICE_TYPES or not data or len(data) > MAX_VOICE_BYTES
-                or chat != (frame.get("chat") or OWNER)):
+                or not _owner_target(frame)):
             await self._push({"type": "error", "code": "bad_voice", "client_id": client_id}, ws)
             return
         event_id = uuid.uuid4().hex
@@ -2344,7 +2088,7 @@ class DotsAdapter(BasePlatformAdapter):
         })
         await self._ack(self._history.receipt(client_id), ws)
         await self._push_others(event, ws)
-        if chat == OWNER and hasattr(self, "places"):
+        if hasattr(self, "places"):
             self.places.owner_turn(ws, event_id)
         await self.handle_message(MessageEvent(
             text="", message_type=MessageType.VOICE, source=self._source(chat, event_id), message_id=event_id,
@@ -2363,7 +2107,7 @@ class DotsAdapter(BasePlatformAdapter):
     async def _send_stored(self, event_id: str, ws: "web.WebSocketResponse", reply: str) -> None:
         """The app fetches a voice note or attachment it does not have locally (other device, reinstall)."""
         event = self._history.get(event_id)
-        path = self._stored_path(event) if event else None
+        path = self._stored_path(event) if event and event.get("chat", OWNER) == OWNER else None
         if path is None:
             await self._push({"type": reply, "id": event_id, "error": "not_found"}, ws)
             return
@@ -2403,11 +2147,11 @@ class DotsAdapter(BasePlatformAdapter):
             await self._push(dict(type="error", code="bad_file", client_id=client_id), ws)
             return
         # Concurrent sockets can race while this upload yields to disk IO.
-        chat = self._chat_of(frame)
+        chat = OWNER
         if await self._is_duplicate(client_id, ws):
             stored.unlink(missing_ok=True)
             return
-        if chat != (frame.get("chat") or OWNER):
+        if not _owner_target(frame):
             stored.unlink(missing_ok=True)
             await self._push(dict(type="error", code="bad_file", client_id=client_id), ws)
             return
@@ -2432,7 +2176,9 @@ class DotsAdapter(BasePlatformAdapter):
                          data: Optional[bytes] = None, mime: Optional[str] = None, voice: bool = False,
                          chat: str = OWNER) -> SendResult:
         """Agent → app: any file the agent produced, shown as an image, a voice note or a file card."""
-        if chat == OWNER and getattr(self, "_work_return", None):
+        if chat != OWNER:
+            return SendResult(success=False, error="Unknown chat")
+        if getattr(self, "_work_return", None):
             return SendResult(success=False, error="Use present_ticket for verified originals.")
         import mimetypes
         try:
@@ -2464,28 +2210,30 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def send_image_file(self, chat_id: str, image_path: str, caption: Optional[str] = None,
                               reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, **kwargs) -> SendResult:
-        return await self._send_file(image_path, caption, chat=self._known(chat_id))
+        return await self._send_file(image_path, caption, chat=chat_id)
 
     async def send_document(self, chat_id: str, file_path: str, caption: Optional[str] = None,
                             file_name: Optional[str] = None, reply_to: Optional[str] = None,
                             metadata: Optional[dict[str, Any]] = None, **kwargs) -> SendResult:
-        return await self._send_file(file_path, caption, name=file_name, chat=self._known(chat_id))
+        return await self._send_file(file_path, caption, name=file_name, chat=chat_id)
 
     async def send_video(self, chat_id: str, video_path: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, **kwargs) -> SendResult:
-        return await self._send_file(video_path, caption, chat=self._known(chat_id))
+        return await self._send_file(video_path, caption, chat=chat_id)
 
     async def send_voice(self, chat_id: str, audio_path: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, **kwargs) -> SendResult:
-        return await self._send_file(audio_path, caption, voice=True, chat=self._known(chat_id))
+        return await self._send_file(audio_path, caption, voice=True, chat=chat_id)
 
     async def send_image(self, chat_id: str, image_url: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Remote image: downloaded once so the app shows it like any other attachment."""
-        if chat_id == OWNER and getattr(self, "_work_return", None):
+        if chat_id != OWNER:
+            return SendResult(success=False, error="Unknown chat")
+        if getattr(self, "_work_return", None):
             return SendResult(success=False, error="Use present_ticket for verified originals.")
         if image_url.startswith("file://"):
-            return await self._send_file(image_url[7:], caption, chat=self._known(chat_id))
+            return await self._send_file(image_url[7:], caption, chat=chat_id)
         import aiohttp
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
@@ -2497,7 +2245,7 @@ class DotsAdapter(BasePlatformAdapter):
             logger.info("[%s] image download failed (%s), sending the link", self.name, exc)
             return await self.send(chat_id, f"{caption}\n{image_url}" if caption else image_url)
         name = Path(image_url.split("?")[0]).name or "image.jpg"
-        return await self._send_file(None, caption, name=name, data=data, mime=mime, chat=self._known(chat_id))
+        return await self._send_file(None, caption, name=name, data=data, mime=mime, chat=chat_id)
 
     async def send_animation(self, chat_id: str, animation_url: str, caption: Optional[str] = None,
                              reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
@@ -2742,7 +2490,8 @@ class DotsAdapter(BasePlatformAdapter):
         event = self._history.get(message_id) if isinstance(message_id, str) and message_id else None
         # Legacy clients send only the event id. Never redirect an explicit chat to owner.
         chat = frame.get("chat", (event or {}).get("chat", OWNER))
-        valid = bool(event and event.get("type") == "message" and event.get("chat", OWNER) == chat
+        valid = bool(event and _owner_target(frame) and event.get("type") == "message" and chat == OWNER
+                     and not self._history.retired_target(message_id)
                      and "emoji" in frame and (emoji is None or isinstance(emoji, str) and len(emoji) <= 64)
                      and (client is None or isinstance(client, str) and 0 < len(client) <= 128))
         emoji = emoji or None
@@ -2781,13 +2530,6 @@ class DotsAdapter(BasePlatformAdapter):
         await self._push({"type": "approval_resolved", "approval_id": approval_id, "choice": choice})
 
     # -- Activity --------------------------------------------------------------------------------
-
-    def _known(self, chat_id: Optional[str]) -> str:
-        """Hermes' chat id for an outbound call; cron and unknown targets land in the main dot. A room
-        speaker's session is kept as is: ``_outward`` files what it says under its room."""
-        if chat_id and self._room_parts(chat_id) and self._dots.get(chat_id.partition(ROOM_SEP)[0]):
-            return chat_id
-        return chat_id if chat_id and (chat_id == OWNER or self._dots.get(chat_id)) else OWNER
 
     def _activity_of(self, chat: str) -> str:
         return self._activities.get(chat, "idle")
@@ -2890,9 +2632,8 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         # Le gateway rafraîchit la frappe toutes les 2 s : « réfléchit » tant que rien n'est écrit.
-        chat = self._known(chat_id)
-        if self._activity_of(chat) == "idle":
-            await self._set_activity(chat, "thinking")
+        if chat_id == OWNER and self._activity_of(OWNER) == "idle":
+            await self._set_activity(OWNER, "thinking")
 
     async def stop_typing(self, chat_id: str) -> None:
         # Appelé aussi en plein traitement (pause avant envoi) : seul on_processing_complete
@@ -2900,23 +2641,24 @@ class DotsAdapter(BasePlatformAdapter):
         return None
 
     async def on_processing_start(self, event: MessageEvent) -> None:
-        chat = self._known(event.source.chat_id if event.source else None)
-        if chat == OWNER and (event.message_id or "").startswith(_CALL_PREFIX):
+        if not event.source or event.source.chat_id != OWNER:
+            return
+        chat = OWNER
+        if (event.message_id or "").startswith(_CALL_PREFIX):
             self._turns[OWNER] = event.message_id
             await self._set_activity(OWNER, "thinking")
             return
         work = getattr(self, "_work_return", None)
-        if chat == OWNER and work and event.message_id == work.message_id and event.internal:
+        if work and event.message_id == work.message_id and event.internal:
             # Private follow-ups have their own identity and no phone message to mark read.
             self._turns[OWNER] = work.message_id
             await self._set_activity(OWNER, "thinking")
             return
-        if chat == OWNER and work and not event.internal:
+        if work and not event.internal:
             # Hermes can start the queued human turn before the outer completion hook.
             self._work_return = None
-        # Room turns are synthetic messages: their turn stays the owner's question, nothing to mark read.
-        if event.message_id and event.message_id not in self._room_waiters:
-            if chat == OWNER and self._agent_name == "Menaka":
+        if event.message_id:
+            if self._agent_name == "Menaka":
                 if self._quiet_work(chat):
                     self._activities[chat] = "idle"  # Reconcile the public state before a replacement turn.
                 self._end_work()
@@ -2961,17 +2703,12 @@ class DotsAdapter(BasePlatformAdapter):
             self._end_work(cancel=str(getattr(outcome, "value", outcome)).lower() in
                            ("interrupted", "cancelled", "canceled", "stopped"))
         await super().on_processing_complete(event, outcome)
-        chat = self._known(event.source.chat_id if event.source else None)
-        waiter = self._room_waiters.get(event.message_id or "")
-        if waiter is not None and not waiter.done():
-            waiter.set_result(None)
-        if chat == OWNER and self._work_turn and self._work_turn != event.message_id:
+        if not event.source or event.source.chat_id != OWNER:
+            return
+        chat = OWNER
+        if self._work_turn and self._work_turn != event.message_id:
             return  # Completion of a superseded turn must not clear its successor's activity.
-        if self._room_parts(chat):
-            # A speaker is done; the debate goes on: its room stays busy, the next speaker takes over.
-            self._activities[chat] = "idle"
-        else:
-            await self._set_activity(chat, "idle")
+        await self._set_activity(chat, "idle")
         # Calls without a tool_call_id (or interrupted ones) never get a post hook: close them here.
         for call_id in list(self._tool_started):
             await self.tool_finished(call_id, failed=False)
@@ -2989,11 +2726,11 @@ class DotsAdapter(BasePlatformAdapter):
         asyncio.run_coroutine_threadsafe(coro, loop)
 
     async def tool_started(self, call_id: str, name: str, args: Any, chat: str = OWNER) -> None:
-        if name.endswith("private_notes"):
+        if chat != OWNER or name.endswith("private_notes"):
             return  # A preview could put note contents or search terms in the chat history.
-        if chat == OWNER and self._turns.get(OWNER, "").startswith(_CALL_PREFIX):
+        if self._turns.get(OWNER, "").startswith(_CALL_PREFIX):
             return
-        if chat == OWNER and self._agent_name == "Menaka" and (getattr(self, "_work_return", None) or _WORK_TOOL.search(name)):
+        if self._agent_name == "Menaka" and (getattr(self, "_work_return", None) or _WORK_TOOL.search(name)):
             return
         kind, label, detail = _describe_tool(name, args, self._lang)
         event_id = call_id or uuid.uuid4().hex
@@ -3055,13 +2792,9 @@ class DotsAdapter(BasePlatformAdapter):
             return
         if not self._push_sender.enabled or not self._push_sender.tokens or not body.strip():
             return
-        # ``title`` is empty for the main dot: the app shows the name the owner gave it. A room speaker
-        # (approval, question) is named, and the notification opens its room.
-        room = self._room_parts(chat)
-        title = "" if chat == OWNER else self._chat_name(chat)
-        # ``agent``: one phone may be paired with several gateways (one per Hermes profile); the app
-        # routes the notification, its reply and its approval buttons to this one.
-        data = {"kind": kind, "id": event_id, "agent": self._agent_id, "chat": room[1] if room else chat, "title": title,
+        if chat != OWNER:
+            return
+        data = {"kind": kind, "id": event_id, "agent": self._agent_id, "chat": OWNER, "title": "",
                 "body": body if len(body) <= PUSH_BODY_LIMIT else body[:PUSH_BODY_LIMIT - 1] + "…", "ts": str(_now_ms())}
         if kind == "reminder" and event_id.startswith("alarm-"):
             alarm = self._history.get(event_id)
@@ -3104,9 +2837,8 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def _agent_reaction(self, chat_id: str, message_id: str, emoji: Optional[str]) -> None:
         event = self._history.get(message_id)
-        # A room speaker operates in a private session but reacts in the host's chat.
-        chat = chat_id.partition(ROOM_SEP)[2] if ROOM_SEP in chat_id else chat_id
-        if not event or event.get("type") != "message" or event.get("chat", OWNER) != chat:
+        chat = chat_id
+        if chat != OWNER or not event or event.get("type") != "message" or self._history.retired_target(message_id):
             return
         if self._history.react(event, "agent", emoji or None):
             await self._push(dict(type="reaction", actor="agent", message_id=message_id, chat=chat,
@@ -3147,7 +2879,9 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
-        chat = self._known(chat_id)
+        if chat_id != OWNER or (reply_to and self._history.retired_target(reply_to)):
+            return SendResult(success=False, error="Unknown chat")
+        chat = OWNER
         streaming = content.rstrip().endswith(("▌", "▍", "█"))
         content, expression = self._reply_expression(chat, content, streaming=streaming)
         if not content.strip():
@@ -3155,18 +2889,18 @@ class DotsAdapter(BasePlatformAdapter):
         independent = (metadata or {}).get("independent") or (metadata or {}).get("personal_check")
         turn = None if independent else self._turns.get(chat)
         work = getattr(self, "_work_return", None)
-        if chat == OWNER and work and turn == work.message_id:
+        if work and turn == work.message_id:
             # Hermes marks final text with notify. Ignore its tool preambles and diagnostics.
             if not (metadata or {}).get("notify"):
                 return SendResult(success=True)
             ident = await work.deliver(self.reminders, content, expression=expression)
             return SendResult(success=True, message_id=ident)
-        if chat == OWNER and getattr(self, "_work_ack", None) and self._quiet_work(chat):
+        if getattr(self, "_work_ack", None) and self._quiet_work(chat):
             # The update already appeared. A steered user message still deserves its own answer.
             if content.strip() == "[WORKING]" or (self._work_handoff == self._work_ack
                                                    and self.places.private_turn(self._work_ack)):
                 return SendResult(success=True)
-        if (self._agent_name == "Menaka" and chat == OWNER and
+        if (self._agent_name == "Menaka" and
                 content.strip() == "Codex thread could not be resumed; starting a new one."):
             # Hermes already records this in its server log. It is not a chat reply.
             return SendResult(success=True, message_id=self._turns.get(chat))
@@ -3174,15 +2908,15 @@ class DotsAdapter(BasePlatformAdapter):
         # acknowledgement (including its optional onboarding tip), never failures.
         if content.partition("\n")[0].strip() == "⚡ Interrupting current task. I'll respond to your message shortly.":
             return SendResult(success=True, message_id=self._turns.get(chat))
-        if chat == OWNER and hasattr(self, "reminders"):
+        if hasattr(self, "reminders"):
             await self.reminders.flush_actions()
-        if chat == OWNER and turn and self._capture_call_reply(turn, "" if streaming else content):
+        if turn and self._capture_call_reply(turn, "" if streaming else content):
             return SendResult(success=True, message_id=turn)
-        if chat == OWNER and self._agent_name == "Menaka" and not independent:
+        if self._agent_name == "Menaka" and not independent:
             from .initiative import render_card
             content = render_card(content, MAX_MESSAGE_LENGTH, streaming=streaming)
         content = _chat_body(content)
-        question = self._history.get(turn) if turn and chat == OWNER else None
+        question = self._history.get(turn) if turn else None
         check_in = (metadata or {}).get("personal_check") is True
         preview = "New check-in from Menaka" if check_in else _push_body(content, (question or {}).get("text") or "")
         event = self._history.add({
@@ -3194,18 +2928,19 @@ class DotsAdapter(BasePlatformAdapter):
             **({"reminder": True} if check_in or preview != content else {}),
         })
         await self._push(event)
-        if not self._room_parts(chat):  # a debate would ring once per speaker: only its conclusion notifies
-            self._notify("message", event["id"], preview, chat)
+        self._notify("message", event["id"], preview, chat)
         if not independent and self._activity_of(chat) != "idle":
             await self._set_activity(chat, "typing")
         return SendResult(success=True, message_id=event["id"])
 
     async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult:
-        chat = self._known(chat_id)
+        if chat_id != OWNER or self._history.retired_target(message_id):
+            return SendResult(success=False, error="Unknown chat")
+        chat = OWNER
         body, expression = self._reply_expression(chat, content, streaming=not finalize)
-        if chat == OWNER and self._capture_call_reply(message_id, body if finalize else ""):
+        if self._capture_call_reply(message_id, body if finalize else ""):
             return SendResult(success=True, message_id=message_id)
-        if chat == OWNER and self._agent_name == "Menaka":
+        if self._agent_name == "Menaka":
             from .initiative import render_card
             body = render_card(body, MAX_MESSAGE_LENGTH, streaming=not finalize)
         if not body and content:
@@ -3213,16 +2948,18 @@ class DotsAdapter(BasePlatformAdapter):
         fields = dict(text=_chat_body(body), final=finalize, expression=expression)
         if self._history.update(message_id, **fields) is None:
             return SendResult(success=False, error="Unknown message")
-        # A room speaker's last edit is not the end of the debate: its room keeps "typing" until the next one.
         if not self._quiet_work(chat):
-            await self._set_activity(chat, "idle" if finalize and not self._room_parts(chat) else "typing")
+            await self._set_activity(chat, "idle" if finalize else "typing")
         await self._push({"type": "edit", "id": message_id, **fields})
         return SendResult(success=True, message_id=message_id)
 
     async def _send_exec_approval_prompt(self, prompt) -> SendResult:
+        from .clear_main import KEY
+        if prompt.session_key != KEY:
+            return SendResult(success=False, error="Unknown chat")
         approval_id = uuid.uuid4().hex
         self._approvals[approval_id] = prompt.session_key
-        chat = self._chat_from_session_key(prompt.session_key)
+        chat = OWNER
         event = self._history.add({
             "type": "approval", "id": approval_id, "approval_id": approval_id, "ts": _now_ms(), "turn": self._turns.get(chat), "chat": chat,
             "title": self._t("approval_title"), "command": prompt.command, "description": prompt.description,
@@ -3235,7 +2972,9 @@ class DotsAdapter(BasePlatformAdapter):
 
     async def send_clarify(self, chat_id: str, question: str, choices: Optional[list], clarify_id: str,
                            session_key: str, metadata: Optional[dict[str, Any]] = None) -> SendResult:
-        chat = self._known(chat_id)
+        if chat_id != OWNER:
+            return SendResult(success=False, error="Unknown chat")
+        chat = OWNER
         event = self._history.add({
             "type": "clarify", "id": clarify_id, "clarify_id": clarify_id, "ts": _now_ms(), "turn": self._turns.get(chat), "chat": chat,
             "question": question, "choices": [str(c) for c in (choices or [])],
@@ -3247,17 +2986,10 @@ class DotsAdapter(BasePlatformAdapter):
         self._notify("clarify", clarify_id, question, chat)
         return SendResult(success=True, message_id=clarify_id)
 
-    def _chat_from_session_key(self, session_key: str) -> str:
-        """Session keys embed the chat id (``…:dots:dm:<chat>…``): find which dot asked."""
-        parts = str(session_key or "").split(":")
-        room = next((p for p in parts if self._room_parts(p)), None)
-        if room:  # a room speaker's session: ``_outward`` shows its card in the room, under its name
-            return self._known(room)
-        return next((d["id"] for d in self._dots.all() if d["id"] in parts), OWNER)
-
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
-        chat = self._known(chat_id)
-        return {"name": self._chat_name(chat), "type": "dm", "chat_id": chat}
+        if chat_id != OWNER:
+            return {}
+        return {"name": self._agent_name, "type": "dm", "chat_id": OWNER}
 
 
 def _audio_duration_ms(data: bytes) -> int:
@@ -3288,7 +3020,7 @@ def _dots_adapter_for_this_turn() -> Optional[DotsAdapter]:
     if adapter is None:
         return None
     from gateway.session_context import get_session_env
-    return adapter if get_session_env("HERMES_SESSION_PLATFORM", "") == "dots" else None
+    return adapter if get_session_env("HERMES_SESSION_PLATFORM", "") == "dots" and _current_chat() == OWNER else None
 
 
 def _current_chat() -> str:
@@ -3302,7 +3034,7 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, tool_call_id: Optio
     if adapter is not None and tool_name.startswith("browser_") and task_id:
         adapter._browser_task = task_id
     if adapter is not None and tool_name not in _HIDDEN_TOOLS:
-        adapter.track_tool(adapter.tool_started(str(tool_call_id or ""), tool_name, args, adapter._known(_current_chat())))
+        adapter.track_tool(adapter.tool_started(str(tool_call_id or ""), tool_name, args, OWNER))
     return None  # observer only: no directive for the tool dispatcher
 
 
@@ -3340,7 +3072,7 @@ def _takeover_tool(args: dict, **_: Any) -> str:
     if adapter is None:
         return json.dumps({"status": "unavailable", "message": "Takeover only works in the Dots app conversation."})
     return adapter.wait_for_takeover(str((args or {}).get("reason") or adapter._t("takeover_reason")),
-                                     adapter._known(_current_chat()))
+                                     OWNER)
 
 
 def _takeover_available() -> bool:
@@ -3361,6 +3093,8 @@ def _env_enablement() -> Optional[dict]:
 async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Optional[str] = None,
                            media_files: Optional[list[str]] = None, force_document: bool = False) -> dict[str, Any]:
     """Cron jobs run outside the gateway: hand the message to the live adapter over loopback."""
+    if chat_id != OWNER:
+        return send_error("Unknown chat")
     import aiohttp
     extra = getattr(pconfig, "extra", {}) or {}
     host, port = _parse_bind(_extra_or_secret(extra, "bind", "DOTS_BIND", DEFAULT_BIND))

@@ -14,7 +14,7 @@ class Receipts(IsolatedAsyncioTestCase):
             history = _History(Path(root) / "events.db")
             self.addCleanup(history._db.close)
             ws = object()
-            a = SimpleNamespace(_history=history, _push=AsyncMock(), _chat_of=lambda f: "owner",
+            a = SimpleNamespace(_history=history, _push=AsyncMock(),
                                 _clients={ws: {}}, _files_dir=Path(root), handle_message=AsyncMock())
             a._is_duplicate = lambda *args: DotsAdapter._is_duplicate(a, *args)
             for fn, code, frame in (
@@ -32,6 +32,58 @@ class Receipts(IsolatedAsyncioTestCase):
             self.assertEqual(history.seq, 0)
             a.handle_message.assert_not_awaited()
 
+    async def test_retired_targets_cannot_redirect_uploads_messages_or_controls(self):
+        with TemporaryDirectory() as root:
+            hist = _History(Path(root) / "events.db")
+            self.addCleanup(hist._db.close)
+            ws = object()
+            a = SimpleNamespace(_history=hist, _push=AsyncMock(), _clients={ws: {}},
+                                morning=SimpleNamespace(yield_to_chat=AsyncMock()))
+            for target in (dict(chat="other"), dict(chat="guest~owner"), dict(chat=None),
+                           dict(room=["gone"]), dict(rounds=2), dict(speaker="guest")):
+                for kind in ("message", "file", "voice", "file_part", "album", "stop", "history_page",
+                             "approval", "clarify", "forget", "clear_main"):
+                    await DotsAdapter._on_frame(a, dict(type=kind, client_id="old", **target), ws)
+                    error, peer = a._push.await_args.args
+                    self.assertIs(peer, ws)
+                    self.assertEqual((error["type"], error["client_id"]), ("error", "old"))
+            for kind in ("dot_create", "dot_update", "dot_delete"):
+                await DotsAdapter._on_frame(a, dict(type=kind, id="old"), ws)
+                self.assertEqual(a._push.await_args.args[0]["code"], "unknown_type")
+            for chat in ("other", "guest~owner"):
+                self.assertFalse((await DotsAdapter.send(a, chat, "old reply")).success)
+                self.assertFalse((await DotsAdapter._send_file(a, "old file", None, chat=chat)).success)
+            a.morning.yield_to_chat.assert_not_awaited()
+            self.assertEqual(hist.seq, 0)
+
+    async def test_retired_history_stays_separate_and_room_attribution_survives_paging(self):
+        with TemporaryDirectory() as root:
+            hist = _History(Path(root) / "events.db")
+            self.addCleanup(hist._db.close)
+            ws = object()
+            a = SimpleNamespace(_history=hist, _push=AsyncMock(), _clients={ws: {}},
+                                _agent_id="fixture", _agent_name="Menaka", _public_activities=lambda: {})
+            hist.add(dict(type="message", id="question", role="user", room=["guest"]))
+            hist.add(dict(type="message", id="guest", role="agent", turn="question",
+                          speaker="guest", speaker_name="Archivist"))
+            hist.add(dict(type="message", id="host", role="agent", turn="question"))
+            hist.add(dict(type="message", id="old", role="user", chat="other"))
+            hist.update("old", text="not private chat")
+            await DotsAdapter._on_frame(a, dict(type="hello", last_seq=1, revision=0), ws)
+            welcome = a._push.await_args.args[0]
+            self.assertEqual([m["id"] for m in welcome["history"]], ["guest", "host"])
+            self.assertEqual(welcome["history"][0]["speaker_name"], "Archivist")
+            self.assertEqual(welcome["dots"], [])
+            await DotsAdapter._on_frame(a, dict(type="history_page", limit=1), ws)
+            self.assertEqual(a._push.await_args.args[0]["events"][0]["room"], ["guest"])
+            self.assertEqual(hist.changes(0, 4), [])
+            self.assertNotIn("room", hist.get("host"))
+            self.assertEqual(hist.get("old")["chat"], "other")
+            for mid in ("old", "guest", "host", "question"):
+                await DotsAdapter._on_frame(a, dict(type="message", text="Reply", reply_to=mid), ws)
+                self.assertEqual(a._push.await_args.args[0]["code"], "bad_message")
+            self.assertEqual(hist.seq, 4)
+
     async def test_processing_and_replay(self):
         with TemporaryDirectory() as folder:
             history = _History(Path(folder) / "events.db")
@@ -41,9 +93,8 @@ class Receipts(IsolatedAsyncioTestCase):
             ws = object()
             adapter = SimpleNamespace(
                 _history=history, _push=AsyncMock(), _clients={ws: {"web": None}},
-                _known=lambda chat: chat, _turns={}, _room_waiters={}, _set_activity=AsyncMock(),
-                _agent_name="test", _agent_id="test", _public_activities=lambda: ({}, {}),
-                _dots_payload=lambda: [],
+                _turns={}, _set_activity=AsyncMock(),
+                _agent_name="test", _agent_id="test", _public_activities=lambda: {},
             )
             adapter._mark_read = lambda key: DotsAdapter._mark_read(adapter, key)
             await DotsAdapter.on_processing_start(
@@ -66,12 +117,12 @@ class Receipts(IsolatedAsyncioTestCase):
             path = Path(root)/"events.db"
             history = _History(path)
             ws = object()
-            a = SimpleNamespace(_history=history, _push=AsyncMock(), _chat_of=lambda f: "owner",
-                _room_speakers=lambda *args: [], _push_others=AsyncMock(), _cancel_room=AsyncMock(),
+            a = SimpleNamespace(_history=history, _push=AsyncMock(),
+                _push_others=AsyncMock(),
                 handle_message=AsyncMock(), _source=lambda *args: None, _channel_prompt=lambda _: "")
             a._ack = lambda *args: DotsAdapter._ack(a, *args)
             a._is_duplicate = lambda *args: DotsAdapter._is_duplicate(a, *args)
-            frame = dict(text="test reminder", client_id="offline-1")
+            frame = dict(text="test reminder", client_id="offline-1", room=[])
             await DotsAdapter._on_user_message(a, frame, ws)
             original = a._push.call_args.args[0]
             history._db.close()

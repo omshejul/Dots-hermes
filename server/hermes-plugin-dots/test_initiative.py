@@ -160,11 +160,11 @@ class Initiative(IsolatedAsyncioTestCase):
         hist = _History(self.r.home/"test.db")
         self.addCleanup(hist._db.close)
         a = NS(_history=hist, _agent_name="Menaka", _turns={}, _rooms={},
-               _is_duplicate=AsyncMock(return_value=False), _chat_of=lambda f:"owner",
-               _room_speakers=lambda *a:[], _ack=AsyncMock(), _push_others=AsyncMock(),
-               _push=AsyncMock(), _mark_read=AsyncMock(), handle_message=AsyncMock(), _known=lambda c:c,
+               _is_duplicate=AsyncMock(return_value=False),
+               _ack=AsyncMock(), _push_others=AsyncMock(),
+               _push=AsyncMock(), _mark_read=AsyncMock(), handle_message=AsyncMock(),
                _attach_transcript=AsyncMock(return_value=False), _notify=Mock(),
-               _room_parts=lambda c:None, _activity_of=lambda c:"idle")
+               _activity_of=lambda c:"idle")
         a._reply_expression = DotsAdapter._reply_expression.__get__(a)
         a.reminders = reminders.Reminders(a, None, self.r.home)
         await DotsAdapter._on_user_message(a,dict(text="/habits on"),object())
@@ -178,4 +178,3 @@ class Initiative(IsolatedAsyncioTestCase):
         self.assertEqual(a._push.call_args.args[0]["expression"], "warm")
         self.assertEqual(a._notify.call_args.args[2],"New check-in from Menaka")
         self.assertTrue(a._push.call_args.args[0]["reminder"])
-        self.assertNotIn("Private question",DotsAdapter._room_lines(a,"owner",1))

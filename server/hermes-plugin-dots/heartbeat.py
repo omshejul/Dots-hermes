@@ -232,7 +232,8 @@ async def phone_timing(r, bridge, timing, seq):
     return hints
 
 
-async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
+async def plan(r, results, recent, now, seen=(), *, wake=None):
+    wake_reason = wake[0] if wake else None
     from .reminder_voice import SOL, isolated_reply
     from .reminders import checkin, stamp, quiet_since, ready_after, wake_until
     from .specialists import SPECIALISTS, live_sources, low, select, trip_evidence
@@ -305,6 +306,8 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     timing = bridge.phone_consent("timing") if hasattr(bridge, "phone_consent") else None
     hints = await phone_timing(r, bridge, timing, seq)
     if hints is None:
+        if wake or getattr(getattr(r.a, "heartbeat_schedule", None), "team", None):
+            raise delegation.UsageSkipped
         return
     until = wake_until(db, now)
     if until:
@@ -493,9 +496,14 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
     if items is None:
         items = await decide()
     if not valid():
-        if team:
+        if team or wake:
             raise delegation.UsageSkipped
         return
+    # Only claim this exact, still-live unlock once, before applying any plan effects.
+    if wake:
+        if unlock.triggered(db, int(time.time())) != wake:
+            raise delegation.UsageSkipped
+        unlock.take(db, int(time.time()))
     for ref in finished:
         delegation.received(db, ref.partition(":")[2])
     if team:
@@ -1158,20 +1166,30 @@ async def tick(r):
         now = int(time.time())
         urgent_item = choose(results, datetime.fromtimestamp(now, IST), seen, False)
     if not urgent_item and hasattr(r, "wake"):
-        reason = unlock.take(db, now)
+        wake = unlock.triggered(db, now)
+        epoch = team.epoch if team else None
         try:
-            saved = await plan(r, results, recent, now, seen, wake_reason=reason)
+            saved = await plan(r, results, recent, now, seen, wake=wake)
             if not r.busy() and (r.hist.seq == seq or saved is True):
                 db.executemany("INSERT OR REPLACE INTO inbox_cursor VALUES (?,?)",
                                [(k, collected) for k in results.get("inbox_checked", ())])
             return  # The planner chose the action, including silence. Generic alerts are fallback only.
         except UsageSkipped:
+            # A normal chat interruption leaves the original expiry and revision intact.
+            if (r.busy() or r.hist.seq != seq) and (not team or team.epoch == epoch):
+                if team:
+                    team.defer(int(time.time()))
+                if hasattr(r.a, "heartbeat_schedule"):
+                    r.a.heartbeat_schedule.decide(10)
+            elif wake:
+                db.execute("DELETE FROM unlock_wake WHERE revision=?", (wake[1],))
             return
         except Exception as exc:
             log.warning("Reminder planning unavailable (%s)", type(exc).__name__)
             if hasattr(r.a, "heartbeat_schedule"):
                 r.a.heartbeat_schedule.decide(10)
-            if reason:
+            if wake:
+                db.execute("DELETE FROM unlock_wake WHERE revision=?", (wake[1],))
                 return
         seen.update(row[0] for row in db.execute("SELECT id FROM heartbeat_seen"))
         if r.busy() or seq != r.hist.seq:

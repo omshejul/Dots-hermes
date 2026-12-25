@@ -22,7 +22,7 @@ class MemoryFiles(IsolatedAsyncioTestCase):
             _clients={self.ws: dict(native=True, web=None, foreground=True),
                       self.web: dict(native=False, web="browser", foreground=True, hello=True)},
             _agent_name="Menaka", _agent_id="test", _rooms={}, _owner_room_admissions=0,
-            _history=hist, _push=AsyncMock(), _public_activities=lambda: ({}, {}), _dots_payload=lambda: [],
+            _history=hist, _push=AsyncMock(), _public_activities=lambda: {},
             reminders=SimpleNamespace(home=home, hint=lambda: 0, followup_until=lambda: 0))
         self.frame = dict(type="memory_files", ref="17e4531f-6372-4da1-927e-f5b87f0b577d",
                           action="read", path="topics/plans/exhibition.md")
