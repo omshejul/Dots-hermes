@@ -102,6 +102,13 @@ class VaultTest(unittest.TestCase):
                 self.send(self.signed("use", version=version, target="id"))
             run.assert_called_once()
 
+    def test_owner_can_read_back_a_saved_value(self):
+        self.send(self.signed("save", value=self.marker))
+        self.assertEqual(d.reveal(self.label), self.marker)
+        self.assertIsNone(d.reveal("OTHER_API_KEY"))
+        with self.assertRaises(ValueError):
+            d.reveal("../key")
+
     def test_provider_bound_and_ignores_redirects_and_untrusted_errors(self):
         for name, (host, url) in d.CHECKS.items():
             with patch("http.client.HTTPSConnection") as connection:

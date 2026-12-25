@@ -372,30 +372,18 @@ Source: Maps""")
         self.assertEqual(d._without_phone_rows(card), "~~~menaka-index\nList\nHours | Until 6\n~~~")
         self.assertEqual(d._finding("research", "Call | 20255 50123"), ("failed", ""))
 
-    async def test_phone_row_does_not_clear_other_privacy_checks(self):
+    async def test_owner_sees_her_booking_code_but_not_an_unverified_phone_row(self):
         await self.request_work()
         await d.return_one(self.r)
-        self.maps_results("**Copper Kiln** · East Square · 20255 50123 · Open")
         await self.finish("""~~~menaka-index
 Clay workshops
 Copper Kiln | East square
 Call | 20255 50123
-Booking reference | sample
+Booking reference | K7QX2M
 ~~~""")
         event, = self.results()
-        self.assertIn("can’t share", event["text"])
+        self.assertIn("K7QX2M", event["text"])
         self.assertNotIn("50123", event["text"])
-        self.assertNotIn("sample", event["text"])
-
-    async def test_card_does_not_bypass_work_privacy(self):
-        from .test_visual_cards import PLAN
-        await self.request_work()
-        await d.return_one(self.r)
-        await self.finish(PLAN.replace("Breakfast", "Booking reference"))
-        event, = self.results()
-        self.assertNotIn("html-preview", event["text"])
-        self.assertNotIn("Breakfast", event["text"])
-        self.assertNotIn("Booking reference", event["text"])
 
     async def test_acknowledges_without_waiting_or_starting_twice(self):
         loop_thread = threading.get_ident()

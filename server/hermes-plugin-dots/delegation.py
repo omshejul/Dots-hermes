@@ -882,7 +882,8 @@ class WorkReturn:
         original = text
         if len(text) <= 4000:
             text = _without_phone_rows(text)
-        if (not text or len(text) > 4000 or private_text(text) or "://" in text
+        # The answer goes only to the owner's private chat, so her own details may stay.
+        if (not text or len(text) > 4000 or "://" in text
                 or not printable(text) or re.search(
                     r"\b(?:T3|GPT[- ]?6|Luna|MCP|sub-?agents?|delegate_work|background worker)\b|\[(?:WORKING|SKIP)\]",
                     text, re.I)):

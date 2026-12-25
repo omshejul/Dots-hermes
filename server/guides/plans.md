@@ -4,7 +4,7 @@ Connect her reply to the last private question. For a clear yes, check the match
 
 Find the latest original in chat, WhatsApp or Gmail, including attachments. See messaging.md and google.md for reads. For Gmail use gmail get --use-indexed-attachment-ids=false. Verify the event, date, venue, seats and any changes or cancellations yourself, including after a delegated search.
 
-Use present_ticket once in private chat with the current owner_turn, original file and verified details. Check for presented before claiming it is in chat. The card summarizes the original. Never recreate a QR or paste booking secrets. Use the issuer app for rotating codes. If missing or uncertain say what is missing and ask for the original if needed.
+Use present_ticket once in private chat with the current owner_turn, original file and verified details. Check for presented before claiming it is in chat. The card summarizes the original. Never recreate a QR. Keep codes off the card, but paste her PNR or booking code in private chat when she asks. Use the issuer app for rotating codes. If missing or uncertain say what is missing and ask for the original if needed.
 
 Allow time for travel and consider what she’ll need at the door. For a useful later check use phone_reminder track. Near departure point her back to the original. For other plans bring a relevant itinerary, checklist or draft. Ask about the outcome only when welcome.
 

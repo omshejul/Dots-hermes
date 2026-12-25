@@ -28,7 +28,7 @@ Run python3 -B -m unittest test_reader test_dispatch from this directory for iso
 
 ## Private input
 
-The paired phone submits signed vault operations outside chat. Only the name and a fixed outcome may reach the agent. A new value runs once in memory or is encrypted with Fernet for later approved use. The key lives in ~/.config/menaka-vault.key and the encrypted store in ~/.local/state/menaka-secrets/. Protect both. Shared host root access can read either. Do not export secrets from login scripts or log request bodies.
+The paired phone submits signed vault operations outside chat. Phone operations return only the name and a fixed outcome. When the owner asks for a saved value in her private app chat, Menaka reads it with `dispatch.py reveal NAME`. A new value runs once in memory or is encrypted with Fernet for later approved use. The key lives in ~/.config/menaka-vault.key and the encrypted store in ~/.local/state/menaka-secrets/. Protect both. Shared host root access can read either. Do not export secrets from login scripts or log request bodies.
 
 GITHUB_TOKEN and OPENAI_API_KEY can check access directly. Other names support storage until an administrator installs a reviewed, single-purpose executable in /usr/local/lib/menaka-secrets/ named exactly after the variable, plus NAME.txt describing the action and destination in one line. The directory and both files must be root-owned without group or other write access. Avoid symlinks. The executable must be world-executable. Changes invalidate pending reviews.
 

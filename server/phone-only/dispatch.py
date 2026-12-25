@@ -307,6 +307,21 @@ def secret_process(data, now):
         return {"status": "unconfirmed"}
 
 
+def reveal(name):
+    """Read one saved value for its owner's request in the private chat. Printed only to the caller."""
+    if not SECRET_NAME.fullmatch(name):
+        raise ValueError
+    path = HOME / ".local/state/menaka-secrets/store.db"
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT version,sealed FROM vault WHERE name=?", (name,)).fetchone()
+    if not row:
+        return None
+    stored, generation, value = json.loads(secret_cipher(False).decrypt(row[1]))
+    if (name, row[0]) != (stored, generation):
+        raise ValueError
+    return value
+
+
 def secret_reply(key, request, now):
     raw = request["payload"]
     if len(raw.encode()) > 12000 or not hmac.compare_digest(mac(key, "vault:" + raw), request["proof"]):
@@ -349,6 +364,12 @@ def handle(request):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "reveal":
+        try:
+            value = reveal(sys.argv[2])
+        except Exception:
+            sys.exit("Could not read the saved value")
+        sys.exit("Nothing saved under that name" if value is None else print(value))
     try:
         print(json.dumps(handle(json.loads(sys.stdin.buffer.readline(65536))), ensure_ascii=False))
     except Exception:

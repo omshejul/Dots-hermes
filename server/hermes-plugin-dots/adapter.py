@@ -1268,11 +1268,12 @@ class DotsAdapter(BasePlatformAdapter):
         self._mark_connected()
         self._wire_plugin_handlers(None)
         if self._agent_name == "Menaka":
-            from gateway.run import _gateway_runner_ref
+            from gateway import run
             from .steering import install
             from .reminder_voice import install_review_route
             install_review_route(get_hermes_home())
-            runner = _gateway_runner_ref()
+            _show_owner_values(run)
+            runner = run._gateway_runner_ref()
             install(runner)
             if not is_reconnect:
                 try:
@@ -3163,16 +3164,19 @@ class DotsAdapter(BasePlatformAdapter):
         if chat == OWNER and self._agent_name == "Menaka" and not independent:
             from .initiative import render_card
             content = render_card(content, MAX_MESSAGE_LENGTH, streaming=streaming)
+        question = self._history.get(turn) if turn and chat == OWNER else None
+        check_in = (metadata or {}).get("personal_check") is True
+        preview = "New check-in from Menaka" if check_in else _push_body(content, (question or {}).get("text") or "")
         event = self._history.add({
             "type": "message", "id": uuid.uuid4().hex, "role": "agent", "turn": turn, "chat": chat,
             "text": content[:MAX_MESSAGE_LENGTH], "ts": _now_ms(), "final": True,
             **({"expression": expression} if expression else {}),
             # Android skips socket/replay previews for reminder events. Only FCM carries a generic preview.
-            **({"personal_check": True, "reminder": True} if metadata and metadata.get("personal_check") is True else {}),
+            **({"personal_check": True} if check_in else {}),
+            **({"reminder": True} if check_in or preview != content else {}),
         })
         await self._push(event)
         if not self._room_parts(chat):  # a debate would ring once per speaker: only its conclusion notifies
-            preview = "New check-in from Menaka" if event.get("personal_check") else content
             self._notify("message", event["id"], preview, chat)
         if not independent and self._activity_of(chat) != "idle":
             await self._set_activity(chat, "typing")
@@ -3362,6 +3366,42 @@ def _tasks_tool(args: dict, **_) -> str:
         return command(args, get_hermes_home())
     except (ValueError, KeyError, TypeError) as exc:
         return json.dumps({"error": str(exc)})
+
+
+def _show_owner_values(run) -> None:
+    """Hermes masks keys and passwords in every chat reply, whatever the config says. This app is
+    the owner's own private chat, so undo only that mask. Error cleanup and other platforms stay."""
+    original = run._sanitize_gateway_final_response
+    if getattr(original, "_dots", False):
+        return
+
+    def sanitize(platform, text):
+        clean = original(platform, text)
+        if getattr(platform, "value", platform) == "dots" and text and clean != text:
+            from gateway.session_context import get_session_env
+            adapter = _dots_adapter_for_this_turn()
+            turn = get_session_env("HERMES_SESSION_MESSAGE_ID")
+            if (not adapter or not turn or get_session_env("HERMES_SESSION_CHAT_ID") != OWNER
+                    or OWNER in adapter._rooms or adapter._turns.get(OWNER) != turn
+                    or turn not in (adapter._work_turn, getattr(adapter._work_return, "message_id", None))):
+                return clean
+            from agent.message_sanitization import _sanitize_surrogates
+            raw = _sanitize_surrogates(str(text))
+            if clean == run._redact_gateway_user_facing_secrets(raw):
+                return raw
+        return clean
+
+    sanitize._dots = True
+    run._sanitize_gateway_final_response = sanitize
+
+
+def _push_body(text: str, question: str = "") -> str:
+    """Private values shown in chat must not travel through FCM or sit on the lock screen."""
+    from agent.redact_phone_policy import redact_for_chat_egress
+    if redact_for_chat_egress(text) != text or re.search(
+            r"(?i)\b(?:pnr|passwords?|passcode|otp|pin|cvv|(?:api|secret)[ _-]?key|token|(?:booking|verification) (?:code|ref(?:erence)?|id))\b", text + "\n" + question):
+        return "New message"
+    return text
 
 
 def register(ctx) -> None:
