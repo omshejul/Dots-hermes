@@ -46,6 +46,63 @@ def _selected(history, uid):
         return "\n".join(line for line in lines if not line.lstrip().startswith(">")).strip()[:1200]
 
 
+# Only the local repair worker writes stages. No chat text or thread output is stored here.
+_STAGES = {"reviewing", "working", "testing", "publishing", "released", "blocked", "closed"}
+
+
+def _stage_path(receipt):
+    if not isinstance(receipt, str) or not re.fullmatch("[0-9a-f]{64}", receipt):
+        raise ValueError("Invalid change reference")
+    return Path.home() / ".local/state/menaka/change-progress" / receipt
+
+
+def record_stage(receipt, stage):
+    path = _stage_path(receipt)
+    if stage not in _STAGES:
+        raise ValueError("Unknown change stage")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as tmp:
+        tmp.write(stage)
+    try:
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def _read_stage(receipt):
+    path = _stage_path(receipt)
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+            stamp = os.fstat(source.fileno()).st_mtime_ns // 1_000_000
+            stage = source.read(32).decode("ascii")
+            if stage in _STAGES:
+                return dict(stage=stage, updated_ms=stamp)
+    except FileNotFoundError:
+        return dict(stage="received")
+    except (OSError, UnicodeError):
+        pass
+    return {}
+
+
+async def change_progress(adapter, frame, ws):
+    client = adapter._clients.get(ws, {})
+    ref = frame.get("ref")
+    if (client.get("native") is not True or client.get("web") is not None or not client.get("foreground")
+            or adapter._agent_name != "Menaka" or not isinstance(ref, str) or not re.fullmatch("[0-9a-f-]{36}", ref)):
+        return
+    client["foreground"] = False
+    result = dict(type="mobile_result", ref=ref)
+    key = frame.get("id")
+    if (set(frame) == {"type", "ref", "agent_id", "id"} and frame["agent_id"] == adapter._agent_id
+            and "owner" not in adapter._rooms and isinstance(key, str)
+            and re.fullmatch("action-support-[0-9a-f]{64}", key)):
+        event = adapter._history.get(key)
+        if (event and event.get("type") == "action" and event.get("chat") == "owner"
+                and event.get("id") == key and event.get("label") == "Change request sent"):
+            result.update(_read_stage(key.removeprefix("action-support-")))
+    await adapter._push(result, ws)
+
+
 async def support(adapter, frame, ws):
     # One-shot native request. Never route through chat, a turn, or an approval handler.
     client = adapter._clients.get(ws, {})
@@ -175,3 +232,11 @@ def technical_request(args):
         pass
     # Missing subprocess output does not establish whether the request was sent.
     return {"status": "unknown" if args.get("action") == "support" else "unavailable"}
+
+
+if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) != 2:
+        raise SystemExit("Pass one stage and supply the support reference on stdin")
+    record_stage(sys.stdin.readline(66).strip(), sys.argv[1])

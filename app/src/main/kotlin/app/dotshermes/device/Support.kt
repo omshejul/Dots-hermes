@@ -11,6 +11,7 @@ import app.dotshermes.data.model.MessageContent
 import app.dotshermes.push.QuickReply
 import app.dotshermes.push.inUse
 import org.json.JSONObject
+import java.time.Instant
 
 internal const val COMMENT_LIMIT = 1000
 
@@ -55,19 +56,49 @@ internal fun supportPayload(link: AgentLink, message: ChatMessage?, comment: Str
     }.toString()
 }
 
-internal suspend fun sendSupport(context: Context, link: AgentLink, message: ChatMessage?, comment: String): String {
+private fun currentSupportLink(context: Context, link: AgentLink): Boolean {
     val agents = AppContainer.agents
     val repo = agents.repo(link.id)
-    fun current() = agents.activeId.value == link.id && agents.store.get(link.id) == link &&
+    return agents.activeId.value == link.id && agents.store.get(link.id) == link &&
         !AppContainer.chatRepository.isDemo && AppContainer.inForeground && context.inUse() &&
         repo.activeChat.value == MAIN_CHAT && repo.room.value.isEmpty() &&
         (repo.connection.value as? ConnectionState.Connected)?.online == true &&
         repo.serverAgent.value?.id == link.remoteId
+}
 
-    if (!current()) return "offline"
+internal data class ChangeProgress(val label: String, val at: Instant?)
+
+internal fun parseChangeProgress(result: JSONObject): ChangeProgress? {
+    val label = when (result.opt("stage")) {
+        "received" -> return ChangeProgress("Request received", null)
+        "reviewing" -> "Under review"
+        "working" -> "In development"
+        "testing" -> "Testing"
+        "publishing" -> "Publishing"
+        "released" -> "Released"
+        "blocked" -> "On hold"
+        "closed" -> "Closed without a release"
+        else -> return null
+    }
+    val updated = result.optLong("updated_ms")
+    if (updated !in 1L..253402300799999L) return null
+    return ChangeProgress(label, Instant.ofEpochMilli(updated))
+}
+
+internal suspend fun changeProgress(context: Context, agent: String, id: String): ChangeProgress? {
+    val link = AppContainer.agents.store.get(agent) ?: return null
+    if (link.url != BuildConfig.DEFAULT_GATEWAY_URL || link.remoteId.isNullOrBlank() ||
+        !currentSupportLink(context, link)) return null
+    val frame = JSONObject().put("type", "change_progress").put("agent_id", link.remoteId).put("id", id)
+    val result = QuickReply.request(agent, frame, 8_000, expected = link.config) ?: return null
+    return if (currentSupportLink(context, link)) parseChangeProgress(result) else null
+}
+
+internal suspend fun sendSupport(context: Context, link: AgentLink, message: ChatMessage?, comment: String): String {
+    if (!currentSupportLink(context, link)) return "offline"
     val raw = supportPayload(link, message, comment) ?: return "invalid"
     val proof = PhoneSend.supportProof(context, link, raw) ?: return "unpaired"
-    if (!current()) return "offline"
+    if (!currentSupportLink(context, link)) return "offline"
     val frame = JSONObject().put("type", "support").put("payload", raw).put("proof", proof)
     // Dedicated, ref-matched one-shot request. Never enqueue as chat or retry on reconnect.
     return QuickReply.request(link.id, frame, 35_000, expected = link.config)?.optString("status") ?: "unknown"

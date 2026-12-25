@@ -1638,6 +1638,9 @@ class DotsAdapter(BasePlatformAdapter):
             await self.places.secret_frame(frame, ws)
         elif kind == "secret_cancel" and hasattr(self, "places"):
             self.places.secret_cancel(ws, frame.get("ref", ""))
+        elif kind == "change_progress":
+            from .messaging_diagnostics import change_progress
+            await change_progress(self, frame, ws)
         elif kind == "support":
             from .messaging_diagnostics import support
             await support(self, frame, ws)

@@ -198,6 +198,50 @@ class PrivateSupport(unittest.IsolatedAsyncioTestCase):
     def assert_reply(self, status):
         self.adapter._push.assert_awaited_once_with(dict(type="mobile_result", ref=self.ref, status=status), self.phone)
 
+    async def test_change_progress_is_private_read_only_and_scoped_to_one_receipt(self):
+        receipt = "a" * 64
+        key = "action-support-" + receipt
+        event = dict(id=key, type="action", chat="owner", label="Change request sent", detail="Example")
+        self.adapter._history[key] = event
+        frame = dict(type="change_progress", ref=self.ref, agent_id="app", id=key)
+        base = dict(type="mobile_result", ref=self.ref)
+
+        async def read(**changes):
+            self.client["foreground"] = True
+            self.adapter._push.reset_mock()
+            await diagnostics.change_progress(self.adapter, dict(frame, **changes), self.phone)
+            if self.adapter._push.await_count:
+                reply, target = self.adapter._push.await_args.args
+                self.assertIs(target, self.phone)
+                return reply
+
+        with tempfile.TemporaryDirectory() as home, patch.object(Path, "home", return_value=Path(home)):
+            self.assertEqual(await read(), dict(base, stage="received"))
+            diagnostics.record_stage("b" * 64, "released")
+            self.assertEqual(await read(), dict(base, stage="received"))
+            for stage in ("working", "testing", "publishing", "released"):
+                diagnostics.record_stage(receipt, stage)
+                result = await read()
+                self.assertGreater(result.pop("updated_ms"), 0)
+                self.assertEqual(result, dict(base, stage=stage))
+            for changes in (dict(id="../invalid"), dict(id="action-support-" + "b" * 64),
+                            dict(agent_id="other"), dict(stage="working")):
+                self.assertEqual(await read(**changes), base)
+            for changes in (dict(chat="room"), dict(label="Problem report sent"), dict(type="message")):
+                with patch.dict(event, changes):
+                    self.assertEqual(await read(), base)
+            with patch.dict(self.client, web="web"):
+                self.assertIsNone(await read())
+            with patch.dict(self.adapter._rooms, owner=True):
+                self.assertEqual(await read(), base)
+            with self.assertRaises(ValueError):
+                diagnostics.record_stage(receipt, "free text")
+            with self.assertRaises(ValueError):
+                diagnostics.record_stage("../invalid", "testing")
+            diagnostics._stage_path(receipt).write_text("unexpected")
+            self.assertEqual(await read(), base)
+        self.request.assert_not_called()
+
     async def test_exact_preview_or_constant_summary_and_private_receipt_only(self):
         for event, preview in [({}, "Yes"), (dict(kind="voice"), "Voice message"),
                                (dict(kind="file", mime="image/jpeg"), "Photo"), (dict(kind="file"), "File")]:

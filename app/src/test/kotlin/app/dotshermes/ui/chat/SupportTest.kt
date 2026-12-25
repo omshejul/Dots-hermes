@@ -14,6 +14,7 @@ import app.dotshermes.data.AgentLink
 import app.dotshermes.data.gateway.GatewayProtocol
 import app.dotshermes.data.model.*
 import app.dotshermes.device.PhoneSend
+import app.dotshermes.device.parseChangeProgress
 import app.dotshermes.device.supportPayload
 import app.dotshermes.device.supportPreview
 import app.dotshermes.ui.ChatUiState
@@ -150,6 +151,39 @@ class SupportTest {
         rule.onNodeWithText("Change request sent", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Send").assertDoesNotExist()
         assertEquals(listOf("Larger text", "Larger text"), attempts)
+    }
+
+    @Test fun onlyOpeningOrRefreshingAChangeReceiptLooksUpItsOwnStage() {
+        val key = "action-support-" + "a".repeat(64)
+        val change = ChatRow.Action(key, Instant.ofEpochMilli(1000), MessageContent.Action("Change request sent", "Larger text"))
+        var item by mutableStateOf(change)
+        val seen = mutableListOf<String>()
+        val stages = listOf("received", "testing", "released", "unknown")
+        rule.setContent {
+            DotsTheme(DotAppearance().palette) {
+                ActionPill(item) { id ->
+                    seen += id
+                    parseChangeProgress(JSONObject().put("stage", stages[seen.lastIndex]).put("updated_ms", 123456L))
+                }
+            }
+        }
+        rule.waitForIdle()
+        assertTrue(seen.isEmpty())
+        rule.onNodeWithText("Change request sent").performClick()
+        rule.onNodeWithText("Request received").assertIsDisplayed()
+        rule.onNodeWithText("No later update recorded.").assertIsDisplayed()
+        rule.onNodeWithText("Larger text").assertIsDisplayed()
+        for (stage in listOf("Testing", "Released", "Couldn’t load progress")) {
+            rule.onNodeWithContentDescription("Refresh progress").performClick()
+            rule.onNodeWithText(stage).assertIsDisplayed()
+        }
+        rule.onNodeWithContentDescription("Close").performClick()
+        rule.runOnIdle { item = change.copy(record = MessageContent.Action("Problem report sent", "Example")) }
+        rule.onNodeWithText("Problem report sent").performClick()
+        rule.onNodeWithText("Example").assertIsDisplayed()
+        rule.onNodeWithText("Latest progress").assertDoesNotExist()
+        assertEquals(List(4) { key }, seen)
+        assertNull(parseChangeProgress(JSONObject().put("stage", "released")))
     }
 
     @Test fun supportReceiptsUseTheExistingActionFeedInBothChatModes() {

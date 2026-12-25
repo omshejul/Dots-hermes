@@ -623,7 +623,9 @@ fun ChatScreen(
                         .then(if (highlighted) Modifier.semantics { stateDescription = "Highlighted message" } else Modifier)) {
                         when (row) {
                             is ChatRow.Unread -> UnreadDivider(row.count, reveal)
-                            is ChatRow.Action -> ActionPill(row)
+                            is ChatRow.Action -> ActionPill(row) { id ->
+                                agent?.let { app.dotshermes.device.changeProgress(context, it, id) }
+                            }
                             is ChatRow.Day -> DaySeparator(dayLabel(row.date, today))
                             is ChatRow.Bubble -> Box(if (selectable) Modifier.clearAndSetSemantics {} else Modifier) {
                                 MessageRow(

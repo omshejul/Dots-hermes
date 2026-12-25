@@ -21,6 +21,11 @@ Hermes voice notes and downloaded WhatsApp audio use [voice_notes.py](server/her
 - Use the matched sequence, time and turn to inspect relevant chat, tools, Hermes state, logs, code or VPS services as needed. If a message is gone or ambiguous, rely on the report and technical diagnostics. Keep personal content out of tests, saved files, logs, commits and replies.
 - For preview-only reports, Settings requests and ordinary consultations, leave private conversations alone. Check the actual system and reproduce defects with synthetic data. Use the existing local menaka-release skill to test, release and verify fixes. Server access never grants permission to act on someone's behalf.
 
+## Change request progress
+
+The Android change-request pill reads the latest recorded stage for its own receipt. For an app change with a support reference, pass only the trusted header’s 64 lowercase hex characters on stdin to `python3 -I -B server/hermes-plugin-dots/messaging_diagnostics.py STAGE` from the project root. Keep the reference out of Git and logs.
+Record `reviewing`, `working`, `testing` and `publishing` as those stages start. Use `released` only after verifying the live result, `blocked` for a hold or `closed` for a final decision without a release. The receipt alone means received. Check with `SupportTest` and `test_messaging_diagnostics`.
+
 ## Record the decision
 
 For each change, including instructions, capture the observed problem, the choice and its tradeoff, the changed paths or functions, and a check with its outcome and remaining limits. Put the reusable explanation in the commit body or linked design note. Include a fictional before and after example when behavior changes. Keep private data out of Git.
