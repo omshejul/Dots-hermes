@@ -16,8 +16,7 @@ function fresh(expires) {
 const fraction = n => Number.isFinite(n) && n >= 0 && n <= 1
 
 export class LivePage {
-  constructor(page, cdp, phone, invalidate = () => {}, {touch = true} = {}) {
-    this.touch = touch
+  constructor(page, cdp, phone, invalidate = () => {}) {
     this.page = page
     this.cdp = cdp
     this.phone = phone
@@ -172,7 +171,7 @@ export class LivePage {
     const point = { x: Math.min(x * view.clientWidth, view.clientWidth - 1),
       y: Math.min(y * view.clientHeight, view.clientHeight - 1) }
     if (action === 'click') {
-      if (this.desktop || !this.touch) return this.page.mouse.click(point.x, point.y)
+      if (this.desktop) return this.page.mouse.click(point.x, point.y)
       await this.cdp.send('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[point]})
       return this.cdp.send('Input.dispatchTouchEvent', {type:'touchEnd', touchPoints:[]})
     }
@@ -216,7 +215,15 @@ export class LivePage {
       valid(this.control.controller === owner, 403)
       fresh(request.expires)
       this.renew(owner)
-      await this.control.human(owner, () => this.input(request))
+      try {
+        await this.control.human(owner, () => this.input(request))
+      } catch (error) {
+        // OpenClaw can report a document change after input already took effect.
+        // Discard stale pixels and queued input. Never replay the action.
+        if (!error.message?.includes('document changed while the command was in flight')
+            || this.control.closed || this.control.controller !== owner) throw error
+        if (epoch === this.control.generation) this.control.changeOwner(owner)
+      }
       this.lastFrame = 0
     }
     return this.status()

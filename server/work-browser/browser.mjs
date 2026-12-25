@@ -119,8 +119,7 @@ async function openTab(url, guest, job, desktop) {
     page.on('dialog', dialog => dialog.dismiss().catch(() => {}))
     const cdp = await context.newCDPSession(page)
     const { devices } = await import('playwright-core')
-    // The Chrome extension rejects touch dispatch. Send a single pointer click without retrying.
-    entry.live = new LivePage(page, cdp, devices['Pixel 7'], () => { entry.refs = null }, {touch: guest})
+    entry.live = new LivePage(page, cdp, devices['Pixel 7'], () => { entry.refs = null })
     await entry.live.layout(!!desktop)
     if (!guest) await page.addInitScript(suppressDownloadLinks)
     if (guest) {

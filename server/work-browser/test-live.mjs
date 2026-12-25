@@ -119,21 +119,25 @@ test('Chromium mobile, live JPEG, controls, handback, viewport, and fixed-width 
   } finally { await chrome.close() }
 })
 
-test('work mobile tap uses one pointer click even when the extension rejects touch', async () => {
-  const clicks = []
-  const page = { once() {}, url: () => 'https://example.org/', mouse: {
-    click: async (x, y) => clicks.push([x, y])
+test('a document change during a tap refreshes the view without replaying input', async () => {
+  const events = []
+  const page = { once() {}, url: () => 'https://example.org/' }
+  const cdp = { on() {}, async send(method, params) {
+    if (method === 'Page.getLayoutMetrics') return {cssVisualViewport: {clientWidth: 412, clientHeight: 838}}
+    events.push(params.type)
+    if (params.type === 'touchEnd') throw new Error('tab 1 document changed while the command was in flight; inspect the current page before retrying')
   }}
-  const cdp = { on() {}, async send(method) {
-    assert.equal(method, 'Page.getLayoutMetrics')
-    return {cssVisualViewport: {clientWidth: 412, clientHeight: 838}}
-  }}
-  const live = new LivePage(page, cdp, {viewport: {width:412, height:838}}, undefined, {touch:false})
+  const live = new LivePage(page, cdp, {viewport: {width:412, height:838}})
   const send = (action, epoch) => live.live({action, epoch, owner:'phone', expires:Date.now()+3500, x:.25, y:.5})
   const held = await send('take', 0)
+  live.latest = {frame: 1}
   const result = await send('click', held.epoch)
-  assert.deepEqual(clicks, [[103,419]])
   assert.equal(result.owner, 'phone')
-  assert.equal(result.desktop, false)
+  assert.ok(result.epoch > held.epoch)
+  assert.equal(live.latest, null)
+  await assert.rejects(send('click', held.epoch), {status:409})
+  assert.deepEqual(events, ['touchStart','touchEnd'])
+  cdp.send = async () => { throw new Error('access revoked') }
+  await assert.rejects(send('click', result.epoch), /access revoked/)
   await send('stop', result.epoch)
 })
