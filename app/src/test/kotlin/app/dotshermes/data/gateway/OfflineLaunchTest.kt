@@ -35,8 +35,9 @@ class OfflineFixture : Application() {
     override fun onCreate() {
         super.onCreate()
         AppContainer.init(this)
-        val link = AgentLink("main", app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL, "fixture")
-        AgentStore(this).upsert(link)
+        val link = AgentLink("main", "wss://127.0.0.1:1", "fixture")
+        AppContainer.agents.store.upsert(link)
+        AppContainer.agents.select(link.id)
         runBlocking(Dispatchers.IO) {
             LocalChat.open(this@OfflineFixture,link.id,link.config).record(welcome(1,previous()).put("reset",true))
         }
@@ -71,6 +72,23 @@ class OfflineLaunchTest {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35],application=Application::class)
 class OfflineDeliveryTest {
+    @Test fun reloadOnlyExposesMenakaAndNeverReusesAnArchivedIdentity() {
+        val context = RuntimeEnvironment.getApplication()
+        AppContainer.init(context)
+        val store = AgentStore(context)
+        val retired = AgentLink("main", "wss://retired.invalid", "old")
+        val current = AgentLink("phone", app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL, "new")
+        store.upsert(retired)
+        store.upsert(current)
+        val restored = AgentStore(context)
+        Assert.assertEquals(listOf(current), restored.agents.value)
+        Assert.assertNull(restored.get(retired.id))
+        restored.remove(current.id)
+        val unpaired = AgentStore(context)
+        Assert.assertTrue(unpaired.agents.value.isEmpty())
+        Assert.assertNotEquals(retired.id, unpaired.newId())
+    }
+
     @Test fun initialOutageAutomaticallyResumesQueuedText() {
         val app = RuntimeEnvironment.getApplication()
         AppContainer.init(app)
