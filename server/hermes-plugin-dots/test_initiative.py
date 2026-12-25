@@ -135,7 +135,7 @@ class Initiative(IsolatedAsyncioTestCase):
         keys = ["task:a","open:b","chat:c","whatsapp:d"]
         def state(active=None):
             return i.planning(self.db,keys,active,self.now)
-        for bad in [dict(source="whatsapp:d"),dict(kind="send"),dict(body="https://x"),dict(body="x"*1201)]:
+        for bad in [dict(source="whatsapp:d"),dict(kind="send"),dict(body="x"*1201)]:
             i.record(self.db,dict(prepare={**self.item,**bad}),state(),self.now)
         self.assertFalse(i.drafts(self.db,self.now))
         for source in keys[:3]:

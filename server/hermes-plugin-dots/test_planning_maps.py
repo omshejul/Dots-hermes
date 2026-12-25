@@ -110,8 +110,7 @@ class PlanningMaps(IsolatedAsyncioTestCase):
         await self.plan(dict(self.owner, id="cancel", seq=2, text="Actually, cancel that."))
         owner = self.owner
         for changes in (dict(reply_to="someone"), dict(text="> " + TRIP), dict(text=TRIP + " " * 500),
-                        dict(text=TRIP + " Password gate"), dict(text=TRIP + " Cancelled"),
-                        dict(text=TRIP + " From my flat."), dict(text=TRIP + " Ghar se."), dict(text=TRIP + " Or walk."),
+                        dict(text=TRIP + " Cancelled"), dict(text=TRIP + " Or walk."),
                         dict(chat="other"), dict(role="agent"), dict(room="group"), dict(ts=self.now*1000)):
             self.owner = dict(owner, **changes)
             await self.plan()

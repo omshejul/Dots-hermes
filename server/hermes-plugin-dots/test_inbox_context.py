@@ -104,14 +104,14 @@ class LiveInbox(TestCase):
         self.mail["main@example.test"] = [
             self.message("closed"), self.message("update", threadId="open", body="Reservation cancelled"),
             self.message("open"), self.message("seen"), self.message("bulk", headers={"List-Id": "digest"}),
-            self.message("code", body="Your verification code is 123456")]
-        self.chats = [self.chat("x", "See you tomorrow"), self.chat("y", "Password is xyz")]
+            self.message("promo", body="Use this promo code today")]
+        self.chats = [self.chat("x", "See you tomorrow"), self.chat("y", "Limited time offer")]
         seen = {h.key("gmail", "seen"), h.key("wa", "123@s.whatsapp.net", "x")}
         result = h.live_inbox(self.home, self.now, {}, seen)
         self.assertEqual(list(result["inbox_context"]), ["gmail-main:" + h.key("gmail", "update")])
         self.assertIn("Reservation cancelled", str(result["inbox_context"]))
 
-    def test_coverage_and_redaction(self):
+    def test_coverage_keeps_her_details(self):
         self.chats = [self.chat(str(i), "Meet Sam at 15:00? sam@example.test https://example.test/a "
                                 "Booking reference A91BC2 +91 12345 67890") for i in range(15)]
         self.mail["main@example.test"] = [self.message(str(n)) for n in range(9)]
@@ -120,8 +120,17 @@ class LiveInbox(TestCase):
         self.assertEqual(len(result["inbox_context"]), 24)
         content = "\n".join(result["inbox_context"].values())
         self.assertIn("15:00", content)
-        for private in ("example.test", "A91BC2", "12345", "67890"):
-            self.assertNotIn(private, content)
+        for detail in ("sam@example.test", "https://example.test/a", "A91BC2", "+91 12345 67890"):
+            self.assertIn(detail, content)
+
+    def test_money_and_health_messages_reach_the_review(self):
+        self.chats = [self.chat("bill", "Your credit card bill is due Friday"),
+                      self.chat("rx", "Prescription ready at the clinic"),
+                      self.chat("link", "Pay here https://example.test/" + "a" * 120 + " by noon")]
+        content = str(h.live_inbox(self.home, self.now, {}, set())["inbox_context"])
+        for detail in ("credit card bill is due Friday", "Prescription ready", "by noon"):
+            self.assertIn(detail, content)
+        self.assertNotIn("a" * 100, content)
 
     def test_old_cursor_reports_bounded_coverage(self):
         result = h.live_inbox(self.home, self.now, {"gmail": self.stamp - 3*86400}, set())

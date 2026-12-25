@@ -176,7 +176,7 @@ class WorkActivity(IsolatedAsyncioTestCase):
                                                    update="I’ll check the email thread."))
         self.assertEqual(reply["status"], "acknowledged")
         update, = self.updates()
-        self.assertEqual(update["text"], self.a._t("work_review"))
+        self.assertEqual(update["text"], "I’ll check the email thread.")
         self.a._push.reset_mock()
         await self.a.send("owner", "I’ll get back to you shortly.", metadata={"notify": True})
         self.a._push.assert_not_awaited()
@@ -207,17 +207,17 @@ class WorkActivity(IsolatedAsyncioTestCase):
         self.assertEqual(self.a._public_activities()[0]["owner"], "idle")
         self.assertIsNone(self.a._work_ack)
 
-    async def test_unsafe_update_uses_localized_fallback_and_tool_names_are_private(self):
+    async def test_unusable_update_uses_localized_fallback_and_tool_names_are_private(self):
         await self.begin()
         self.a._lang = "fr"
         for name in ("mcp__menaka_personal__delegate_work", "work_update", "delegate_task", "technical_consult", "request_secret"):
             await self.a.tool_started(name, name, {"brief": "hidden"})
             await self.a.tool_finished(name, False)
         self.assertEqual(self.hist.seq, 1)
-        self.assertTrue(await self.a._working("original", "inbox", "Check the backend tool"))
+        self.assertTrue(await self.a._working("original", "inbox", "[WORKING]"))
         update, = self.updates()
         self.assertIn("tes messages", update["text"])
-        self.assertNotIn("backend", str(self.a._push.await_args_list))
+        self.assertNotIn("WORKING", str(self.a._push.await_args_list))
         self.assertNotIn("hidden", str(self.a._push.await_args_list))
 
     async def test_new_owner_turn_and_late_completion_cannot_cross(self):

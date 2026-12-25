@@ -58,15 +58,9 @@ def report_fault(code):
 
 
 def safe_update(text: str) -> bool:
-    """Only plain, user-facing progress belongs in a private chat bubble or notification."""
+    """One readable line for the private chat, never a control marker such as [WORKING]."""
     return (isinstance(text, str) and 0 < len(text) <= 180 and text == text.strip() and text.isprintable()
-            and any(c.isalpha() for c in text)
-            and not re.search(
-                r"[@`<>\[\]{}_\\/]|www\.|\b[\w-]+\.[a-z]{2,}\b|\d{6}|(?:\d[ ().+-]*){10}|[a-z0-9=-]{32,}"
-                r"|\b(?:password|passcode|otp|pin code|secret|api|token|authorization|bearer|verification code|"
-                r"ticket code|booking (?:id|reference)|t3|codex|hermes|mcp|gpt|claude|backend|gateway|servers?|"
-                r"(?:sub[ -]?)?agents?|delegat\w*|workers?|threads?|tools?|jobs?|pipelines?|heartbeat|"
-                r"background (?:task|process)|handoff|dispatch\w*|exec|cli|shell|bash|vps)\b", text, re.I))
+            and any(c.isalpha() for c in text) and not re.fullmatch(r"\[.*\]", text))
 
 
 BROWSERS = ("browser", "work_browser")

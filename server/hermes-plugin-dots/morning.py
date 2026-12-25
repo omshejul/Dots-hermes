@@ -85,7 +85,7 @@ def reflect(home, previous, messages, day, model, topics):
     payload = json.dumps(dict(today=day, previous=previous, messages=messages,
                               topic_index=index, topics=shown), ensure_ascii=False)
     raw = isolated_reply(prompt, payload, model, home / "codex/auth.json", max_chars=60000,
-                         timeout=120, effort="low", tools_off=True)
+                         timeout=120, effort="low", tools_off=True, allow_links=True)
     result = json.loads(raw)
     changes = topic_memory.validate(result.pop("topics", {}) if isinstance(result, dict) else {})
     validate(result)

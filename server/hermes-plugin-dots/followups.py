@@ -60,9 +60,9 @@ def save(db, args, now, *, source=None, commitment=None, cursor=None, automatic=
         raise ValueError("Choose phone_use, time or both for a non-ringing, one-off follow-up")
     message = args.get("title", "").strip()
     second = args.get("question", "").strip()
-    if not message or any(s and (len(s) > 150 or not s.isprintable() or "://" in s)
+    if not message or any(s and (len(s) > 150 or not s.isprintable())
                           for s in (message, second)):
-        raise ValueError("Write a short private check-in without links")
+        raise ValueError("Write a short private check-in")
     at = args.get("at", "")
     if not at and mode == "phone_use":
         end = now + 4 * 3600

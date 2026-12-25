@@ -10,7 +10,7 @@ from pathlib import Path
 import time
 
 from . import commitments, heartbeat, reminder_voice
-from .delegation import PRIVATE, UsageSkipped
+from .delegation import UsageSkipped
 from .place_bridge import SPECIALISTS
 from .reminders import IST
 
@@ -42,9 +42,8 @@ def trip_evidence(recent, eligible, originals):
     ref = "chat:" + heartbeat.key(owner["id"])
     source = next((s for s in eligible if originals.get(s) == ref), None)
     text = owner.get("text") or ""
-    if (not source or len(text) >= 500 or not text.isprintable() or PRIVATE.search(text)
-            or re.search(r'[>"“”]|://|\b(?:forwarded|cancel(?:led|ed)?|home|ghar|house|flat|'
-                         r'apartment|address|society|residency|building)\b', text, re.I)
+    if (not source or len(text) >= 500 or not text.isprintable()
+            or re.search(r'[>"“”]|\b(?:forwarded|cancel(?:led|ed)?)\b', text, re.I)
             or len(LANDMARK.findall(text)) < 2 or sum(bool(p.search(text)) for p in MODES.values()) != 1):
         return {}
     if any(m.get("type") == "tool" and m.get("turn") == owner["id"] and m.get("state") == "done"
@@ -149,7 +148,7 @@ def parse(raw, evidence, role=None):
     source, finding, priority = (row.get(k) for k in ("source", "finding", "priority"))
     if (not isinstance(source, str) or source not in evidence or priority not in ("note", "next", "now")
             or not isinstance(finding, str) or not 0 < len(finding.strip()) <= 360
-            or not finding.isprintable() or "://" in finding):
+            or not finding.isprintable()):
         raise ValueError("Unusable finding")
     revisit = row.get("revisit_minutes")
     result = dict(source=source, finding=finding.strip(), priority=priority,
@@ -265,7 +264,7 @@ class Team:
         raw = await asyncio.to_thread(reminder_voice.isolated_reply, prompt,
             json.dumps(packet, ensure_ascii=False, separators=(",", ":")), model,
             r.home / "codex/auth.json", max_chars=720, timeout=30, tools_off=True,
-            strict=True, effort="low", stage="specialist_"+role)
+            strict=True, effort="low", stage="specialist_"+role, allow_links=True)
         if valid():
             return parse(raw, packet["evidence"], role)
 

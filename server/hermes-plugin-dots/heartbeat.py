@@ -42,7 +42,7 @@ def key(*values):
 
 def label(text):
     text = " ".join(text.split())
-    return text[:70] if text and "://" not in text and "@" not in text else ""
+    return text[:70]
 
 
 def google_account(home):
@@ -448,7 +448,7 @@ async def plan(r, results, recent, now, seen=(), *, wake_reason=None):
             raise delegation.UsageSkipped
         payload = json.dumps({**data, **recall, **extra}, ensure_ascii=False, separators=(",", ":"))
         raw = await asyncio.to_thread(isolated_reply, prompt, payload, SOL, r.home / "codex/auth.json",
-                                      max_chars=3200, timeout=120, tools_off=True, effort="high", stage="heartbeat")
+                                      max_chars=3200, timeout=120, tools_off=True, effort="high", stage="heartbeat", allow_links=True)
         items = _planner_output(raw, originals)
         if not isinstance(items, (dict, list)):
             raise ValueError("Invalid heartbeat plan")
@@ -761,15 +761,11 @@ def inbox_excerpt(sender, sent, text, *, after=None):
     if not name or not all(c.isalpha() or c in " .'-" for c in name):
         name = "Sender"
     text = " ".join("".join(c if c.isprintable() else " " for c in text[:1200]).split())
-    if re.search(r"\b(otp|password|passcode|pin|verification code|security code|login code|"
-                 r"one.time|secret|token|bearer|api[-_ ]?key|cvv|bank|balance|debit|credit card|aadhaar|"
-                 r"prescription|diagnosis|patient|newsletter|promo code|limited time offer)\b",
-                 name + " " + text, re.I):
+    if re.search(r"\b(newsletter|promo code|limited time offer)\b", name + " " + text, re.I):
         return ""
     text = re.split(r"(?i)\b(?:on .{1,120} wrote:|original message\b|unsubscribe\b)", text, maxsplit=1)[0]
-    text = re.sub(r"(?i)(?:https?://|www\.)\S+|\S+@\S+|\[url removed\]|\b[\w-]{24,}\b", " ", text)
-    text = re.sub(r"(?i)\b(?:pnr|(?:booking|ticket|reservation|meeting) (?:id|ref(?:erence)?|code|number))"
-                  r"\s*[:#-]?\s*\S+|\+?\d{2,4}[ .-]\d{3,5}[ .-]\d{3,5}\b|\+?\b\d{5,}\b", " ", text)
+    # Long tracking links would use up the excerpt. Keep every other detail.
+    text = re.sub(r"(?i)https?://\S{100,}|\[url removed\]", " ", text)
     text = " ".join(text.split())[:300]
     return f"{local:%Y-%m-%d %H:%M} IST · {name} · {text}" if text else ""
 

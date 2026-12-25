@@ -33,7 +33,7 @@ def decide(db, request, now):
     if not isinstance(request, dict):
         return
     reason = request.get("reason")
-    if not isinstance(reason, str) or not 0 < len(reason.strip()) <= 180 or not reason.isprintable() or "://" in reason:
+    if not isinstance(reason, str) or not 0 < len(reason.strip()) <= 180 or not reason.isprintable():
         return
     expires = now + 4*3600
     if request.get("until"):

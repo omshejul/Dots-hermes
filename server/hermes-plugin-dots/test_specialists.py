@@ -266,7 +266,7 @@ class Specialists(IsolatedAsyncioTestCase):
         evidence = {"task:1": "Print ticket"}
         row = json.loads(advice("task:1"))
         for invalid in (dict(source="task:2"), dict(source=["task:1"]), dict(priority="urgent"),
-                        dict(finding=" "), dict(finding="line\nbreak"), dict(finding="https://example.invalid"),
+                        dict(finding=" "), dict(finding="line\nbreak"),
                         dict(finding="x" * 361)):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 s.parse(json.dumps(dict(row, **invalid)), evidence)

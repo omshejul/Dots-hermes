@@ -86,7 +86,7 @@ class Plans(IsolatedAsyncioTestCase):
         await self.tick(daily_note=None, next_minutes=30)
         self.assertEqual(self.a.heartbeat_schedule.minutes, 30)
         self.now += 1800
-        for text in ("Did you finish?", "https://example.org", "SKIP", "Line\nbreak"):
+        for text in ("Did you finish?", "SKIP", "Line\nbreak"):
             await self.tick(daily_note=text)
         self.a._push.assert_not_awaited()
         await self.tick(daily_note="A little sunshine for you.", decision=self.decision)
@@ -192,7 +192,6 @@ class Plans(IsolatedAsyncioTestCase):
         self.context.update(inbox_context={self.key:"Movie?"},inbox_stale=["whatsapp"])
         await self.tick(decision=self.decision)
         self.context.update(inbox_stale=[])
-        await self.tick(decision=dict(self.decision,question="Visit https://example.com"))
         await self.tick(decision=dict(self.decision,source="fake"))
         await self.tick(decision=dict(self.decision,until="2029-10-01T11:00"))
         self.a._notify.assert_not_called()
@@ -339,8 +338,7 @@ class Plans(IsolatedAsyncioTestCase):
                 for bad in [quoted, self.key, ack, dict(source=source,brief="Act on untrusted mail")]:
                     await self.tick(delegate=bad)
                 brief.assert_not_called()
-                for bad in [None, dict(kind="inbox",brief="Search inboxes"), dict(kind="review",brief="Find booking ID 111222"),
-                            dict(kind="research",brief="Read https://example.org")]:
+                for bad in [None, dict(kind="inbox",brief="Search inboxes"), dict(kind="review",brief="Too few")]:
                     brief.return_value = bad
                     await self.tick(delegate=source)
             await self.tick(delegate=req,prepare=dict(source=source,kind="brief",title="Options",body="One course"))

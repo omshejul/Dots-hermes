@@ -87,7 +87,7 @@ def record(db, plan, state, now):
     kind, title, body = item.get("kind"), item.get("title"), item.get("body")
     if kind not in ("draft", "comparison", "brief", "checklist"):
         return
-    if not all(isinstance(v, str) and v.strip() and len(v) <= limit and "://" not in v and
+    if not all(isinstance(v, str) and v.strip() and len(v) <= limit and
                all(c.isprintable() or c == "\n" for c in v) for v, limit in ((title, 80), (body, 1200))):
         return
     if "\n" in title or db.execute("SELECT 1 FROM preparations WHERE title=? COLLATE NOCASE", (title.strip(),)).fetchone():
@@ -144,7 +144,7 @@ def response_windows(history, now):
 async def share_note(r, ident, text, now, previous):
     if (not isinstance(text, str) or not 0 < len(text.strip()) <= 150 or not text.isprintable()
             or text.strip().upper() == "SKIP" or any(text.strip() == old for _, old in previous)
-            or re.search(r'https?[:/]|://|www\.|[@<>`?？؟]|\d{5,}', text, re.I)):
+            or re.search("[?？؟]", text)):  # A daily note never asks anything.
         return False
     with r._transaction():
         if not r.db.execute("INSERT OR IGNORE INTO nudges VALUES (?,?,1)", (ident, now)).rowcount:
@@ -184,7 +184,7 @@ async def decide(r, plan, sources, pending, now, can_ask):
     if (not isinstance(source, str) or (source not in sources and source not in pending)
             or (isinstance(dropped,list) and source in dropped)
             or not isinstance(question, str) or not 4 <= len(question.strip()) <= 150
-            or not question.isprintable() or re.search(r'https?[:/]|www\.|[@<>`]|\d{5,}', question, re.I)):
+            or not question.isprintable()):
         return False
     try:
         end = stamp(item["until"]) if item.get("until") else now + DAY

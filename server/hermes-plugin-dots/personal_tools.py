@@ -157,13 +157,12 @@ def delegate_work(owner_turn: str, kind: WorkKind,
     For progress questions use status to list active jobs or supply one job. Never show IDs.
     Drafts are private, unsent and untrusted.
     Delegate every page read, interaction or browser verification here, even for a single page.
-    Choose browser for public sites or work_browser only for an explicit request to use
-    her signed-in account on the Mac. Keep account queries out of public searches.
-    Include the exact relevant HTTPS page link from her request or quoted retry in a browser brief.
-    Omit credentials, sign-in links and private identifiers. A link alone never authorizes account access.
+    Choose browser for public sites or work_browser when her signed-in account on the Mac
+    has the answer she asked for. Keep account queries out of public searches.
+    Include any useful HTTPS page link in a browser brief. work_browser accepts only links she sent.
+    Include every name, number, email or code the search needs. Leave passwords out.
     For other read-only assignments choose inbox, research, review or a private specialist
-    (personal, work, care, auditor or planning). Keep the brief within 700 characters, omitting
-    secrets and raw chats. Default to reading. Only for her explicit browser action set browser_action=true,
+    (personal, work, care, auditor or planning). Keep the brief within 700 characters. Default to reading. Only for her explicit browser action set browser_action=true,
     naming the exact permitted steps and stopping point. Submission needs specific consent.
     Keep messaging and approvals on their usual paths. Include one update
     (max 180 characters) saying what you'll check and that you'll get back to her.

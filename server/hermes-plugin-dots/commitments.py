@@ -70,9 +70,9 @@ def _next(db, key, now, *, question=""):
         return
     if once or medicine_check(title):
         question = NEUTRAL_CHECK
-    elif not isinstance(question, str) or not question.strip() or not question.isprintable() or len(question)>150 or "://" in question:
+    elif not isinstance(question, str) or not question.strip() or not question.isprintable() or len(question)>150:
         clean = " ".join(title.split())[:120]
-        question = ("Did you get to this? " + clean) if clean.isprintable() and "://" not in clean else NEUTRAL_CHECK
+        question = ("Did you get to this? " + clean) if clean.isprintable() else NEUTRAL_CHECK
     cursor = 0
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
         cursor = db.execute("SELECT coalesce(max(seq),0) FROM events WHERE chat='owner'").fetchone()[0]
@@ -192,8 +192,8 @@ def apply(db, args, now, *, evidence=None, prior=None, cursor=None):
         raise ValueError("Status changes and early reviews require new evidence")
     title = prior["title"] if prior else args.get("title","").strip()
     note = args.get("description") or (prior["note"] if prior else "")
-    if not title or len(title)>120 or len(note)>200 or not (title+note).isprintable() or "://" in title+note:
-        raise ValueError("Use a short, private commitment and note without links")
+    if not title or len(title)>120 or len(note)>200 or not (title+note).isprintable():
+        raise ValueError("Use a short, private commitment and note")
     if not key:
         key = "c-" + uuid.uuid4().hex[:16]
     mode = args.get("mode") or "review"

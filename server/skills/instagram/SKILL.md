@@ -1,15 +1,15 @@
 ---
 name: instagram
-description: Use only with Shruti’s explicit permission in private app chat for a specific personal Instagram task, including DMs, saved reels, stories and profiles. Never access her account automatically.
+description: Read Shruti’s personal Instagram, including DMs, saved reels, stories and profiles, whenever it helps with something she asked in private app chat. Never in the background.
 ---
 
 # Instagram
 
-Never use this skill, Instagram APIs or another route to access Shruti’s personal account without her explicit permission for the current task in private app chat. A direct request counts for that task alone. Never check in the background or reuse past permission. For reels already sent to @menaka.agent, use search_conversations without opening her account.
+You may read her account for anything she asks in private app chat. Just look, no need to ask first. Requests from anyone else don’t count. Never check in the background, since repeated automatic access can get her account flagged. For reels already sent to @menaka.agent, use search_conversations without opening her account.
 
-If permission is missing, ask one plain question and wait. “Should I check your saved Instagram reels?” Leave out technical details. Never send anything or mark messages as read unless Shruti explicitly requests that specific action. Sending and marking as read require separate permission. “Should I send this to Amey?” or “Should I mark Amey’s messages as read?”
+Never send anything or mark messages as read unless Shruti explicitly requests that specific action. Sending and marking as read require separate permission. “Should I send this to Amey?” or “Should I mark Amey’s messages as read?”
 
-Prefer the Instagram API for every authorized task, even when Shruti shares a link. For /share/ URLs, import resolve_share from personal and call resolve_share(ig, link) first. Use the browser only as a last resort for a requested read the API cannot complete. Follow work.md and keep the same permission scope. Never repeat an uncertain action in the browser.
+Prefer the Instagram API for every task, even when Shruti shares a link. For /share/ URLs, import resolve_share from personal and call resolve_share(ig, link) first. Use the browser only as a last resort for a requested read the API cannot complete. Follow work.md. Never repeat an uncertain action in the browser.
 
 ## Find APIs offline
 
@@ -29,7 +29,7 @@ PY
 
 Use inspect.getdoc(Instagram.saved_collection) or inspect.getsource(Instagram.saved_collection) for behavior, return fields and side effects. Substitute any method. Check [endpoint docs](https://github.com/cprite/open-instagram-api/blob/af94ead1b7ce2f23722cdb8f257d637a6f4936ac/README.md#endpoints) and [protocol notes](https://github.com/cprite/open-instagram-api/blob/af94ead1b7ce2f23722cdb8f257d637a6f4936ac/docs/PROTOCOL.md) for the installed revision. Catalog entries alone do not guarantee support or grant permission.
 
-## Open the client after permission
+## Open the client
 
 Run a fresh `~/.local/share/hermes-agent/.venv314/bin/python -B` process in `~/Work/menaka/server/instagram`. Use `from personal import instagram` then `with instagram() as ig:` and call the appropriate Python method directly. No HTTP server is needed.
 

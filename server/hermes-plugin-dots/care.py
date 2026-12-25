@@ -43,7 +43,7 @@ def parse(raw, payload):
         return None
     kind, text = item.get("kind"), item.get("text")
     if (kind not in payload["choices"] or not isinstance(text, str) or not text.strip()
-            or not text.isprintable() or len(text) > 150 or "://" in text or text.strip().upper() == "SKIP"):
+            or not text.isprintable() or len(text) > 150 or text.strip().upper() == "SKIP"):
         return None
     if kind == "followup":
         def words(value):
@@ -178,7 +178,7 @@ async def prepare(r, night):
         payload.update(choices=choices, samples=samples, drafts=[v.splitlines()[0] for v in work.values()])
     raw = await asyncio.to_thread(isolated_reply, Path(__file__).with_name("CARE.md").read_text(),
                                   json.dumps(payload, ensure_ascii=False), SOL,
-                                  r.home / "codex/auth.json", max_chars=500, timeout=22, tools_off=True, effort="low")
+                                  r.home / "codex/auth.json", max_chars=500, timeout=22, tools_off=True, effort="low", allow_links=True)
     result = parse(raw, payload)
     if not result or seq != r.hist.seq or r.busy():
         return ""

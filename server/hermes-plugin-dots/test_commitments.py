@@ -287,7 +287,7 @@ class Commitments(IsolatedAsyncioTestCase):
 
     async def test_wake_expiry_cancellation_and_stale_ticket(self):
         self.with_phone()
-        for bad in ({},dict(reason="   "),dict(reason="https://bad"),dict(reason="Check",until=f.iso(self.now+30))):
+        for bad in ({},dict(reason="   "),dict(reason="Check",until=f.iso(self.now+30))):
             unlock.decide(self.db,bad,self.now)
             self.assertEqual(self.r.followup_until(),0)
         req=dict(reason="Review a decision",until=f.iso(self.now+300))

@@ -129,19 +129,20 @@ class PersonalToolsTest(unittest.TestCase):
                 tools.delegate_work(turn, kind, brief="Choose blue", browser_action=True)
                 request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind=kind,
                                                 brief="Choose blue", job="", browser_action=True))
-            tools.delegate_work(turn, "research", brief="Compare jobs", update="I’ll check job listings.")
+            tools.delegate_work(turn, "research", brief="Compare jobs", update="[WORKING]")
             request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind="research",
                                             update="", brief="Compare jobs", job=""))
             request.reset_mock()
             for fields in (dict(), dict(update=note, job="b"*32), dict(update=note, brief="Check"),
                            dict(update=" "),
                            dict(update="I’ll check.\nI’ll get back."), dict(update=note + " " * 180 + "x"),
-                           dict(update="I delegated the work."), dict(update="The T3 worker will get back to you."),
-                           dict(update="I’ll check https://example.invalid"), dict(update="[WORKING]"),
-                           dict(update="I’ll check OTP 123456.")):
+                           dict(update="[WORKING]")):
                 self.assertEqual(tools.delegate_work(turn, "update", **fields), {"status": "invalid"})
             self.assertEqual(tools.delegate_work(turn, "status", job="b"*32, update=note), {"status": "invalid"})
             request.assert_not_called()
+            for text in ("I’ll check your job application.", "Looking at https://example.invalid/a now."):
+                tools.delegate_work(turn, "update", update=text)
+                self.assertEqual(request.call_args.args[0]["update"], text)
 
     def test_private_consult_only_forwards_the_selected_fields(self):
         uid = "b" * 32

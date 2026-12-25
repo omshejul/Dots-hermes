@@ -92,7 +92,7 @@ class Delegation(IsolatedAsyncioTestCase):
         url = "https://example.org/options?date=may"
         prefix = "A" * 240
         source = hist.add(dict(id="original", type="message", role="user",
-                               text=f"{prefix} private prose [Options]({url}) {url}&token=abc"))
+                               text=f"{prefix} private prose [Options]({url}) {url}&page=2"))
         event = hist.add(dict(id="turn-one", type="message", role="user", reply_to=source["id"],
                               text=f"> {prefix}…\n\nCheck it again"))
         adapter = NS(_history=hist, reminders=self.r)
@@ -107,7 +107,7 @@ class Delegation(IsolatedAsyncioTestCase):
         context = ticket_context(adapter, event)
         self.assertIn(url, context)
         self.assertNotIn("private prose", context)
-        self.assertNotIn("token=abc", context)
+        self.assertIn("page=2", context)
         self.assertEqual((await d.work(self.r, dict(args, brief=args["brief"] + "&token=abc")))["status"], "invalid")
         self.command.assert_not_called()
         self.command.return_value = self.receipt
@@ -117,8 +117,8 @@ class Delegation(IsolatedAsyncioTestCase):
     async def test_markdown_retry(self):
         url = "https://example.org/Guide_(city)?lang=en"
         self.r.hist.get.return_value["text"] = f"> [Guide]({url}). [Private]({url}&token=abc)\n\nTry again"
-        args = dict(self.args, kind="browser")
-        for other in (url + ")", url + "&token=abc", url.split("?")[0], "https://other.example"):
+        args = dict(self.args, kind="work_browser")
+        for other in (url + ")", url + "&page=2", url.split("?")[0], "https://other.example", "http://other.example"):
             self.assertEqual((await d.work(self.r, dict(args, brief=f"Open {other}")))["status"], "invalid")
         self.command.assert_not_called()
         self.command.return_value = self.receipt
@@ -129,7 +129,6 @@ class Delegation(IsolatedAsyncioTestCase):
         args = dict(self.args, kind="browser", brief="Compare public dates on a calendar")
         self.assertEqual(await d.dispatch(self.r, "chat:auto", "browser", args["brief"], sequence=1),
                          {"status": "invalid"})
-        self.assertEqual((await d.work(self.r, dict(args, brief="Visit https://example.org")))["status"], "invalid")
         self.command.assert_not_called()
         self.command.return_value = self.receipt
         job = (await d.work(self.r, args))["job"]
@@ -265,9 +264,20 @@ class Delegation(IsolatedAsyncioTestCase):
         data["messages"][-1]["text"] = "SKIP"
         self.assertEqual(self.inspect(data), ("skipped", ""))
 
+    async def test_her_details_reach_the_worker(self):
+        for i, brief in enumerate(("Find mail from ravi@example.invalid", "Who called from 20255 50123",
+                                   "Find booking ID 111222", "Compare https://example.invalid/a?code=1",
+                                   "Reset steps for a forgotten password")):
+            with self.subTest(brief):
+                self.db.execute("DELETE FROM work_jobs")
+                self.command.reset_mock()
+                self.command.return_value = self.receipt
+                kind = "browser" if "https" in brief else "inbox"
+                self.assertEqual((await d.work(self.r, dict(self.args, kind=kind, brief=brief)))["status"], "acknowledged")
+                self.assertIn(brief, self.command.call_args.kwargs["body"])
+
     async def test_invalid_guarded_or_superseded_request_does_not_start(self):
-        for brief in ("a@b.invalid", "bash script", "https://example.invalid", "Read /tmp/file"):
-            self.assertEqual((await d.work(self.r, dict(self.args, brief=brief)))["status"], "invalid")
+        self.assertEqual((await d.work(self.r, dict(self.args, brief="a\x00b")))["status"], "invalid")
         self.allowed.return_value = False
         self.assertEqual(await d.work(self.r, self.args), {"status": "skipped"})
         self.allowed.return_value = True

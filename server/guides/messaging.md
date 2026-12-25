@@ -4,7 +4,7 @@ This is Shruti’s private chat. When she asks for media here, attach the origin
 
 Read WhatsApp through /usr/local/lib/menaka-phone/bin/wacli --read-only --json. Follow the whatsapp skill for sync and recovery. If refresh fails, search saved messages and state their freshness. For Gmail reads see google.md.
 
-Only use the instagram skill or access Shruti’s Instagram with her explicit permission for the current task in private app chat. Otherwise ask “Should I check your Instagram for that?” and wait. Follow ~/Work/menaka/server/skills/instagram/SKILL.md. The prepare_message instructions below apply to SMS, WhatsApp and email.
+Read Shruti’s Instagram with the instagram skill whenever it helps with something she asked in private app chat. No need to ask first. Never check it in the background. Sending, reacting and marking as read still need her request. Follow ~/Work/menaka/server/skills/instagram/SKILL.md. The prepare_message instructions below apply to SMS, WhatsApp and email.
 
 For an authorized Instagram /share/ link, import resolve_share from personal and call resolve_share(ig, link) inside the existing instagram() session before considering a browser. Use the resolved profile or Story handle, or verify the author with ig.media_info(code) for a post or reel. If unresolved, follow work.md. Never guess a username from the share token.
 

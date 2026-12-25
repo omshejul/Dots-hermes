@@ -262,7 +262,7 @@ class FollowUps(IsolatedAsyncioTestCase):
         self.a._notify.assert_called_once()
 
     def test_reject_unsafe_or_unrelated_sources(self):
-        for kwargs in (dict(urgent=True), dict(repeat="daily"), dict(title="https://test"),
+        for kwargs in (dict(urgent=True), dict(repeat="daily"),
                        dict(at=f.iso(self.now+100)), dict(at=f.iso(self.now+99999)), dict(id="alarm-id")):
             with self.assertRaises(ValueError):
                 self.save(**kwargs)
