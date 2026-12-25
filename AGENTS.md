@@ -1,8 +1,15 @@
 # Keep Menaka simple
 
+- Read [CONTEXT.md](CONTEXT.md) before starting and refresh it after meaningful changes.
 - Menaka is a Codex thread with tools. Trust her to understand context and decide when and how to use the tools she already has.
 - First remove unnecessary rules or change a few lines of her instructions. If that solves the problem, stop. Don’t build extra software, checks or tests for it.
 - If a capability is missing or a tool is broken, make the smallest useful tool or fix. Keep judgment in the instructions and verify the result.
+
+# Hand off every outcome to Menaka
+
+- Before closing a request, always tell Menaka privately what changed, what you verified and any remaining step or blocker. A ticket update or T3 completion alone does not reach her. For a combined release, the coordinator makes one handoff.
+- Let Menaka decide whether to notify the user if the outcome is important or affects them directly. Follow [How to reply](CONTEXT.md#how-to-reply) for approvals and delivery. Respect explicit requests for silence.
+- Verify the handoff and record the result here. If Menaka chooses `SKIP`, keep it private. If delivery is uncertain, report that here and never retry.
 
 # Delegation
 
