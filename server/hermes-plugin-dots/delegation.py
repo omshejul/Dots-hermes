@@ -6,11 +6,10 @@ import json
 import logging
 import re
 import secrets
-import sqlite3
 import subprocess
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -106,10 +105,10 @@ For WhatsApp, check freshness with doctor. If stale, the sole permitted cache up
 refresh through the wacli gateway using --json --lock-wait 15s sync --once --idle-exit 10s
 --presence-mode quiet --download-media=false. Recheck doctor. Use stored history on failure.
 State freshness or coverage gaps. Check replies and changes.
-Filter locally before printing. Return short source cues, dates and useful facts, no message bodies,
-addresses, IDs, booking codes, private URLs or attachments. Menaka retrieves originals herself.""",
+Filter locally before printing. Return short source cues, dates and every relevant detail,
+including numbers, addresses, codes and links. Menaka retrieves originals herself.""",
     "research": """Compare credible public search results without operating a browser. Give the publication name, title,
-date if available and useful facts. Flag uncertainty. Omit URLs and phone numbers.
+date if available and useful facts. Flag uncertainty. Include useful links and phone numbers.
 Keep personal details out of public queries.""",
     "browser": """Use public search if needed. Verify page-specific claims in an isolated tab:
 ~/.local/bin/menaka-work vps-open https://… --job {job} on the server or
@@ -119,7 +118,7 @@ another public option can help within this job. Keep personal details out of que
 at sign-in, CAPTCHA, consent or site restrictions. Never use a signed-in profile.
 """ + LIVE_TAB + """
 Report the source, date if known and what you verified for each state. Distinguish published information
-from live observations. Omit URLs.""",
+from live observations. Include useful links and phone numbers.""",
     "work_browser": """For the requested account task use only the Mac mini's existing work session.
 Run ~/.local/bin/menaka-work open https://… --job {job} on the requested service's verified domain.
 """ + LIVE_TAB + """
@@ -127,8 +126,8 @@ Only if the owner explicitly requested a chat lookup, search this site's chats f
 topic and open only matching threads.
 Filter private output locally to the requested section. Keep it off other browsers and external searches.
 If offline, unsure of the account, or faced with sign-in, consent, CAPTCHA or site restrictions, stop
-and report the gap. The owner handles sign-in on the Mac. Return just the requested facts and source
-name without personal details, links or account identifiers.""",
+and report the gap. The owner handles sign-in on the Mac. Return the requested facts, useful links
+and source name.""",
     "review": """Analyze the supplied facts. Compare options, check for gaps, or draft a concise
 plan. Use no tools or outside sources for the analysis. State material assumptions.""",
 }
@@ -336,9 +335,8 @@ async def settle_one(db):
 
 def _finding(kind, text):
     text = text.strip() if isinstance(text, str) else ""
-    if (not 0 < len(text) <= 1800
-            or private_text(text) or not printable(text)
-            or (kind != "research" and "://" in text)):
+    # Only the owner's private session reads this, so nothing is withheld by content.
+    if not 0 < len(text) <= 1800 or not printable(text):
         return "failed", ""
     return ("skipped", "") if text == "SKIP" else ("ready", text)
 
@@ -761,97 +759,6 @@ def _current(r, turn, session):
         return event
 
 
-_PHONE = r"\+?(?:[ ().-]*[0-9]){10,15}[ ().-]*"
-
-
-def _listing_phones(raw):
-    """Use only phone fields in named Maps listings, never a URL, query or arbitrary digit substring."""
-    try:
-        try:
-            result = json.loads(raw)
-            if result.get("isError"):
-                return
-            data = result["structuredContent"]
-        except json.JSONDecodeError:
-            # Hermes clips MCP results at 4000 characters. Accept only complete fields
-            # before the last separator in the projected Maps text summary.
-            prefix = '{"content": [{"type": "text", "text": '
-            if len(raw) != 4000 or not raw.startswith(prefix):
-                return
-            quoted = raw[len(prefix):]
-            try:
-                inner, _ = json.JSONDecoder().raw_decode(quoted)
-            except json.JSONDecodeError:
-                inner = json.loads(quoted.rpartition(" · ")[0] + '"') + '"}'
-            data = json.loads(inner)
-        if not isinstance(data["places"], list) or not data["places"]:
-            return
-        for line in data["summary"].splitlines():
-            match = re.match(r"^\*\*(.+?)\*\*", line)
-            if match:
-                for field in line[match.end():].split(" · ")[1:]:
-                    if re.fullmatch(_PHONE, field):
-                        yield match[1].casefold(), field.strip()
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        return
-
-
-def _current_place_phones(home, session, message):
-    # The owner session has persisted this turn before delivery. Read only its
-    # native Maps results, never worker claims, prior turns or another session.
-    try:
-        with closing(sqlite3.connect((home / "state.db").as_uri() + "?mode=ro", uri=True, timeout=.1)) as db:
-            rows = db.execute("""WITH turn AS (
-                SELECT id,platform_message_id FROM messages WHERE session_id=? AND role='user'
-                AND active=1 ORDER BY id DESC LIMIT 1)
-                SELECT content FROM messages,turn WHERE messages.session_id=? AND turn.platform_message_id=?
-                AND messages.id>turn.id AND active=1 AND role='tool'
-                AND tool_call_id GLOB 'codex_mcp__google_maps__search_places_?*'
-                AND length(content)<=4000 ORDER BY messages.id DESC LIMIT 24""", (session, session, message))
-            return {pair for raw, in rows for pair in _listing_phones(raw)}
-    except (sqlite3.Error, OSError):
-        return set()
-
-
-def _public_sources(text):
-    # Preserve simple HTTPS citations. Never turn a signed or private link into
-    # a different clickable destination by dropping a query or path segment.
-    def source(match):
-        url = match[0].rstrip(".,;:!)")
-        if (not re.fullmatch(r"https://(?:[a-z0-9-]+\.)+[a-z]{2,63}(?:/[a-z0-9._~/-]*)?", url, re.I)
-                or not safe_page(url)
-                or re.search(r"/(?:auth|session|reset|token|invite|login|private)(?:/|$)", url, re.I)):
-            return "[link withheld]" + match[0][len(url):]
-        host = urlsplit(url).hostname
-        if host.endswith((".local", ".localhost", ".internal", ".home.arpa", ".onion", ".lan", ".home",
-                          ".t3.codes")) or host == "t3.codes":
-            return "[link withheld]" + match[0][len(url):]
-        return match[0]
-
-    return re.sub(r"(?i)(?:https?://|www\.)[^\s<>]+", source, text)
-
-
-def _without_phone_rows(text, verified=()):
-    """Keep only standalone numbers paired with their exact Maps listing."""
-    card = re.search(r"(?im)^ {0,3}~~~menaka-index\b[^\n]*\n(.+?)\n {0,3}~~~[ \t]*$", text, re.S)
-    if not card:
-        return text
-    lines = card[1].split("\n")
-    phone = re.compile(r"(?i) *(?:call|phone|tel|contact)(?: number)? *\| *(" + _PHONE + ")")
-    kept = []
-    for i, line in enumerate(lines):
-        match = phone.fullmatch(line)
-        if match:
-            name = lines[i - 1].partition("|")[0].strip().casefold() if i > 1 else ""
-            if not name or (name, match[1].strip()) not in verified:
-                continue
-        kept.append(line)
-    # A contact-only card would have no useful rows left.
-    if len(kept) == len(lines) or not any("|" in line for line in kept[1:]):
-        return text
-    return text[:card.start(1)] + "\n".join(kept) + text[card.end(1):]
-
-
 @dataclass(frozen=True)
 class WorkReturn:
     """One private continuation, owned by the adapter until Hermes finishes its turn."""
@@ -892,23 +799,10 @@ class WorkReturn:
         if text in ("[SKIP]", "SKIP", "[SILENT]"):
             self.finish(r, "skipped")
             return
-        text = _public_sources(text)
-        # Check the whole card without phone rows. Only an exact name and number
-        # from this private turn's Maps tool may put a contact row back.
-        original = text
-        if len(text) <= 4000:
-            text = _without_phone_rows(text)
-        # The answer goes only to the owner's private chat, so her own details may stay.
-        if (not text or len(text) > 4000 or "://" in text.replace("https://", "")
-                or not printable(text) or re.search(
-                    r"\b(?:(?:T3|Luna|GPT[- ]?6|MCP) (?:backend|thread|session|server|tool|model|worker)|"
-                    r"sub-?agents?|delegate_work|background worker)\b|\[(?:WORKING|SKIP)\]",
-                    text, re.I)):
-            text = "I can’t share those details safely in chat."
+        # This goes only to the owner's private chat. Show everything and reject only unusable text.
+        if not text or len(text) > 4000 or not printable(text):
+            text = "That answer didn’t come through properly. Please ask me again."
             expression = None
-        elif text != original:
-            verified = _current_place_phones(r.home, self.session, self.message_id)
-            text = _without_phone_rows(original, verified)
         # Validate the short, untrusted answer before adding trusted markup.
         from .initiative import render_card
         from .adapter import MAX_MESSAGE_LENGTH
@@ -1010,12 +904,9 @@ owner_turn. After it reports presented, return [SKIP]. No external actions, new 
 or progress updates. Use the matching three-tilde card in plans.md whenever it helps her scan or
 share details. Choose Compact Index for everyday lists and Postcard for special occasions. Respect
 her requested format. Short answers and specific gaps can be plain text. Cite sources by name.
-Keep public HTTPS citations. Omit private links, private contact details, codes and internal details.
-For public place recommendations,
-verify business numbers with Google Maps search_places in this turn using only relevant public details.
-In a menaka-index card, use the exact listing name as the row label. Put its public number exactly as
-listed in a separate Call | number row immediately below, if available.
-Keep hours and travel times. Never invent numbers or take them from worker text.
+Show her every useful detail, including phone numbers, addresses, codes and links. Leave out only internal
+technical details. In a menaka-index card, put a place's number in a separate Call | number row below its name.
+Keep hours and travel times. Never invent details.
 """
     if resumed:
         instruction += """This was a quiet continuation. Reply only for a useful verified development.

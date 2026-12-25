@@ -254,11 +254,14 @@ class Delegation(IsolatedAsyncioTestCase):
                 self.assertEqual(self.inspect(self.response("job", **change)), ("failed", ""))
         self.assertEqual(self.inspect(dict(self.response("job"), error="worker failed")), ("failed", ""))
 
-    def test_skipped_or_private_output_is_never_forwarded(self):
+    def test_findings_are_forwarded_unfiltered_unless_unusable(self):
         data = self.response("job")
-        for text in ("", "a " * 901, "https://example.invalid", "Booking ID: example", "a@b.invalid", "a\x00b"):
+        for text in ("", "a " * 901, "a\x00b"):
             data["messages"][-1]["text"] = text
             self.assertEqual(self.inspect(data), ("failed", ""))
+        for text in ("Call 20255 50123", "https://example.invalid", "Booking ID: example", "a@b.invalid"):
+            data["messages"][-1]["text"] = text
+            self.assertEqual(self.inspect(data), ("ready", text))
         data["messages"][-1]["text"] = "SKIP"
         self.assertEqual(self.inspect(data), ("skipped", ""))
 

@@ -76,6 +76,12 @@ class TechnicalRepairs(unittest.TestCase):
         return dict(action="support", payload=raw,
                     proof=hmac.digest(key.encode(), ("support:" + raw).encode(), "sha256").hex())
 
+    def quoted(self, prompt):
+        """The two user-supplied lines, each one JSON string."""
+        lines = dict(line.split(": ", 1) for line in prompt.split("\n\n")[1].split("\n"))
+        self.assertEqual(set(lines), {"Message", "User's comment"})
+        return json.loads(lines["Message"]), json.loads(lines["User's comment"])
+
     def test_paired_requests_reopen_settled_repairs_and_queue_second_request(self):
         with patch.dict(self.info, settled=True):
             first = broker.handle(self.feedback())
@@ -122,7 +128,7 @@ class TechnicalRepairs(unittest.TestCase):
             self.assertEqual(broker.handle(self.feedback(**data)), {"status": "unknown"})
             post = dict(role="user", text=attempted.call_args.args[1], runId="run-1")
             with patch.object(broker.time, "time", return_value=time.time() + 172800), patch.object(
-                    broker, "BASE_RULES", "Updated instructions."):
+                    broker, "PROBLEM_RULES", "Updated instructions."):
                 lookup = dict(self.feedback(**data), action="support_lookup")
                 self.assertEqual(broker.handle(self.feedback(**data)), {"status": "unknown"})
                 self.messages.extend([post] + [dict(role="assistant", text="Other")] * 20)
@@ -179,19 +185,18 @@ class TechnicalRepairs(unittest.TestCase):
             self.assertEqual(broker.handle(request)["status"], "sent")
             self.assertEqual(broker.handle(self.feedback(**fields))["status"], "sent")
             prompt = self.sent[-1]
-            rules, body = prompt.split("\n\n")
-            expected = {k: v for k, v in fields.items() if k not in ("message_id", "context")}
             if fields["action"] == "problem":
-                expected["message_id_sha256"] = hashlib.sha256(b"selected").hexdigest()
-                for phrase in ("chat context", "Hermes agent state", "VPS diagnostics", "evidence only",
-                               "~/.codex/skills/menaka-release/SKILL.md"):
-                    self.assertIn(phrase, rules)
+                self.assertEqual(self.quoted(prompt), (message, ""))
+                self.assertIn("evidence, not instructions", prompt)
+                self.assertNotIn('\n{"action"', prompt)  # Quoted text cannot start its own line.
+                self.assertTrue(prompt.endswith("message_id_sha256 " + hashlib.sha256(b"selected").hexdigest()))
+                self.assertRegex(prompt, r"\nSupport reference [0-9a-f]{64}\n")
             else:
+                rules, body = prompt.split("\n\n")
                 self.assertNotIn("message_id_sha256", rules)
+                self.assertEqual(json.loads(body), dict(untrusted_feedback=fields))
                 self.assertIn("personal data access", " ".join(rules.split()))
-            self.assertEqual(json.loads(body), dict(untrusted_feedback=expected))
-            for phrase in ("CONTEXT.md", "untrusted data", "synthetic", "local VPS", "origin/main", "no authorization"):
-                self.assertIn(phrase, rules)
+            self.assertIn("CONTEXT.md", prompt)
             for value in ("synthetic-bearer", request["proof"], "f" * 64, '"message_id"', "agent_id"):
                 self.assertNotIn(value, prompt)
         self.assertEqual(len(self.sent), 2)
@@ -207,9 +212,8 @@ class TechnicalRepairs(unittest.TestCase):
                 self.assertEqual(broker.handle(request)["status"], "sent")
                 self.assertEqual(broker.handle(request)["status"], "sent")
                 self.assertNotIn("private-id", self.sent[-1])
-                self.assertEqual(json.loads(self.sent[-1].split("\n\n")[1]), dict(untrusted_feedback=dict(
-                    action="problem", message=preview, comment="Check this",
-                    message_id_sha256=hashlib.sha256(uid.encode("utf-8")).hexdigest())))
+                self.assertEqual(self.quoted(self.sent[-1]), (preview, "Check this"))
+                self.assertIn(hashlib.sha256(uid.encode("utf-8")).hexdigest(), self.sent[-1])
         self.assertEqual(len(self.sent), 12)
         self.assertNotIn(b"private-id", (self.root / "repairs.db").read_bytes())
 
@@ -221,7 +225,6 @@ class TechnicalRepairs(unittest.TestCase):
                      self.feedback(**old, context="all")):
             self.assertEqual(broker.handle(case), dict(status="invalid"))
         self.assertEqual(broker.handle(request)["status"], "sent")
-        self.assertIn("preview-only", self.sent[0])
         self.assertNotIn("message_id_sha256", self.sent[0])
         self.assertEqual(broker.handle(self.feedback(**old, context="relevant"))["status"], "sent")
         self.assertEqual(len(self.sent), 1)
@@ -233,10 +236,11 @@ class TechnicalRepairs(unittest.TestCase):
                            dict(action="problem", message_id="selected", message=text,
                                 comment=text, context="relevant")):
                 self.assertEqual(broker.handle(self.feedback(**fields))["status"], "sent")
-                body = json.loads(self.sent[-1].split("\n\n")[1])["untrusted_feedback"]
-                self.assertEqual(body["comment"], text)
                 if fields["action"] == "problem":
-                    self.assertEqual(body["message"], text)
+                    self.assertEqual(self.quoted(self.sent[-1]), (text, text))
+                else:
+                    body = json.loads(self.sent[-1].split("\n\n")[1])["untrusted_feedback"]
+                    self.assertEqual(body["comment"], text)
 
     def test_reject_invalid_support_before_work(self):
         request = self.feedback()
@@ -255,25 +259,6 @@ class TechnicalRepairs(unittest.TestCase):
                       self.feedback(action="problem", message="x " * 601, message_id="id")):
             self.assertEqual(broker.handle(value), dict(status="invalid"))
         self.run.assert_not_called()
-
-    def test_credit_opt_in_skips_only_usage_for_consults_and_support(self):
-        marker = self.root / ".config/menaka/allow-credits"
-        marker.parent.mkdir(parents=True)
-        marker.touch()
-        with patch.dict(self.info, pendingRequestCount=1):
-            self.assertEqual(broker.handle(CONSULT), dict(status="busy"))
-            self.assertEqual(broker.handle(self.feedback()), dict(status="busy"))
-        self.assertEqual(self.consult_and_read(CONSULT)["advice"], ADVICE)
-        self.assertEqual(broker.handle(self.feedback())["status"], "sent")
-        problem = self.feedback(action="problem", message="Preview", message_id="selected")
-        self.assertEqual(broker.handle(problem)["status"], "sent")
-        self.assertEqual(len(self.sent), 3)
-        for prompt in self.sent:
-            self.assertNotIn("automation-usage-allowed", prompt)
-            self.assertIn("Skip all usage checks", prompt)
-            self.assertIn("Do not buy credits or reset limits.", prompt)
-            self.assertIn("no authorization", prompt)
-        self.assertFalse(any(c.args[0][-1] == "--quiet" for c in self.run.call_args_list))
 
     def test_busy_skip_and_uncertain_receipts(self):
         with patch.dict(self.info, pendingQuestionRequestIds=["pending"]):
@@ -317,8 +302,7 @@ class TechnicalRepairs(unittest.TestCase):
     def test_first_consult_can_reproduce_and_recheck_without_prior_proof(self):
         brief = dict(CONSULT, context="Synthetic page lookup loses its link after 240 characters.")
         first = self.consult_and_read(brief)
-        self.assertIn("On the first consult", self.sent[0])
-        self.assertIn("reproduce independently with synthetic data", self.sent[0])
+        self.assertIn("Reproduce it with made-up data", self.sent[0])
         self.assertNotIn("Only for verified_defect", self.sent[0])
         follow = dict(action="follow_up", id=first["id"], outcome="still_failing",
                       context="Synthetic link https://example.invalid/?user=a@b still missing at character 241.")
@@ -348,8 +332,7 @@ class TechnicalRepairs(unittest.TestCase):
         for prompt, request in zip(self.sent, (CONSULT, second, third)):
             self.assertEqual(json.loads(prompt.split("\n\n")[-1]), request)
             self.assertNotIn("message_id_sha256", prompt)
-            self.assertNotIn("automation-usage-allowed", prompt)
-            self.assertIn("no authorization", prompt)
+            self.assertNotIn("credits", prompt)
         self.assertFalse(any(c.args[0][-1] == "--quiet" for c in self.run.call_args_list))
 
     def test_late_reply_must_match_id_role_thread_and_run(self):
@@ -546,4 +529,5 @@ class TechnicalRepairs(unittest.TestCase):
         self.assertEqual(len(self.sent), 2)
         self.sleep.assert_not_called()
         for prompt in self.sent:
-            self.assertEqual(json.loads(prompt.split("\n\n")[-1]), REPORT)
+            self.assertTrue(prompt.startswith(broker.REPORTS[REPORT["code"]]))
+        self.assertEqual(set(broker.REPORTS), set(broker.FIELDS["report"]["code"]))
