@@ -3,7 +3,7 @@
 Version 1, 4 novembre 2026.
 
 L'app web (`web/`, hébergée par exemple sur Vercel) est un site statique. Elle ne connaît aucun
-gateway à l'avance : c'est le téléphone, déjà appairé, qui lui transmet ses agents en scannant un QR
+gateway à l'avance : c'est le téléphone, déjà appairé, qui lui transmet la connexion de Menaka en scannant un QR
 code. Le `DOTS_TOKEN` ne quitte jamais le téléphone : chaque navigateur reçoit un jeton web à lui,
 révocable depuis l'app.
 
@@ -36,14 +36,15 @@ Scanné avec l'appareil photo d'un téléphone sans l'app, le lien ouvre simplem
 ## 2. Côté téléphone
 
 1. Analyse l'URL : chemin `/pair`, fragment `v1.<id>.<pub>`, origine `https` (voir l'exception debug).
-2. Écran de confirmation : « Connecter un navigateur sur **dots.vercel.app** ? », avec la liste des
-   agents transmis et l'avertissement « Ne scanne qu'un QR code affiché sur ton propre écran ».
-3. Pour chaque agent appairé et connecté, sur sa socket : `{"type":"web_token_create","ref":"<uuid>","origin":"<origine>","label":"<hôte de l'origine> · <date>"}`.
+2. Écran de confirmation : « Connecter un navigateur sur **dots.vercel.app** ? », avec le nom de Menaka et l'avertissement « Ne scanne qu'un QR code affiché sur ton propre écran ».
+3. Sur la connexion de Menaka : `{"type":"web_token_create","ref":"<uuid>","origin":"<origine>","label":"<hôte de l'origine> · <date>"}`.
    Réponse `{"type":"web_token","ref","token","id"}` ou `{"type":"web_token","ref","error":"origin_not_allowed","origin"}`.
-   Un agent qui refuse l'origine est signalé (« ajoute `DOTS_WEB_ORIGINS=<origine>` sur ce gateway ») et n'est pas transmis.
+   Si le serveur refuse l’origine, le téléphone ne transmet aucun jeton.
 4. Chiffre et dépose le message (section 3) sur `<origine>/api/pair?id=<id>`.
 
 ## 3. Chiffrement
+
+Le tableau `agents` contient une seule entrée, celle de Menaka.
 
 Message en clair (JSON UTF-8) :
 

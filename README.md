@@ -8,9 +8,7 @@
 Chat with your self-hosted agent the way you chat with a friend: voice notes, files, live tool activity,
 approvals straight from a notification, a live view of its browser, and clay mascots you can make your own.
 
-**New: Hermes in your browser at [dots-hermes.vercel.app](https://dots-hermes.vercel.app).** Open it
-on your computer and scan its QR code from the app: your agents and sub-dots show up with the same
-mascots and colours, and the browser talks to your gateway directly. See [Web app](#optional-web-app).
+This fork connects to Menaka only. See [browser pairing](#optional-web-app) for the optional web client.
 
 The project has three parts that work together:
 
@@ -18,7 +16,7 @@ The project has three parts that work together:
 |---|---|---|
 | **Android app** | Kotlin + Jetpack Compose client | [`app/`](app) |
 | **Gateway plugin** | A Hermes platform plugin (`dots-platform`) that exposes one authenticated WebSocket | [`server/hermes-plugin-dots/`](server/hermes-plugin-dots) |
-| **Web app** *(experimental)* | A static Preact site, paired with the phone by QR code, that talks to your gateways directly. Live at [dots-hermes.vercel.app](https://dots-hermes.vercel.app) | [`web/`](web) |
+| **Web app** | A Preact client paired with Menaka by QR code | [`web/`](web) |
 
 The app speaks **English** and **French** and follows your phone's language: see [Languages](#languages).
 
@@ -55,8 +53,7 @@ The app speaks **English** and **French** and follows your phone's language: see
 
 ## Video
 
-A 27-second tour: how the app and the gateway fit together, pairing, a conversation, approvals,
-sub-dots and media, and making the mascot your own.
+This upstream tour shows the original app, including features retired in the Menaka fork.
 Click the image to play it (with sound).
 
 <p align="center">
@@ -120,8 +117,7 @@ Used daily and tested end to end against Hermes Agent 0.22.
 - Messages typed offline are sent as soon as the connection comes back.
 
 **Your agent at work**
-- **Tool overlays**: each tool call or skill the agent reads appears as a small capsule above its reply,
-  never as a chat bubble. Tap it to see the full timeline, with durations and failures.
+- Open Activity to see tools, durations and failures.
 - **Approvals**: sensitive commands wait for your go-ahead, from the chat or straight from the notification.
 - **Clarifying questions** from the agent, answered with one tap.
 - **Activity view**: a GitHub-style heatmap of the month's usage (tokens or messages, darker on busier
@@ -152,27 +148,8 @@ These work, but rely on Hermes internals or are recent. Expect rough edges.
 |---|---|
 | **Live browser screen** | Watch the agent's browser in real time (about 3 frames per second, only while you watch). Uses Hermes' in-process CDP seam for plugins, an internal API that may change between Hermes versions. |
 | **Take over the browser** | When a page needs a human (login, 2FA, captcha), the agent hands you its browser; you tap, scroll and type on its page from your phone, then hand it back. Input is validated on Chromium; the agent must call the `browser_request_takeover` tool, which is not guaranteed. What you type goes to the page only, never to the chat or the model. |
-| **Sub-dots** | Extra agents next to your main one, each with its own conversation and Hermes session: **temporary** ones for a single mission, **permanent** ones with their own name, specialty, mascot and colour. Swipe the mascot to switch. |
-| **Group room** | From the *+* menu, invite sub-dots into the current conversation: they debate each of your messages for two rounds, each with its mascot above its bubbles, then the conversation's own dot concludes. Each guest speaks in a separate Hermes session, so its private conversation stays untouched. *Stop* ends the whole debate. |
-| **Web app** | Chat from a computer at [dots-hermes.vercel.app](https://dots-hermes.vercel.app). Pair it by scanning its rotating QR code from the app (agent settings → *Web app* → *Connect a browser*): each browser gets its own token, revocable from the phone, and your `DOTS_TOKEN` never leaves the phone. Covers the main conversation and sub-dots; voice notes and files can be played or downloaded but not sent yet. See [Web app](#optional-web-app). |
+| **Web app** | Use Settings to pair a browser and manage its access. See [Web app](#optional-web-app). |
 | **Several devices at once** | The gateway accepts several connected apps and broadcasts the conversation to all of them. |
-| **Several independent agents** | Pair the app with several Hermes profiles (one gateway each) and switch between them by tapping the agent name at the top of the conversation. Each agent keeps its own conversations, sub-dots, notifications and approvals; isolation is enforced by Hermes, since every agent is a separate profile reached with its own token. See [Several agents](#several-agents). |
-
-#### Group room
-
-Ask several of your agents at once and watch them talk it through:
-
-1. Tap **+** under the conversation, then **Group room**.
-2. Tick the sub-dots to invite (up to four). The number next to each one is its turn to speak.
-3. Tap **Open the room**. A banner above the message field shows who is in the room; its **×** closes it.
-4. Send a message. Each guest answers in turn for two rounds and sees what the others just said. Its
-   mascot and name sit above its bubbles, and the header says who has the floor. Then the
-   conversation's own dot sums up and gives a conclusion.
-
-Each guest speaks in its own Hermes session for that room, so its private conversation stays as it was,
-and it remembers earlier debates in the same room. Tools, approvals and takeovers requested by a guest
-show up in the room under its name. Only the conclusion sends a push notification. *Stop* (Activity
-view) ends the whole debate.
 
 ### Roadmap
 
@@ -181,7 +158,7 @@ Checked items are done; the rest is not built yet.
 - [ ] More languages for the app interface (English and French are done, see [Languages](#languages))
 - [x] Prebuilt, signed APK attached to GitHub releases, with [in-app updates](#app-updates-from-github-releases)
 - [x] One-command server install script ([`server/install.sh`](server/install.sh))
-- [x] Web app paired by QR code, at [dots-hermes.vercel.app](https://dots-hermes.vercel.app)
+- [x] Browser pairing by QR code and phone-side revocation
 - [ ] Web app: send voice notes and files, Activity view, live browser screen
 - [ ] Push notifications for everyone using the prebuilt APK, without sharing a Firebase server key:
   [UnifiedPush](https://unifiedpush.org) (ntfy) first, then possibly an optional hosted FCM relay that
@@ -400,43 +377,13 @@ You can also open the project in Android Studio and press **Run**.
 
 ## 4. Connect the app to your gateway
 
-1. Open **Hermes** on your phone.
-2. In **Gateway**, enter your address: `wss://hermes.example.com/dots/ws`.
-3. In **Jeton** (token), paste the value of `DOTS_TOKEN`.
-4. Tap **Se connecter**.
+1. Open Menaka on the phone.
+2. Use the preconfigured gateway. Each build connects to one assistant.
+3. Paste the connection token when prompted.
+4. Tap Connect.
 
 The app remembers the pairing on this device only and reconnects on its own after network changes.
 Your conversation history is loaded from the gateway.
-
-> [!TIP]
-> Want to look around first? Tap **Essayer en mode démo** on the same screen: a simulated agent shows
-> every kind of message, no gateway needed.
-
-### Several agents
-
-If you run several independent Hermes agents (for example one for work, one for personal finance),
-give each one its own Hermes profile and install the plugin in each profile, on its own port:
-
-```bash
-bash server/install.sh --profile ash   --bind 127.0.0.1:8788 --domain hermes.example.com
-bash server/install.sh --profile grant --bind 127.0.0.1:8789 --domain hermes.example.com
-```
-
-Each profile gets its own token and route (`wss://hermes.example.com/dots/ash/ws`, `…/dots/grant/ws`);
-put one `handle` block per agent in your Caddyfile. In the app, open the agent settings and tap
-**Add an agent** for each extra gateway. From then on, the agent name at the top of the
-conversation has a small arrow: tap it to switch agents. The dots sheet keeps showing only the
-sub-dots of the agent on screen.
-
-- Agents never share anything in the app: one connection, one conversation history, one notification
-  thread each. A quick reply or an approval from a notification always goes back to the agent that
-  sent it.
-- Isolation of memory, tools, skills and credentials comes from Hermes itself: each profile is a
-  separate process and the app reaches it with that profile's token only.
-- Sub-dots and group rooms work as before, inside each agent.
-- With a single agent nothing changes: the switcher only appears from the second agent on, and an
-  existing pairing is kept as your first agent after the update.
-- Routing notifications between agents needs plugin 1.2 or later on every gateway.
 
 ---
 
@@ -501,20 +448,10 @@ On a tight server, use `base`, or add some swap.
 
 ## Optional: web app
 
-Chat with your agents from a computer, with the same mascots and colours, at
-**[dots-hermes.vercel.app](https://dots-hermes.vercel.app)**. The web app is a static site (`web/`,
-~60 KB gzipped) with **no backend of its own**: the browser opens a WebSocket straight to each of
-your gateways.
-
-`install.sh` always allows `https://dots-hermes.vercel.app` on the gateway (`DOTS_WEB_ORIGINS`), so
-after installing or updating the plugin, open the site and scan its QR code from the phone app.
-
-**Pairing by QR code.** The page shows a QR code that rotates every 30 seconds. Scan it from the
-phone app: the phone asks each gateway for a token dedicated to this browser, encrypts the list of
-agents for the browser's one-time key and drops it on a tiny relay (one Vercel function and an
-Upstash Redis key, kept 120 s and erased when read). The relay only ever sees ciphertext, and your
-`DOTS_TOKEN` never leaves the phone. Every browser can be logged out from the phone. Details:
-[docs/appairage-web.md](docs/appairage-web.md).
+Use a trusted deployment of this web client. In Android Settings, choose **Connect a browser**,
+scan the QR code on your computer and confirm the host. Choose **Browser sessions** to revoke access.
+Each browser gets a separate token. The phone keeps its own token. Unsent draft links stay local.
+See [the pairing protocol](docs/appairage-web.md).
 
 **Host your own copy on Vercel** (optional)
 
@@ -522,13 +459,7 @@ Upstash Redis key, kept 120 s and erased when read). The relay only ever sees ci
    `web/vercel.json` adds the SPA rewrite and a strict Content-Security-Policy.
 2. In *Storage* → *Marketplace*, add **Upstash Redis** (free tier) to the project: it injects
    `KV_REST_API_URL` and `KV_REST_API_TOKEN`, which the relay (`web/api/pair.ts`) reads.
-3. On each gateway, allow your copy's origin too (it is added next to the official one), then
-   restart the gateway:
-
-```bash
-bash server/install.sh --web-origin https://your-app.vercel.app
-```
-
+3. Set `DOTS_WEB_ORIGINS` to the trusted HTTPS origin in the gateway configuration and restart it.
    The gateway checks the `Origin` header of each WebSocket: a browser on an origin missing from
    `DOTS_WEB_ORIGINS` is refused.
 4. Open the site, then scan its QR code from the phone app.
@@ -540,11 +471,7 @@ cd web && npm install && npm run dev
 ```
 
 `npm run dev` also serves an in-memory relay, so pairing works without Upstash (allow
-`http://localhost:5173` on a test gateway). The web app covers the main conversation and the
-sub-dots (switch between them from the row of mascots under the header): streaming replies, tool
-steps, approvals, clarifying questions, reactions, files and voice notes to download or play.
-Creating sub-dots, group rooms, the Activity view, the live screen and sending voice notes or files
-are still phone-only.
+`http://localhost:5173` on a test gateway). The client supports the private conversation only.
 
 ---
 
@@ -558,7 +485,7 @@ git pull && bash server/install.sh
 ./gradlew assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The plugin migrates its own data (history and sub-dots live in `~/.hermes/platforms/dots/`).
+The plugin keeps historical messages in `~/.hermes/platforms/dots/`. Retired conversations remain separate.
 
 ### App updates from GitHub releases
 
@@ -662,7 +589,7 @@ app/                          Android app (Kotlin, Jetpack Compose)
     ├── push/                 FCM service, notifications, quick reply, approvals
     ├── voice/                recorder and player for voice notes
     ├── attach/               attachments (import, preview, open)
-    └── ui/                   chat, mascots, sub-dots, activity, live screen, theme
+    └── ui/                   chat, mascots, activity, live screen, theme
 server/hermes-plugin-dots/    Hermes platform plugin (aiohttp WebSocket, SQLite history, FCM)
 server/install.sh             one-command plugin installer / updater
 web/                          web app (Vite + Preact), pairing relay in web/api/
@@ -684,7 +611,7 @@ Run the unit tests with:
 ## Documentation
 
 - [Gateway protocol](docs/protocole-gateway.md): every frame, history, attachments, live screen,
-  takeover, sub-dots, group room, push (French).
+  takeover, historical speakers and push (French).
 - [Web pairing](docs/appairage-web.md): QR code, encryption, relay, web sessions (French).
 
 ---
