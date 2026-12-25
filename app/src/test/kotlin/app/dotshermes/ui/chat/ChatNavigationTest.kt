@@ -23,7 +23,7 @@ class ChatNavigationTest {
             note("approval", MessageContent.Approval("Search this", "Details")),
             note("unrelated", MessageContent.Text("Different")))
         fun find(zone: ZoneId) = results.searchChat(ChatFilter.All, " search this ", day, emptySet(), emptySet(), zone)
-        assertEquals(listOf(source), find(india).map { it.message })
+        assertEquals(listOf(source.copy(historicalRoom = true)), find(india).map { it.message })
         assertEquals(listOf("two"), find(ZoneId.of("UTC")).map { it.message.reference })
         assertEquals(3, results.size)
     }
