@@ -4,7 +4,7 @@ Menaka runs on Hermes. Her Android app and her technical_consult tool both use t
 
 Before making changes, read and follow [Keep Menaka simple](AGENTS.md#keep-menaka-simple). If a tool seems broken, reproduce the failure with a synthetic example before fixing it.
 
-Keep [ROUTINES.md](server/hermes-plugin-dots/ROUTINES.md) short. It tells Menaka when to open each [topic guide](server/guides/) in ~/Work/menaka/server/guides/. When a guide changes, verify that the VPS project copy matches the released main commit. The heartbeat and check-in planners run separately with [HEARTBEAT.md](server/hermes-plugin-dots/HEARTBEAT.md) and [CARE.md](server/hermes-plugin-dots/CARE.md).
+Keep [ROUTINES.md](server/hermes-plugin-dots/ROUTINES.md) short. It tells Menaka when to open each [topic guide](server/guides/) in ~/Work/menaka/server/guides/. When a guide changes, verify that the VPS project copy matches the released main commit. Chat uses GmailLinks for exact Gmail searches and conversation links. See [google.md](server/guides/google.md) and GmailLinksTest. The heartbeat and check-in planners run separately with [HEARTBEAT.md](server/hermes-plugin-dots/HEARTBEAT.md) and [CARE.md](server/hermes-plugin-dots/CARE.md).
 
 Settings opens [PortraitViewer](app/src/main/kotlin/app/dotshermes/ui/components/ProfilePortrait.kt) from the avatar. Tap the name to edit it. Each opening cycles to a new animated greeting. The launcher refreshes the weekly hairstyle (Monday at 6 a.m. local time) on backgrounding and during existing update checks. After editing the paper portrait, run `menaka-dev testDebugUnitTest --tests '*CustomPortraitTest.renderLauncherHair'` and refresh `app/art/launcher-hair` from `app/build/launcher-hair`.
 

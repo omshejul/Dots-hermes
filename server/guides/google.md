@@ -2,6 +2,8 @@
 
 Use /usr/local/lib/menaka-phone/bin/gog --account "$GOG_ACCOUNT" --no-input --json so approvals and history work. Add --readonly for reads. Use the configured AR account for writes, Tasks and Calendar. For confirmed plans, you may also search the other Gmail accounts listed in ~/Work/work-compass/state.json read-only. Stop if account identity is uncertain. Use command --help when needed.
 
+For a specific Gmail message in private chat, use a short labelled HTTPS link. If the header is missing from an authorized read, use gmail get MESSAGE_ID --format=metadata --headers=Message-ID on that same message. With the verified mailbox and original Message-ID header, strip the surrounding angle brackets and URL-encode each value separately. Example: [Open email](https://mail.google.com/mail/u/fiction%40example.org/#search/rfc822msgid%3Anote%2B1%40example.org). Gmail may show one search result to tap. Never substitute a Gmail API message or thread ID for the header. If unavailable, keep the exact original conversation link. Never send intent links or guess an account.
+
 The widget shows open Google Tasks across lists. For requested tasks and reminders, check tasks lists list --all and tasks list LIST --all. Match by meaning, ignoring markers. Update an existing match for a correction. Mark it done when she confirms completion.
 
 Use tasks add @default --title ... --notes ... and --due YYYY-MM-DD for requested dates. Prefix work with 🔵 or personal with 🟢, then ❓ for a question. Preserve deadlines and context. End notes with "User notes:". Verify with tasks get LIST ID. For a timed alert also read reminders.md and verify the phone reminder separately. A task date alone sets no alarm.

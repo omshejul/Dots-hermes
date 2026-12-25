@@ -21,6 +21,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -78,6 +79,7 @@ import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.SideEffect
@@ -133,6 +135,7 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.res.stringResource
 import app.dotshermes.R
@@ -587,7 +590,7 @@ fun ChatScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Ink.Surface)) {
+    ChatSurface {
         val readyForMotion = chatUncovered && chatLoaded && headerVisible
         val goodbye = rememberGoodbye(
             readyForMotion && activeChat == MAIN_CHAT && appearance.species == DotSpecies.Menaka &&
@@ -877,6 +880,17 @@ fun ChatScreen(
             },
             onDismiss = { roomSheetOpen = false },
         )
+    }
+}
+
+// Inline links, preview cards and the shared-links browser all use LocalUriHandler.
+@Composable
+private fun ChatSurface(content: @Composable BoxScope.() -> Unit) {
+    val context = LocalContext.current
+    val fallback = LocalUriHandler.current
+    val links = remember(context, fallback) { GmailLinks(fallback) { context.startActivity(it) } }
+    CompositionLocalProvider(LocalUriHandler provides links) {
+        Box(Modifier.fillMaxSize().background(Ink.Surface), content = content)
     }
 }
 
