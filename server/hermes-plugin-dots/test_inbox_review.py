@@ -47,7 +47,7 @@ class InboxReview(IsolatedAsyncioTestCase):
         self.model.assert_called_once()
         plan = self.model.call_args
         self.assertEqual(plan.args[2], "gpt-6.2-sol")
-        self.assertEqual((plan.kwargs["effort"], plan.kwargs["stage"]), ("low", "heartbeat"))
+        self.assertEqual((plan.kwargs["effort"], plan.kwargs["stage"]), ("high", "heartbeat"))
         self.assertTrue(plan.kwargs["tools_off"])
         self.assertEqual(json.loads(plan.args[1])["inbox"], self.inbox)
         self.assertNotIn("Duplicate summary", plan.args[1])
