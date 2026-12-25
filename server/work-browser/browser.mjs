@@ -188,7 +188,7 @@ export function controls(snapshot) {
     const match = line.match(/^\s*- '?([a-z]+)(?: "((?:[^"\\]|\\.)*)")?[^\n]*?\[ref=(e\d+)\]/)
     if (!match) continue
     const [, role, name, ref] = match
-    if (/^(button|link|textbox|searchbox|combobox|option|tab|menuitem|radio|checkbox|switch)$/.test(role)) {
+    if (/^(button|link|textbox|searchbox|combobox|listbox|spinbutton|option|tab|menuitem|radio|checkbox|switch)$/.test(role)) {
       nodes.push({ role, ref, name: (name || '').slice(0, 180) })
     }
   }
@@ -239,16 +239,23 @@ async function agent(entry, op, method, body) {
   requireThat(method === 'POST' && op === 'action' && typeof body.ref === 'string'
     && entry.refs?.has(body.ref))
   const item = page.locator('aria-ref=' + body.ref)
-  if (body.kind === 'click') {
-    await item.click()
-  } else {
-    requireThat(body.kind === 'fill' && typeof body.text === 'string' && body.text.length <= 500)
-    requireThat(await item.evaluate(el => el.tagName === 'INPUT' && ['search', 'text'].includes(el.type)
-      && !/password|username|one-time-code|cc-/i.test(el.autocomplete)))
-    await item.fill(body.text)
-  }
+  await performAction(item, body)
   await publicSite(page.url())
   return {}
+}
+
+export async function performAction(item, body) {
+  if (body.kind === 'click') return item.click()
+  requireThat(['fill', 'select'].includes(body.kind) && typeof body.text === 'string' && body.text.length <= 500)
+  requireThat(await item.evaluate((el, kind) => {
+    const hint = [el.autocomplete, el.id, el.name, el.placeholder, el.getAttribute('aria-label')].join(' ')
+    if (/password|username|one-time-code|cc-|otp\b|cvv|cvc|passcode|verification code|card number/i.test(hint)) return false
+    if (kind === 'select') return el.tagName === 'SELECT' && !el.multiple
+    return el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' &&
+      ['search', 'text', 'email', 'tel', 'url', 'number', 'date', 'time', 'datetime-local', 'month', 'week'].includes(el.type))
+  }, body.kind))
+  if (body.kind === 'select') return item.selectOption({label: body.text})
+  await item.fill(body.text)
 }
 
 export async function expire() {

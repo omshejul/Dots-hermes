@@ -70,6 +70,7 @@ class WorkBrowserTests(unittest.TestCase):
         self.assertEqual(result, "[e1] textbox\n[e2] element Go")
         self.assertEqual(self.call(["text", "T"], "/tabs/T/text?mode=raw&maxChars=8000", response={"text": "Done"}), "Done")
         self.call(["fill", "T", "e1", "query"], "/tabs/T/action", {"kind": "fill", "ref": "e1", "text": "query"})
+        self.call(["select", "T", "e3", "Blue"], "/tabs/T/action", {"kind": "select", "ref": "e3", "text": "Blue"})
         self.call(["click", "T", "e2"], "/tabs/T/action", {"kind": "click", "ref": "e2"})
         self.call(["close", "T"], "/tabs/T/close", {})
 

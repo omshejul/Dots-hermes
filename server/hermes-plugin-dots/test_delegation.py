@@ -84,6 +84,36 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertEqual((await d.work(self.r, args))["status"], "acknowledged")
         self.assertIn(url, self.command.call_args.kwargs["body"])
 
+    async def test_private_quote_beyond_excerpt(self):
+        from tempfile import TemporaryDirectory
+        from .adapter import _History, ticket_context
+        hist = self.r.hist = _History(d.Path(self.enterContext(TemporaryDirectory())) / "events.db")
+        self.addCleanup(hist._db.close)
+        url = "https://example.org/options?date=may"
+        prefix = "A" * 240
+        source = hist.add(dict(id="original", type="message", role="user",
+                               text=f"{prefix} private prose [Options]({url}) {url}&token=abc"))
+        event = hist.add(dict(id="turn-one", type="message", role="user", reply_to=source["id"],
+                              text=f"> {prefix}…\n\nCheck it again"))
+        adapter = NS(_history=hist, reminders=self.r)
+        args = dict(self.args, kind="work_browser", brief=f"Check the dates at {url}")
+        for change in (dict(room=["guest"]), dict(chat="other"), dict(hidden=True), dict(deleted=True),
+                       dict(speaker="guest"), dict(control=True), dict(internal=True), dict(turn="room-turn")):
+            if "turn" in change:
+                hist.add(dict(id="room-turn", type="message", role="user", room=["guest"]))
+            with patch.object(hist, "get", side_effect=lambda key: dict(source, **change) if key == "original" else event):
+                self.assertNotIn(url, ticket_context(adapter, event))
+                self.assertEqual((await d.work(self.r, args))["status"], "invalid")
+        context = ticket_context(adapter, event)
+        self.assertIn(url, context)
+        self.assertNotIn("private prose", context)
+        self.assertNotIn("token=abc", context)
+        self.assertEqual((await d.work(self.r, dict(args, brief=args["brief"] + "&token=abc")))["status"], "invalid")
+        self.command.assert_not_called()
+        self.command.return_value = self.receipt
+        self.assertEqual((await d.work(self.r, args))["status"], "acknowledged")
+        self.assertIn(url, self.command.call_args.kwargs["body"])
+
     async def test_markdown_retry(self):
         url = "https://example.org/Guide_(city)?lang=en"
         self.r.hist.get.return_value["text"] = f"> [Guide]({url}). [Private]({url}&token=abc)\n\nTry again"
@@ -394,3 +424,17 @@ class Delegation(IsolatedAsyncioTestCase):
             await d.ready_jobs(self.db,now)
             await d.ready_jobs(self.db,now+60)
         self.assertEqual({c.args[0] for c in inspect.call_args_list},{"0","1","2"})
+
+    async def test_only_interactive_browser_tasks_may_act(self):
+        from .place_bridge import work_request
+        args = dict(self.args, kind="browser", brief="Select blue and submit the sample form", browser_action=True)
+        self.assertEqual(work_request(args), args)
+        self.assertIsNone(work_request(dict(args, kind="inbox")))
+        self.assertIsNone(work_request(dict(args, browser_action="false")))
+        self.assertEqual(await d.dispatch(self.r, "turn", "browser", args["brief"], sequence=1,
+                                          continuation=("session", {}), browser_action=True), {"status":"invalid"})
+        self.command.return_value = self.receipt
+        await d.work(self.r, args)
+        self.assertIn("Authorized browser action", self.command.call_args.kwargs["body"])
+        d.start("job", "work_browser", args["brief"])
+        self.assertIn("No external changes", self.command.call_args.kwargs["body"])

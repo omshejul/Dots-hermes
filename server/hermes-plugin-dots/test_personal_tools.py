@@ -53,7 +53,8 @@ class PersonalToolsTest(unittest.TestCase):
         self.assertIn("owner_turn", registered["private_notes"].inputSchema["required"])
         self.assertTrue(registered["read_maps_link"].annotations.readOnlyHint)
         self.assertEqual(set(registered["delegate_work"].inputSchema["properties"]),
-                         {"owner_turn", "kind", "brief", "job", "update"})
+                         {"owner_turn", "kind", "brief", "job", "update", "browser_action"})
+        self.assertIs(registered["delegate_work"].inputSchema["properties"]["browser_action"]["default"], False)
         self.assertIn("work_browser", registered["delegate_work"].inputSchema["properties"]["kind"]["enum"])
 
     def test_private_cross_channel_search_excludes_other_people_and_rooms(self):
@@ -124,6 +125,10 @@ class PersonalToolsTest(unittest.TestCase):
                 tools.delegate_work(turn, kind, brief="Find the booking", update=note)
                 request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind=kind,
                                                 update=note, brief="Find the booking", job=""))
+            for kind in ("browser", "work_browser"):
+                tools.delegate_work(turn, kind, brief="Choose blue", browser_action=True)
+                request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind=kind,
+                                                brief="Choose blue", job="", browser_action=True))
             tools.delegate_work(turn, "research", brief="Compare jobs", update="I’ll check job listings.")
             request.assert_called_with(dict(tool="delegate_work", owner_turn=turn, kind="research",
                                             update="", brief="Compare jobs", job=""))

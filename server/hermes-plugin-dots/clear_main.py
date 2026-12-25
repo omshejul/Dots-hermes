@@ -218,8 +218,12 @@ def _unquote(db, found, owner):
         whole = re.compile(r'(?:(?<![^\n"])|(?<=\\n))(?:' + "|".join(map(re.escape, sorted(swaps, key=len, reverse=True)))
                            + r')(?=["\n]|\\n|$)')
 
+        # ticket_context places the recovered URLs immediately after the owner turn.
+        quoted = re.compile(r'(' + re.escape('{"owner_turn": ' + json.dumps(event["id"])) +
+                            r'), "quoted_page_links_for_reference_only": \["[^"]*"(?:, "[^"]*")*\]')
+
         def change(value):
-            return value and whole.sub(lambda match: swaps[match[0]], value)
+            return value and quoted.sub(r"\1", whole.sub(lambda match: swaps[match[0]], value))
 
         own = _own(event, owner)
         requests = set(own)

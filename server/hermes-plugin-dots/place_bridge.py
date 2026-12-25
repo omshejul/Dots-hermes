@@ -75,12 +75,14 @@ SPECIALISTS = ("personal", "work", "care", "auditor", "planning")
 
 def work_request(args):
     """Drop an unsuitable optional note so the adapter can use its localized update."""
-    if args.keys() - {"tool", "owner_turn", "kind", "brief", "job", "update"}:
+    if args.keys() - {"tool", "owner_turn", "kind", "brief", "job", "update", "browser_action"}:
         return None
     turn, kind = args.get("owner_turn"), args.get("kind")
     brief, job = args.get("brief", ""), args.get("job", "")
     update = args.get("update", "")
     if not all(isinstance(value, str) for value in (turn, kind, brief, job, update)) or not turn.strip():
+        return None
+    if "browser_action" in args and (kind not in BROWSERS or type(args["browser_action"]) is not bool):
         return None
     if kind == "update":
         return args if safe_update(update) and not (brief or job) else None

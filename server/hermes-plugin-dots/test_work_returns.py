@@ -128,7 +128,7 @@ class WorkReturns(IsolatedAsyncioTestCase):
             self.assertNotIn("browser was unavailable", str(scope.call_args))
             self.assertIn("soil title", str(veto.call_args))
             self.start.assert_called_once()
-            self.assertEqual(self.start.call_args.args[1:], ("work_browser", brief))
+            self.assertEqual(self.start.call_args.args[1:], ("work_browser", brief, False))
             self.a._live_browser.start.assert_called_once()
             self.a._working.assert_not_awaited()
             self.assertEqual(self.db.execute("SELECT count(*) FROM preparations").fetchone(),(1,))
@@ -409,7 +409,7 @@ Booking reference | sample
         self.a._turns["owner"] = self.turn
         await d.work(self.r, self.args)
         self.a._turns.clear()
-        self.start.assert_called_once_with(job, "review", self.args["brief"])
+        self.start.assert_called_once_with(job, "review", self.args["brief"], False)
         self.a._working.assert_awaited_once()
         self.assertEqual(await d.ready_jobs(self.db, self.now), {})
         self.inspect.assert_not_called()
@@ -734,3 +734,14 @@ Booking reference | sample
         await d.return_one(self.r)
         self.assertEqual(len(self.results()), 1)
         self.handle.assert_awaited_once()
+
+    async def test_uncertain_action_returns_for_investigation_not_replay(self):
+        self.hist.update(self.turn, text="Choose blue and submit the sample form")
+        self.args.update(kind="work_browser", brief="Choose blue and submit the sample form", browser_action=True)
+        await self.request_work()
+        self.assertIs(self.start.call_args.args[-1], True)
+        self.inspect.return_value = ("ready", "Submission uncertain after timeout")
+        await d.return_one(self.r)
+        for text in ("Submission uncertain", "Never repeat a write", "technical_consult", "Check status by id"):
+            self.assertIn(text, self.event.text)
+        self.start.assert_called_once()

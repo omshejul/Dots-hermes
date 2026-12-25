@@ -1153,7 +1153,12 @@ def ticket_context(adapter, event):
              and not any(m.get(k) for k in ("room", "speaker", "control"))]
     refs = [dict(id=m["id"], mime=m["mime"], ts=m["ts"], quoted=m["id"] == event.get("reply_to"))
             for m in files if m in files[-10:] or m["id"] == event.get("reply_to")]
-    context = dict(owner_turn=event["id"], chat_files_oldest_first=refs)
+    context = dict(owner_turn=event["id"])
+    if event.get("reply_to"):
+        from .delegation import quoted_pages
+        if links := quoted_pages(adapter._history, event):
+            context["quoted_page_links_for_reference_only"] = links
+    context["chat_files_oldest_first"] = refs
     if recap := _call_recap(adapter, recent):
         context["previous_call"] = recap
     # Warm Codex threads resume without reloading the Hermes transcript. Ground the

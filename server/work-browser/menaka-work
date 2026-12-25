@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlsplit
 
 USAGE = ("Usage: menaka-work open|public-open|vps-open https://... [--job JOB] [--desktop] | snapshot TAB | text TAB | "
-         "click TAB REF | fill TAB REF 'nonsecret search' | desktop TAB | mobile TAB | close TAB")
+         "click TAB REF | fill TAB REF 'nonsecret text' | select TAB REF 'option label' | desktop TAB | mobile TAB | close TAB")
 SOCKET = Path.home() / ".config/menaka-work/browser.sock"
 TAB = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 
@@ -95,9 +95,9 @@ def main(args):
     elif cmd == "close" and not extra:
         request(path + "close", {})
         return "OK"
-    elif len(extra) == {"click": 1, "fill": 2}.get(cmd) and re.fullmatch(r"e[0-9]+", extra[0]):
+    elif len(extra) == {"click": 1, "fill": 2, "select": 2}.get(cmd) and re.fullmatch(r"e[0-9]+", extra[0]):
         payload = {"kind": cmd, "ref": extra[0]}
-        if cmd == "fill":
+        if cmd in ("fill", "select"):
             payload["text"] = extra[1]
         request(path + "action", payload)
         return "OK"

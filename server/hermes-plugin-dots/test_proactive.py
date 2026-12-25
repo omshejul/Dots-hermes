@@ -303,7 +303,7 @@ class Plans(IsolatedAsyncioTestCase):
             launch.assert_called_once()
             brief.assert_called_once_with(self.home, "I have a project management interview this weekend")
             job = launch.call_args.args[0]
-            self.assertEqual(launch.call_args.args[1:], ("research",request["brief"]))
+            self.assertEqual(launch.call_args.args[1:], ("research",request["brief"],False))
             self.assertFalse(i.drafts(self.db,self.now))
             self.assertNotIn(job, DotsAdapter._channel_prompt(self.a, "owner"))
             self.now += 600

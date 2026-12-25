@@ -260,6 +260,24 @@ class TechnicalRepairs(unittest.TestCase):
         self.assertEqual(json.loads(self.sent[0].split("\n\n")[-1]), brief)
         self.assertNotIn(text.encode(), (self.root / "repairs.db").read_bytes())
 
+    def test_first_consult_can_reproduce_and_recheck_without_prior_proof(self):
+        brief = dict(CONSULT, context="Synthetic page lookup loses its link after 240 characters.")
+        first = self.consult_and_read(brief)
+        self.assertIn("On the first consult", self.sent[0])
+        self.assertIn("reproduce independently with synthetic data", self.sent[0])
+        self.assertNotIn("Only for verified_defect", self.sent[0])
+        follow = dict(action="follow_up", id=first["id"], outcome="still_failing",
+                      context="Synthetic link at character 241 still missing.")
+        for invalid in (" ", "x" * 501, "password: fictional", "user@example.invalid"):
+            self.assertEqual(broker.handle(dict(follow, context=invalid)), {"status": "invalid"})
+        second = self.consult_and_read(follow)
+        self.assertEqual(second["status"], "answered")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(broker.handle(follow), second)
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(json.loads(self.sent[-1].split("\n\n")[-1]), follow)
+        self.assertNotIn(follow["context"].encode(), broker.DB.read_bytes())
+
     def test_consult_then_follow_up_and_no_replay(self):
         first = self.consult_and_read(CONSULT)
         self.assertEqual(first["advice"], ADVICE)

@@ -216,7 +216,8 @@ def _forget(home, store, db, runner, src, other):
     row("assistant", "Fig answer")
     quote = [event("quote", "user", "> Quince answer\n\nThanks, noted", reply_to=ids["plum_reply"]),
              event("quote_reply", "agent", "Welcome", turn=ids["quote"])]
-    row("user", "Private references. {}\n\n> Quince answer\n\nThanks, noted", "quote")
+    row("user", 'Private references. {"owner_turn": "' + ids["quote"] +
+        '", "quoted_page_links_for_reference_only": ["https://example.org/Quince"]}\n\n> Quince answer\n\nThanks, noted', "quote")
     row("assistant", "Welcome")
 
     # Hermes copies carried rows when it compacts. Both copies count.
@@ -383,7 +384,7 @@ def _forget(home, store, db, runner, src, other):
     assert len(left) == len(before) - 2 * 5 - 2
     loaded = [m["content"] for m in store.load_transcript(sid)]
     assert loaded[:3] == ["Earlier summary", "Pear question", "Pear answer\nBell notice"] and loaded[4:] == [
-        "Fig answer", "Private references. {}\n\nThanks, noted", "Welcome"], loaded
+        "Fig answer", 'Private references. {"owner_turn": "' + ids["quote"] + '"}\n\nThanks, noted', "Welcome"], loaded
     assert db.sessions.get(sid).message_count == 8
     assert hist.get(ids["quote"])["text"] == "Thanks, noted" and "reply_to" not in hist.get(ids["quote"])
     hits = db.search.search_messages("Quince")
