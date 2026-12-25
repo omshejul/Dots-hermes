@@ -143,6 +143,8 @@ import app.dotshermes.ui.calendarDate
 import app.dotshermes.ui.dayLabel
 import app.dotshermes.ui.rememberToday
 import app.dotshermes.data.model.ChatMessage
+import app.dotshermes.data.model.MessageContent
+import app.dotshermes.push.DueReminder
 import app.dotshermes.data.model.Sender
 import app.dotshermes.data.model.SubDot
 import app.dotshermes.ui.dot.DotSpecies
@@ -171,6 +173,14 @@ class VoiceControls(
     val onToggle: (messageId: String) -> Unit,
     val onSeek: (messageId: String, fraction: Float) -> Unit,
 )
+
+// Open the notification's screen directly. History must never schedule or redeliver an alert.
+private fun ChatMessage.reminderFor(agent: String?): DueReminder? {
+    val checkin = reminderCheckin ?: return null
+    val body = (content as? MessageContent.Text)?.text ?: return null
+    if (agent == null || remoteId.isNullOrBlank() || body.isBlank()) return null
+    return DueReminder(remoteId, body, agent, at = sentAt.toEpochMilli(), checkin = checkin)
+}
 
 /** La conversation unique avec l'agent. */
 @Composable
@@ -227,6 +237,10 @@ fun ChatScreen(
     var menu by remember(agent, activeChat) { mutableStateOf<MessageTarget?>(null) }
     var followUp by remember(agent, activeChat) { mutableStateOf<Pair<ChatMessage, FollowUp>?>(null) }
     val repo = remember(agent, connection?.demo) { agent?.takeUnless { connection?.demo == true }?.let(AppContainer.agents::repo) }
+    val reminderAgent = agent?.takeIf {
+        activeChat == MAIN_CHAT && state.room.isEmpty() && connection?.demo != true &&
+            AppContainer.agents.store.get(it)?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL
+    }
     val receipts = repo?.receipts
     val nav = remember(repo, activeChat) { ChatNavigation(receipts, activeChat) }
     LaunchedEffect(nav) { receipts?.hidden?.collect { nav.refresh() } }
@@ -633,6 +647,9 @@ fun ChatScreen(
                                 MessageRow(
                                     headerHeightPx = headerHeightPx,
                                     row = row,
+                                    onOpenReminder = row.message.reminderFor(reminderAgent)?.let { item ->
+                                        { tick(); context.startActivity(item.intent(context)) }
+                                    },
                                     recovery = { agent?.let { DeliveryRecovery(row.message, it, activeChat) } },
                                     onMenu = {
                                         if (menu == null) tick()

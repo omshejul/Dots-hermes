@@ -345,10 +345,13 @@ internal object GatewayProtocol {
             )
             else -> return null
         }
+        val kind = if (content is MessageContent.Text && content.isFinal) reminderKind(event) else null
         return ChatMessage(
             id = id, remoteId = id, sender = sender, content = content, sentAt = sentAt,
             reactions = reactions(event),
-            reminderKind = if (content is MessageContent.Text && content.isFinal) reminderKind(event) else null,
+            reminderKind = kind,
+            reminderCheckin = if (kind == ReminderKind.Reminder && !event.optBoolean("reminder_group"))
+                (event.opt("checkin") as? String).orEmpty().takeUnless { it == "voice_call" } else null,
             delivery = if (sender == Sender.User && !event.optBoolean("read")) Delivery.Sent else Delivery.Read,
             turn = event.optString("turn").takeIf { !event.isNull("turn") && it.isNotEmpty() },
             seq = event.optLong("seq", 0).takeIf { it > 0 },

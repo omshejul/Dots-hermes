@@ -147,6 +147,7 @@ internal fun MessageRow(
     recovery: @Composable () -> Unit = {},
     previews: app.dotshermes.data.gateway.LinkPreviews? = null,
     avoidJump: Boolean = false,
+    onOpenReminder: (() -> Unit)? = null,
 ) {
     val message = row.message
     val fromUser = message.sender == Sender.User
@@ -262,7 +263,7 @@ internal fun MessageRow(
             speakerLook?.let { SpeakerHeader(it) }
             when (val content = message.content) {
                 is MessageContent.Text -> TextBubble(headerHeightPx, message, content.text, time, fromUser,
-                    row.groupedWithPrev, row.groupedWithNext, onReact, onMenu, footer, excerpt, previews, avoidJump)
+                    row.groupedWithPrev, row.groupedWithNext, onReact, onMenu, footer, excerpt, previews, avoidJump, onOpenReminder)
                 is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Action -> Unit // Has its own row, without message gestures.
@@ -359,6 +360,7 @@ private fun TextBubble(
     excerpt: (@Composable () -> Unit)?,
     previews: app.dotshermes.data.gateway.LinkPreviews?,
     avoidJump: Boolean,
+    onOpenReminder: (() -> Unit)?,
 ) {
     val palette = LocalDotPalette.current
 
@@ -423,7 +425,7 @@ private fun TextBubble(
                     else Modifier.bubbleSurface(shape, if (fromUser) palette.base else Ink.AgentBubble, fromUser))
                 .onGloballyPositioned { bounds = it.boundsInRoot() }
                 .combinedClickable(
-                    onClick = ::openMenu,
+                    onClick = onOpenReminder ?: ::openMenu,
                     onLongClick = ::openMenu,
                     onDoubleClick = { onReact("❤️") },
                 )

@@ -21,6 +21,11 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createComposeRule
 import app.dotshermes.data.AgentLink
+import app.dotshermes.data.gateway.GatewayProtocol
+import app.dotshermes.push.ReminderActivity
+import app.dotshermes.push.dueReminder
+import org.json.JSONObject
+import org.robolectric.Shadows.shadowOf
 import app.dotshermes.places.LocatorControls
 import app.dotshermes.push.ChatSound
 import app.dotshermes.push.DueReminder
@@ -53,6 +58,44 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ZenRenderTest {
     @get:Rule val rule = createComposeRule()
+    @Test fun reminderCardReopensTheOriginalCheckinOnlyOnTap() {
+        val app = RuntimeEnvironment.getApplication()
+        AppContainer.init(app)
+        val agent = "garden-test"
+        AppContainer.agents.store.upsert(AgentLink(agent, BuildConfig.DEFAULT_GATEWAY_URL, "test"))
+        AppContainer.agents.select(agent)
+        val checkin = """{"question":"Finished watering?","options":["Yes","Later"]}"""
+        val body = "Reminder: Water the basil\nFinished watering?"
+        val event = JSONObject().put("type", "message").put("id", "garden-1").put("role", "agent")
+            .put("ts", 123456789L).put("text", body).put("reminder", true).put("checkin", checkin)
+        val message = requireNotNull(GatewayProtocol.toMessage(event))
+        val rows = buildChatRows(listOf(message), AgentActivity.Idle)
+        rule.setContent {
+            DotsTheme(DotAppearance().palette) {
+                ChatScreen(ChatUiState(rows = rows, messageCount = 1), ConnectionState.Connected("test", 31),
+                    DotAppearance(), { error("Opening a reminder cannot send") },
+                    {_,_->}, {_,_->}, {_,_->}, {}, VoiceControls(mutableStateOf(null),Playback(),{true},{},{},{},{_,_->}))
+            }
+        }
+        rule.waitForIdle()
+        Assert.assertNull(shadowOf(app).nextStartedActivity)
+        val card = rule.onNodeWithText("Water the basil", substring = true)
+        card.performTouchInput { longClick() }
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithText("Copy").assertIsDisplayed()
+        Assert.assertNull(shadowOf(app).nextStartedActivity)
+        rule.onNodeWithText("Copy").performClick()
+        rule.mainClock.advanceTimeBy(600)
+        card.performTouchInput { click() }
+        rule.mainClock.advanceTimeBy(600)
+        rule.waitForIdle()
+        val intent = checkNotNull(shadowOf(app).nextStartedActivity) { "A tap should open the reminder screen" }
+        Assert.assertEquals(ReminderActivity::class.java.name, intent.component?.className)
+        Assert.assertEquals(DueReminder("garden-1", body, agent, at = 123456789L, checkin = checkin), intent.dueReminder())
+        Assert.assertNull(shadowOf(app).nextStartedActivity)
+        rule.onNodeWithText("Copy").assertDoesNotExist()
+    }
+
     @Test fun reminderCardsInLightChat() = reminderCards(false)
 
     @Test @Config(qualifiers="w320dp-h650dp-mdpi")

@@ -52,12 +52,16 @@ class LocalChatTest {
     @Test fun onlyDeliveredRemindersAndAlarmsGetCardsAcrossReplayAndRestart() {
         fun agent(seq: Int) = row(seq).put("role", "agent").put("final", true)
             .put("text", "Reminder: Water the basil").put("reminder", true)
-        val due = agent(1).put("checkin", "")
+        val checkin = """{"question":"Finished watering?","options":["Yes","Later"]}"""
+        val due = agent(1).put("checkin", checkin)
         val alarm = agent(2).put("urgent", true)
         val place = agent(3).put("id", "place-test").put("checkin", "").put("title", "Water the basil")
         val live = agent(1).put("reminder_group", false)
         val expected = listOf(ReminderKind.Reminder, ReminderKind.Alarm, ReminderKind.Reminder)
         assertEquals(ReminderKind.Reminder, GatewayProtocol.toMessage(live)?.reminderKind)
+        assertEquals("", GatewayProtocol.toMessage(live)?.reminderCheckin)
+        assertNull(GatewayProtocol.toMessage(agent(6).put("checkin", "voice_call"))?.reminderCheckin)
+        assertNull(GatewayProtocol.toMessage(agent(7).put("reminder_group", true))?.reminderCheckin)
         val one = db()
         try {
             val disk = LocalChat(one, "main", link)
@@ -69,6 +73,7 @@ class LocalChatTest {
             val restored = LocalChat(two, "main", link).page(MAIN_CHAT).rows("events")
             val messages = GatewayProtocol.toMessages(restored)
             assertEquals(expected, messages.map { it.reminderKind })
+            assertEquals(listOf(checkin, null, ""), messages.map { it.reminderCheckin })
             assertEquals(MessageContent.Text("Reminder: Water the basil"), messages.first().content)
         } finally { two.close() }
         assertNull(GatewayProtocol.toMessage(agent(4))?.reminderKind)
