@@ -38,7 +38,7 @@ internal class GuideOverlay(
     private var expanded = false
     private var head: GuideHead? = null
     private var ink: View? = null
-    private var label: View? = null
+    private var label: CaptionWindow? = null
 
     // The capture worker samples only the other app, ignoring our own moving lines.
     @Volatile var mask = Region()
@@ -79,6 +79,7 @@ internal class GuideOverlay(
 
     private fun place(view: View, bounds: Rect, drawing: Boolean = false) {
         val params = guideWindow(context, bounds, drawing)
+        if (view is CaptionWindow) params.flags = params.flags or LayoutParams.FLAG_SECURE
         if (view in shown) wm.updateViewLayout(view, params) else {
             wm.addView(view, params)
             shown.add(view)
@@ -124,26 +125,23 @@ internal class GuideOverlay(
         }
         val h = step
         val space = min(dp(288), area.width() - size - dp(7))
-        remove(label)
-        label = null
         val above = target == null || area.bottom <= target.top
         val cap = if ((status.isNotEmpty() || h != null && captions) && space >= dp(104)) {
             GuideCaption(context, h.takeIf { captions }, expanded, status) {
                 expanded = !expanded
                 show(step, this.captions)
             }.also {
-                label = it
                 it.measure(View.MeasureSpec.makeMeasureSpec(space, View.MeasureSpec.AT_MOST),
                     View.MeasureSpec.makeMeasureSpec(minOf(dp(168), area.height()), View.MeasureSpec.AT_MOST))
             }
         } else null
         val height = max(size, cap?.measuredHeight ?: 0)
         val top = when {
-            target == null -> area.top + (area.height() - height) / 4
+            target == null -> area.top + (area.height() - size) / 4
             above -> area.bottom - height
             else -> area.top
         }
-        val headTop = top + if (above) height - size else 0
+        val headTop = top + if (above && target != null) height - size else 0
         val face = Rect(area.right - size, headTop, area.right, headTop + size)
         mark(face)
         remove(ink)
@@ -160,12 +158,30 @@ internal class GuideOverlay(
         place(portrait, face)
         if (cap != null) {
             val right = face.left - dp(7)
-            val y = top + (height - cap.measuredHeight) / 2
+            val y = if (target == null) (face.centerY() - cap.measuredHeight / 2)
+                .coerceIn(area.top, area.bottom - cap.measuredHeight) else top + (height - cap.measuredHeight) / 2
             val rect = Rect(right - cap.measuredWidth, y, right, y + cap.measuredHeight)
-            mark(rect)
-            place(cap, rect, drawing = h == null || !captions)
+            val window = label ?: CaptionWindow(context).also { label = it }
+            var initial = true
+            window.replace(cap, rect, area) { box ->
+                if (window === label) {
+                    val covered = Region(nextMask)
+                    covered.op(Rect(box).apply { inset(-dp(4), -dp(4)) }, Region.Op.UNION)
+                    mask = covered
+                    try {
+                        place(window, box, drawing = h == null || !captions)
+                    } catch (error: RuntimeException) {
+                        if (initial) throw error
+                        hide()
+                    }
+                }
+            }
+            initial = false
+        } else {
+            remove(label)
+            label = null
+            mask = nextMask
         }
-        mask = nextMask
     }
 }
 

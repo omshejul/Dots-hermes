@@ -30,9 +30,10 @@ class GuideOverlayTest {
         val overlay = GuideOverlay(host.get(), DotAppearance()) { returned = true }
         val hint = GuideHint("Tap Settings", "Use the highlighted button.", RectF(.1f, .7f, .76f, .8f))
         fun windows() = WindowInspector.getGlobalWindowViews().filter {
-            it is GuideCaption || it is GuideInk || it is GuideHead
+            it is CaptionWindow || it is GuideInk || it is GuideHead
         }
-        fun caption() = windows().filterIsInstance<GuideCaption>().single().getChildAt(0) as TextView
+        fun window() = windows().filterIsInstance<CaptionWindow>().single()
+        fun caption() = window().current!!.getChildAt(0) as TextView
         try {
             ShadowSettings.setCanDrawOverlays(false)
             assertFalse(overlay.show(hint, true))
@@ -41,13 +42,15 @@ class GuideOverlayTest {
             assertEquals(3, windows().size)
             assertFalse(overlay.mask.isEmpty)
             assertEquals(2, caption().maxLines)
+            val initial = window()
             caption().performClick()
+            assertSame(initial, window())
             assertEquals(Int.MAX_VALUE, caption().maxLines)
             assertTrue(overlay.show(hint.copy(title = "Tap Display"), true))
             assertEquals(2, caption().maxLines)
             assertTrue(overlay.show(hint, false))
             assertEquals(2, windows().size)
-            assertTrue(windows().none { it is GuideCaption })
+            assertTrue(windows().none { it is CaptionWindow })
             assertTrue(overlay.show(hint, false, "Screen visible"))
             assertEquals("Screen visible", caption().text.toString())
             assertTrue(overlay.show(null, false, "Open the shared app"))
@@ -58,6 +61,40 @@ class GuideOverlayTest {
             assertFalse(overlay.show(null, false))
             assertTrue(overlay.mask.isEmpty)
             assertTrue(windows().isEmpty())
+        } finally {
+            overlay.hide()
+            ShadowSettings.setCanDrawOverlays(false)
+            host.pause().stop().destroy()
+        }
+    }
+
+    @Test fun rapidChangesKeepOneWindowAndSettleAtTheLatestTextSize() {
+        val host = Robolectric.buildActivity(Activity::class.java).setup()
+        val overlay = GuideOverlay(host.get(), DotAppearance()) {}
+        fun window() = WindowInspector.getGlobalWindowViews().filterIsInstance<CaptionWindow>().single()
+        try {
+            ShadowSettings.setCanDrawOverlays(true)
+            assertTrue(overlay.show(null, false, "Ready"))
+            val shell = window()
+            val first = Rect(shell.visibleBox)
+            val long = "Open the menu at the top right and choose Settings"
+            assertTrue(overlay.show(null, false, long))
+            assertSame(shell, window())
+            assertEquals(first.right, shell.visibleBox.right)
+            assertTrue(shell.childCount <= 2)
+            assertTrue(overlay.show(null, false, "Reading screen…"))
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofSeconds(1))
+            assertSame(shell, window())
+            assertEquals(1, shell.childCount)
+            assertEquals("Reading screen…", shell.current!!.captionText.toString())
+            assertTrue(shell.visibleBox.width() > first.width())
+            assertEquals(first.right, shell.visibleBox.right)
+            assertTrue(overlay.show(null, false, long))
+            overlay.hide()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofSeconds(1))
+            assertTrue(WindowInspector.getGlobalWindowViews().none { it is CaptionWindow })
         } finally {
             overlay.hide()
             ShadowSettings.setCanDrawOverlays(false)

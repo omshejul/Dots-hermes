@@ -8,12 +8,15 @@ import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.TextPaint
 import android.text.TextUtils
+import android.text.style.CharacterStyle
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.View
+import android.view.animation.LinearInterpolator
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
@@ -54,9 +57,68 @@ internal class GuideHead(context: Context, look: DotAppearance, side: Int) : Vie
     }
 }
 
+// Lay out and announce the full string once. Only drawing opacity changes during the reveal.
+internal class CaptionWords(text: SpannableStringBuilder) {
+    private val words = Regex("\\S+").findAll(text).map { it.range }.toList()
+    private var first = words.size
+    private var stagger = 0f
+    var elapsed = 0f
+
+    init {
+        words.forEachIndexed { index, range ->
+            text.setSpan(object : CharacterStyle() {
+                override fun updateDrawState(paint: TextPaint) {
+                    if (index < first) return
+                    val fraction = ((elapsed - (index - first) * stagger) / 130f).coerceIn(0f, 1f)
+                    paint.alpha = (paint.alpha * fraction).roundToInt()
+                }
+            }, range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
+    fun begin(text: CharSequence, previous: CharSequence?): Long {
+        val old = previous?.toString().orEmpty()
+        val common = text.toString().commonPrefixWith(old).length
+        val prefix = if (old.getOrNull(common)?.isWhitespace() == false) common - 1 else common
+        first = words.count { it.last < prefix }
+        val count = words.size - first
+        if (count == 0) return 0
+        elapsed = 0f
+        stagger = if (count < 4) 0f else minOf(36f, 450f / (count - 1))
+        return 130L + ((count - 1) * stagger).roundToInt()
+    }
+}
+
 internal class GuideCaption(
     context: Context, hint: GuideHint?, expanded: Boolean, status: String = "", toggle: () -> Unit,
 ) : ScrollView(context) {
+    private lateinit var words: CaptionWords
+    private var animator: ValueAnimator? = null
+    val captionText: CharSequence get() = (getChildAt(0) as TextView).text
+
+    fun reveal(previous: CharSequence?) {
+        animator?.end()
+        if (!ValueAnimator.areAnimatorsEnabled()) return
+        val length = words.begin(captionText, previous)
+        if (length == 0L) return
+        animator = ValueAnimator.ofFloat(0f, length.toFloat()).apply {
+            duration = length
+            startDelay = if (previous.isNullOrEmpty()) 0L else 45L
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                words.elapsed = it.animatedValue as Float
+                getChildAt(0).invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        animator?.end()
+        animator = null
+        super.onDetachedFromWindow()
+    }
+
     init {
         val d = resources.displayMetrics.density
         fun dp(x: Int) = (x * d).roundToInt()
@@ -104,7 +166,7 @@ internal class GuideCaption(
                     setSpan(ForegroundColorSpan(0xFFDEEDFF.toInt()), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     setSpan(RelativeSizeSpan(.93f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
-            }
+            }.also { words = CaptionWords(it) }
             if (hint != null) setOnClickListener { toggle() }
         }
         background = GradientDrawable().apply {
