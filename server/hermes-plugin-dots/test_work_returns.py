@@ -265,6 +265,53 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.assertEqual(event["reply_to"], self.turn)
         self.assertNotIn("Jaipur", self.a._notify.call_args.args[2])
 
+    async def test_recovered_place_card_keeps_facts_without_phone_rows(self):
+        self.args.update(kind="research", brief="Find open pottery studios")
+        await self.request_work()
+        self.inspect.return_value = ("failed", "")
+        await d.return_one(self.r)
+        await self.finish("""Two studios are open.
+
+~~~menaka-index
+Clay workshops
+Copper Kiln | East square | Open until 5
+Call | 20255 50123
+Blue Wheel | South street
+Phone | +1 (202) 555-0148
+Hours | Saturday until 6
+~~~
+
+Source: Maps""")
+        event, = self.results()
+        for part in ("Two studios", "html-preview", "Copper Kiln", "Blue Wheel", "Saturday until 6", "Source: Maps"):
+            self.assertIn(part, event["text"])
+        for part in ("20255", "50123", "0148", "Call", "Phone"):
+            self.assertNotIn(part, event["text"])
+        self.assertEqual(self.state(), "answered")
+        self.assertEqual(event["reply_to"], self.turn)
+        self.a._notify.assert_called_once()
+
+    def test_only_standalone_phone_rows_in_mixed_indexes_are_omitted(self):
+        for body in ("Call | 20255 50123", "Call | 20255 50123 | private note", "Phone | 6"):
+            card = f"~~~menaka-index\nList\n{body}\n~~~"
+            self.assertEqual(d._without_phone_rows(card), card)
+        card = "~~~menaka-index\nList\nCall | 0202 555 0199\nHours | Until 6\n~~~"
+        self.assertEqual(d._without_phone_rows(card), "~~~menaka-index\nList\nHours | Until 6\n~~~")
+        self.assertEqual(d._finding("research", "Call | 20255 50123"), ("failed", ""))
+
+    async def test_phone_row_does_not_clear_other_privacy_checks(self):
+        await self.request_work()
+        await d.return_one(self.r)
+        await self.finish("""~~~menaka-index
+Clay workshops
+Call | 20255 50123
+Booking reference | sample
+~~~""")
+        event, = self.results()
+        self.assertIn("can’t share", event["text"])
+        self.assertNotIn("50123", event["text"])
+        self.assertNotIn("sample", event["text"])
+
     async def test_card_does_not_bypass_work_privacy(self):
         from .test_visual_cards import PLAN
         await self.request_work()

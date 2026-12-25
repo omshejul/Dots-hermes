@@ -93,7 +93,7 @@ State freshness or coverage gaps. Check replies and changes.
 Filter locally before printing. Return short source cues, dates and useful facts, no message bodies,
 addresses, IDs, booking codes, private URLs or attachments. Menaka retrieves originals herself.""",
     "research": """Compare credible public search results without operating a browser. Give the publication name, title,
-date if available and useful facts. Flag uncertainty and omit URLs.
+date if available and useful facts. Flag uncertainty. Omit URLs and phone numbers.
 Keep personal details out of public queries.""",
     "browser": """Use public search if needed. Verify page-specific claims in an isolated tab:
 ~/.local/bin/menaka-work vps-open https://… --job {job} on the server or
@@ -728,6 +728,20 @@ def _current(r, turn, session):
         return event
 
 
+def _without_phone_rows(text):
+    """Drop standalone contact rows in an index, then check the entire remaining reply."""
+    card = re.search(r"(?im)^ {0,3}~~~menaka-index\b[^\n]*\n(.+?)\n {0,3}~~~[ \t]*$", text, re.S)
+    if not card:
+        return text
+    lines = card[1].split("\n")
+    phone = re.compile(r"(?i) *(?:call|phone|tel|contact)(?: number)? *\| *\+?(?:[ ().-]*\d){10,15}[ ().-]*")
+    kept = [line for line in lines if not phone.fullmatch(line)]
+    # A contact-only card would have no useful rows left.
+    if len(kept) == len(lines) or not any("|" in line for line in kept[1:]):
+        return text
+    return text[:card.start(1)] + "\n".join(kept) + text[card.end(1):]
+
+
 @dataclass(frozen=True)
 class WorkReturn:
     """One private continuation, owned by the adapter until Hermes finishes its turn."""
@@ -771,6 +785,8 @@ class WorkReturn:
         # Keep the answer and source names without turning links into phone previews.
         text = re.sub(r"(?i)\[([^\]\n]+)\]\(https?://[^)\s]+\)", r"\1", text)
         text = re.sub(r"(?i)(?:https?://|www\.)\S+", "", text).strip()
+        if len(text) <= 4000:
+            text = _without_phone_rows(text)
         if (not text or len(text) > 4000 or private_text(text) or "://" in text
                 or not printable(text) or re.search(
                     r"\b(?:T3|GPT[- ]?6|Luna|MCP|sub-?agents?|delegate_work|background worker)\b|\[(?:WORKING|SKIP)\]",
@@ -869,7 +885,7 @@ owner_turn. After it reports presented, return [SKIP]. No external actions, dele
 or progress updates. Use the matching three-tilde card in plans.md whenever it helps her scan or
 share details. Choose Compact Index for everyday lists and Postcard for special occasions. Respect
 her requested format. Short answers and specific gaps can be plain text. Cite sources by name.
-Omit links, private codes and internal details.
+Omit links, phone numbers, private codes and internal details. Keep useful place names, hours and travel times.
 """
     if resumed:
         instruction += """This was a quiet continuation. Reply only for a useful verified development.

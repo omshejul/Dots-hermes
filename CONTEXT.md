@@ -28,6 +28,8 @@ In chat, [MessageBubbles.kt](app/src/main/kotlin/app/dotshermes/ui/chat/MessageB
 The Android change-request pill reads the latest recorded stage for its own receipt. For an app change with a support reference, pass only the trusted header’s 64 lowercase hex characters on stdin to `python3 -I -B server/hermes-plugin-dots/messaging_diagnostics.py STAGE` from the project root. Keep the reference out of Git and logs.
 Record `reviewing`, `working`, `testing` and `publishing` as those stages start. Use `released` only after verifying the live result, `blocked` for a hold or `closed` for a final decision without a release. The receipt alone means received. Check with `SupportTest` and `test_messaging_diagnostics`.
 
+For automatic lookup replies, [WorkReturn.deliver](server/hermes-plugin-dots/delegation.py) omits standalone phone rows from mixed index cards before checking the remaining text for private data. Verify with `test_work_returns`.
+
 ## Record the decision
 
 For each change, including instructions, capture the observed problem, the choice and its tradeoff, the changed paths or functions, and a check with its outcome and remaining limits. Put the reusable explanation in the commit body or linked design note. Include a fictional before and after example when behavior changes. Keep private data out of Git.
