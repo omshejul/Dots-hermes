@@ -3,6 +3,7 @@ package app.dotshermes.voice
 import android.app.Activity
 import android.app.Application
 import android.graphics.*
+import android.view.MotionEvent
 import android.view.View
 import android.view.inspector.WindowInspector
 import android.view.WindowManager.LayoutParams
@@ -23,6 +24,49 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class GuideOverlayTest {
     private val context get() = RuntimeEnvironment.getApplication()
+
+    @Test fun dragDocksAndSurvivesUpdatesWithoutReturningToCall() {
+        val host = Robolectric.buildActivity(Activity::class.java).setup()
+        var taps = 0
+        val overlay = GuideOverlay(host.get(), DotAppearance()) { taps++ }
+        fun windows() = WindowInspector.getGlobalWindowViews()
+        fun face() = windows().filterIsInstance<GuideHead>().single()
+        fun bounds() = face().layoutParams as LayoutParams
+        fun touch(action: Int, x: Float, y: Float) {
+            val event = MotionEvent.obtain(0, 1, action, x, y, 0)
+            try { face().onTouchEvent(event) } finally { event.recycle() }
+        }
+        try {
+            ShadowSettings.setCanDrawOverlays(true)
+            assertTrue(overlay.show(null, true, "Sending screen…"))
+            val initial = bounds().y
+            touch(MotionEvent.ACTION_DOWN, 32f, 32f)
+            touch(MotionEvent.ACTION_MOVE, -260f, 290f)
+            assertTrue(bounds().y > initial)
+            assertTrue(overlay.show(null, true, "Reading screen…"))
+            touch(MotionEvent.ACTION_UP, -260f, 290f)
+            assertEquals(0, taps)
+            val left = bounds().x
+            assertTrue(left in 0..20)
+            val caption = windows().filterIsInstance<CaptionWindow>().single()
+            assertTrue(caption.visibleBox.left > left + bounds().width)
+            assertEquals("Reading screen…", caption.current!!.captionText.toString())
+            assertTrue(overlay.show(null, true, "Screen visible"))
+            assertEquals(left, bounds().x)
+            touch(MotionEvent.ACTION_DOWN, 32f, 32f)
+            touch(MotionEvent.ACTION_MOVE, 600f, -900f)
+            touch(MotionEvent.ACTION_CANCEL, 600f, -900f)
+            assertEquals(left, bounds().x)
+            touch(MotionEvent.ACTION_DOWN, 32f, 32f)
+            touch(MotionEvent.ACTION_MOVE, 33f, 32f)
+            touch(MotionEvent.ACTION_UP, 33f, 32f)
+            assertEquals(1, taps)
+        } finally {
+            overlay.hide()
+            ShadowSettings.setCanDrawOverlays(false)
+            host.pause().stop().destroy()
+        }
+    }
 
     @Test fun revocationAndClosingRemoveAllWindowsAndEveryNewStepStartsCollapsed() {
         val host = Robolectric.buildActivity(Activity::class.java).setup()
@@ -117,6 +161,15 @@ class GuideOverlayTest {
         assertTrue(ink.alpha <= .8f)
         assertTrue(bubble.flags and LayoutParams.FLAG_SECURE != 0)
         assertEquals(0, bubble.flags and LayoutParams.FLAG_NOT_TOUCHABLE)
+    }
+
+    @Test fun dockUsesNearestSafeSideOfTarget() {
+        val safe = Rect(8, 32, 382, 780)
+        val target = RectF(100f, 240f, 250f, 300f)
+        assertTrue(guideArea(safe, target, 66, 88, 60).bottom <= target.top)
+        assertTrue(guideArea(safe, target, 66, 88, 600).top >= target.bottom)
+        target.offset(0f, -165f)
+        assertTrue(guideArea(safe, target, 66, 88, 32).top >= target.bottom)
     }
 
     @Test fun portraitAndExplanationsStayOutsideTheTargetAndSafeInsets() {

@@ -37,6 +37,9 @@ internal class GuideOverlay(
     private var status = ""
     private var expanded = false
     private var head: GuideHead? = null
+    private var dockLeft = false
+    private var dockHeight: Float? = null
+    private var dragging = false
     private var ink: View? = null
     private var label: CaptionWindow? = null
 
@@ -46,6 +49,7 @@ internal class GuideOverlay(
 
     fun hide() {
         shown.toList().forEach { remove(it) }
+        dragging = false
         step = null
         expanded = false
         head = null
@@ -68,7 +72,7 @@ internal class GuideOverlay(
         this.captions = captions
         this.status = status
         return try {
-            position()
+            if (!dragging) position()
             true
         } catch (_: RuntimeException) {
             // Permission can be revoked between the check and addView.
@@ -111,11 +115,18 @@ internal class GuideOverlay(
         val target = step?.target?.let {
             RectF(it.left * full.width(), it.top * full.height(), it.right * full.width(), it.bottom * full.height())
         }
-        val area = guideArea(safe, target, size, dp(88))
+        val travel = safe.height() - size
+        val preferredTop = dockHeight?.let { safe.top + (travel * it).roundToInt() }
+        val area = guideArea(safe, target, size, dp(88), preferredTop)
         val portrait = head ?: GuideHead(context, look, size).apply {
             contentDescription = "Return to call with ${look.displayName}"
             setOnClickListener { onReturn() }
-            onRotation = { if (head === this) show(null, this@GuideOverlay.captions) }
+            onRotation = {
+                if (head === this) {
+                    dragging = false
+                    show(null, this@GuideOverlay.captions)
+                }
+            }
             head = this
         }
         portrait.contentDescription = "$status. Return to call with ${look.displayName}"
@@ -141,8 +152,34 @@ internal class GuideOverlay(
             above -> area.bottom - height
             else -> area.top
         }
-        val headTop = top + if (above && target != null) height - size else 0
-        val face = Rect(area.right - size, headTop, area.right, headTop + size)
+        val headTop = preferredTop?.coerceIn(area.top, area.bottom - size)
+            ?: (top + if (above && target != null) height - size else 0)
+        val x = if (dockLeft) area.left else area.right - size
+        val face = Rect(x, headTop, x + size, headTop + size)
+        val drag = Rect(face)
+        portrait.onMove = { dx, dy ->
+            if (!dragging) {
+                dragging = true
+                remove(label)
+                label = null
+                remove(ink)
+                ink = null
+            }
+            drag.offsetTo((x + dx).coerceIn(safe.left, safe.right - size),
+                (headTop + dy).coerceIn(safe.top, safe.bottom - size))
+            mask = Region(drag)
+            try { place(portrait, drag) } catch (_: RuntimeException) { hide() }
+        }
+        portrait.onDrop = { commit ->
+            if (dragging) {
+                dragging = false
+                if (commit) {
+                    dockLeft = drag.centerX() < safe.centerX()
+                    dockHeight = (drag.top - safe.top).toFloat() / travel.coerceAtLeast(1)
+                }
+                show(step, this.captions)
+            }
+        }
         mark(face)
         remove(ink)
         ink = null
@@ -157,13 +194,13 @@ internal class GuideOverlay(
         }
         place(portrait, face)
         if (cap != null) {
-            val right = face.left - dp(7)
-            val y = if (target == null) (face.centerY() - cap.measuredHeight / 2)
+            val right = if (dockLeft) face.right + dp(7) + cap.measuredWidth else face.left - dp(7)
+            val y = if (target == null || dockHeight != null) (face.centerY() - cap.measuredHeight / 2)
                 .coerceIn(area.top, area.bottom - cap.measuredHeight) else top + (height - cap.measuredHeight) / 2
             val rect = Rect(right - cap.measuredWidth, y, right, y + cap.measuredHeight)
             val window = label ?: CaptionWindow(context).also { label = it }
             var initial = true
-            window.replace(cap, rect, area) { box ->
+            window.replace(cap, rect, area, dockLeft) { box ->
                 if (window === label) {
                     val covered = Region(nextMask)
                     covered.op(Rect(box).apply { inset(-dp(4), -dp(4)) }, Region.Op.UNION)
@@ -187,14 +224,15 @@ internal class GuideOverlay(
 
 // Pick the side with more room, keeping at least a finger's width around the target
 // when available. With a very tall target, fall back to a side pocket for the head.
-internal fun guideArea(safe: Rect, target: RectF?, head: Int, gap: Int): Rect {
+internal fun guideArea(safe: Rect, target: RectF?, head: Int, gap: Int, preferredTop: Int? = null): Rect {
     if (target == null) return Rect(safe)
     val above = target.top.toInt() - safe.top
     val topOfLowerArea = kotlin.math.ceil(target.bottom).toInt()
     val below = safe.bottom - topOfLowerArea
+    val preferAbove = preferredTop?.let { it + head / 2f <= target.centerY() } ?: (above >= below)
     return Rect(safe).apply {
         when {
-            above >= head && above >= below -> bottom = target.top.toInt() - min(gap, above - head)
+            above >= head && (preferAbove || below < head) -> bottom = target.top.toInt() - min(gap, above - head)
             below >= head -> top = topOfLowerArea + min(gap, below - head)
             target.left - left >= head -> right = target.left.toInt()
             right - target.right >= head -> left = kotlin.math.ceil(target.right).toInt()

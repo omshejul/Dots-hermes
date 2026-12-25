@@ -15,6 +15,8 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.View
 import android.view.animation.LinearInterpolator
 import android.widget.ScrollView
@@ -28,7 +30,39 @@ import app.dotshermes.ui.dot.PaperFace
 import app.dotshermes.ui.dot.PaperPose
 import kotlin.math.roundToInt
 
+private val CALL_SURFACE = 0xFF202124.toInt()
+private val CALL_MINT = 0xFF94E5BB.toInt()
+
 internal class GuideHead(context: Context, look: DotAppearance, side: Int) : View(context) {
+    var onMove: (Int, Int) -> Unit = { _, _ -> }
+    var onDrop: (Boolean) -> Unit = {}
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var startX = 0f
+    private var startY = 0f
+    private var moving = false
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        // Raw coordinates stay stable while the overlay window moves beneath the finger.
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                startX = event.rawX
+                startY = event.rawY
+                moving = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.rawX - startX
+                val dy = event.rawY - startY
+                if (moving || dx * dx + dy * dy > slop * slop) {
+                    moving = true
+                    onMove(dx.roundToInt(), dy.roundToInt())
+                }
+            }
+            MotionEvent.ACTION_UP -> if (moving) onDrop(true) else performClick()
+            MotionEvent.ACTION_CANCEL -> if (moving) onDrop(false)
+        }
+        return true
+    }
+
     var onRotation: () -> Unit = {}
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -44,13 +78,13 @@ internal class GuideHead(context: Context, look: DotAppearance, side: Int) : Vie
     } ?: LauncherIcon.portrait(context, look.palette.id, side)
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
-        brush.color = Color.WHITE
+        brush.color = CALL_SURFACE
         canvas.drawCircle(w / 2, w / 2, w / 2, brush)
-        canvas.drawBitmap(image, null, RectF(.04f * w, .04f * w, .96f * w, .96f * w), brush)
-        canvas.drawCircle(.8f * w, .8f * w, .2f * w, brush)
-        brush.color = 0xFF15835F.toInt()
-        canvas.drawCircle(.8f * w, .8f * w, .17f * w, brush)
-        brush.color = Color.WHITE
+        canvas.drawBitmap(image, null, RectF(.06f * w, .06f * w, .94f * w, .94f * w), brush)
+        canvas.drawCircle(.8f * w, .8f * w, .21f * w, brush)
+        brush.color = CALL_MINT
+        canvas.drawCircle(.8f * w, .8f * w, .165f * w, brush)
+        brush.color = CALL_SURFACE
         canvas.translate(.68f * w, .68f * w)
         canvas.scale(w / 100f, w / 100f)
         canvas.drawPath(call, brush)
@@ -122,10 +156,9 @@ internal class GuideCaption(
     init {
         val d = resources.displayMetrics.density
         fun dp(x: Int) = (x * d).roundToInt()
-        val tint = 0xFF94E5BB.toInt()
         val textView = object : TextView(context) {
             val brush = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = tint
+                color = CALL_MINT
                 strokeWidth = 2.5f * d
                 strokeCap = Paint.Cap.ROUND
             }
@@ -153,7 +186,7 @@ internal class GuideCaption(
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             text = SpannableStringBuilder(status).apply label@{
                 if (status == "Screen visible") {
-                    setSpan(ForegroundColorSpan(tint), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    setSpan(ForegroundColorSpan(CALL_MINT), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
                 if (hint == null) return@label
                 if (isNotEmpty()) append("\n")
@@ -171,7 +204,7 @@ internal class GuideCaption(
             if (hint != null) setOnClickListener { toggle() }
         }
         background = GradientDrawable().apply {
-            setColor(0xFF202124.toInt())
+            setColor(CALL_SURFACE)
             setStroke(dp(1), 0x30FFFFFF)
             val r = 23 * d
             cornerRadii = floatArrayOf(r, r, r, r, 7 * d, 7 * d, r, r)

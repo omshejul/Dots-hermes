@@ -22,21 +22,26 @@ internal class CaptionWindow(context: Context) : FrameLayout(context) {
     private val clip = Path()
     private val local = RectF()
     private val radius = 23f * resources.displayMetrics.density
-    private val radii = FloatArray(8) { if (it == 4 || it == 5) radius * 7 / 23 else radius }
+    private val radii = FloatArray(8)
     val visibleBox = Rect()
     val current get() = getChildAt(childCount - 1) as? GuideCaption
 
-    fun replace(next: GuideCaption, bounds: Rect, area: Rect, place: (Rect) -> Unit) {
+    fun replace(next: GuideCaption, bounds: Rect, area: Rect, dockLeft: Boolean, place: (Rect) -> Unit) {
         stop()
         val old = current
         val start = Rect(visibleBox)
         // Moving to the other side of a target must never sweep across the control.
-        val resize = old != null && start.right == bounds.right && area.contains(start) &&
+        val resize = old != null && (start.right == bounds.right || start.left == bounds.left) && area.contains(start) &&
             Rect.intersects(start, bounds) &&
             ValueAnimator.areAnimatorsEnabled()
         if (!resize) removeAllViews()
         val envelope = Rect(bounds)
         if (resize) envelope.union(start)
+        // Keep the small corner next to the portrait on either edge.
+        val corner = if (dockLeft) 6 else 4
+        radii.fill(radius)
+        radii.fill(radius * 7 / 23, corner, corner + 2)
+        (next.background as android.graphics.drawable.GradientDrawable).cornerRadii = radii
         shell = next.background
         next.background = null
         next.clipToOutline = false
@@ -75,7 +80,7 @@ internal class CaptionWindow(context: Context) : FrameLayout(context) {
                 val t = it.animatedValue as Float
                 fun mix(a: Int, b: Int) = a + ((b - a) * t).roundToInt()
                 frame.set(mix(start.left, bounds.left), mix(start.top, bounds.top),
-                    bounds.right, mix(start.bottom, bounds.bottom))
+                    mix(start.right, bounds.right), mix(start.bottom, bounds.bottom))
                 if (!shared) {
                     outgoing.alpha = (1f - t * 2.2f).coerceAtLeast(0f)
                     next.alpha = 1f - outgoing.alpha
