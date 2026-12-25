@@ -49,6 +49,36 @@ class LocalChatTest {
         } finally { two.close() }
     }
 
+    @Test fun onlyDeliveredRemindersAndAlarmsGetCardsAcrossReplayAndRestart() {
+        fun agent(seq: Int) = row(seq).put("role", "agent").put("final", true)
+            .put("text", "Reminder: Water the basil").put("reminder", true)
+        val due = agent(1).put("checkin", "")
+        val alarm = agent(2).put("urgent", true)
+        val place = agent(3).put("id", "place-test").put("checkin", "").put("title", "Water the basil")
+        val live = agent(1).put("reminder_group", false)
+        val expected = listOf(ReminderKind.Reminder, ReminderKind.Alarm, ReminderKind.Reminder)
+        assertEquals(ReminderKind.Reminder, GatewayProtocol.toMessage(live)?.reminderKind)
+        val one = db()
+        try {
+            val disk = LocalChat(one, "main", link)
+            disk.record(live)
+            disk.record(replay(3, due, alarm, place))
+        } finally { one.close() }
+        val two = db()
+        try {
+            val restored = LocalChat(two, "main", link).page(MAIN_CHAT).rows("events")
+            val messages = GatewayProtocol.toMessages(restored)
+            assertEquals(expected, messages.map { it.reminderKind })
+            assertEquals(MessageContent.Text("Reminder: Water the basil"), messages.first().content)
+        } finally { two.close() }
+        assertNull(GatewayProtocol.toMessage(agent(4))?.reminderKind)
+        for ((key, value) in listOf("reminder" to false, "role" to "user", "chat" to "other",
+            "personal_check" to true, "control" to true, "turn" to "work", "final" to false)) {
+            val other = agent(5).put("checkin", "").put(key, value)
+            assertNull(key, requireNotNull(GatewayProtocol.toMessage(other)).reminderKind)
+        }
+    }
+
     @Test fun audioCallSurvivesReplayAndReopenAsOnePrivateRecord() {
         val details = JSONObject().put("direction","outgoing").put("duration_s",252)
             .put("summary","Dinner is on Saturday.")

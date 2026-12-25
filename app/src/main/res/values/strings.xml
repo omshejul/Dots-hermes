@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Textes de l'interface en anglais (langue par défaut). Traduction française : values-fr/strings.xml. -->
 <resources>
+    <string name="chat_reminder">Reminder</string>
+    <string name="chat_alarm">Alarm</string>
     <string name="app_name" translatable="false">Menaka</string>
     <color name="ic_launcher_background">#FF2F8CFF</color>
 

@@ -116,7 +116,7 @@ fun buildChatRows(
             message = message.withoutReplyFallback(),
             groupedWithPrev = tools == null && previous != null && sameGroup(previous, message, zone),
             groupedWithNext = next != null && sameGroup(message, next, zone) && trail.isEmptyBefore(next.turn, next.sentAt),
-            showTime = endsMinute,
+            showTime = endsMinute && message.reminderKind == null, // A reminder has its own clock.
             showReceipt = index == lastUserIndex,
             afterTools = tools != null,
             showSpeaker = inRoom && (!sameVoice || tools != null),
@@ -155,6 +155,7 @@ private class ToolTrail(tools: List<ToolCall>) {
 /** Deux bulles se collent si même auteur (même intervenant en salon), même jour, < 3 min d'écart, et toutes deux du texte. */
 private fun sameGroup(a: ChatMessage, b: ChatMessage, zone: ZoneId): Boolean =
     a.sender == b.sender && a.speaker == b.speaker &&
+        a.reminderKind == null && b.reminderKind == null &&
         a.content is MessageContent.Text && b.content is MessageContent.Text &&
         a.sentAt.atZone(zone).toLocalDate() == b.sentAt.atZone(zone).toLocalDate() &&
         Duration.between(a.sentAt, b.sentAt) < GroupWindow

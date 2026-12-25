@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Textes de l'interface en français. Mêmes clés que values/strings.xml (anglais, langue par défaut). -->
 <resources>
+    <string name="chat_reminder">Rappel</string>
+    <string name="chat_alarm">Alarme</string>
     <!-- Profil de l'agent -->
     <string name="profile_tagline_gateway">Agent personnel · gateway Menaka</string>
     <string name="profile_tagline_demo">Agent personnel · serveur distant</string>

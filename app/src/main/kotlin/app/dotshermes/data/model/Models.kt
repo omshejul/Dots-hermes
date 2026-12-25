@@ -77,6 +77,8 @@ sealed interface MessageContent {
     ) : MessageContent
 }
 
+enum class ReminderKind { Reminder, Alarm }
+
 data class ChatMessage(
     /** Clé locale stable (sert de clé d'affichage). */
     val id: String,
@@ -101,6 +103,8 @@ data class ChatMessage(
     val album: Boolean = false,
     /** Explicit reply to a message in this chat, independent of the gateway's tool turn. */
     val replyTo: String? = null,
+    /** Display only. Restoring a chat must never trigger delivery. */
+    val reminderKind: ReminderKind? = null,
 ) {
     val isFinal: Boolean get() = (content as? MessageContent.Text)?.isFinal ?: true
 }

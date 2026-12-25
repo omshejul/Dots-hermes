@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import app.dotshermes.ui.theme.Ink
+import app.dotshermes.ui.theme.DotPalettes
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
@@ -52,6 +53,53 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ZenRenderTest {
     @get:Rule val rule = createComposeRule()
+    @Test fun reminderCardsInLightChat() = reminderCards(false)
+
+    @Test @Config(qualifiers="w320dp-h650dp-mdpi")
+    fun reminderCardsInCompactDarkChat() = reminderCards(true)
+
+    private fun reminderCards(compact: Boolean) {
+        AppContainer.init(RuntimeEnvironment.getApplication())
+        val now = Instant.parse("2026-11-03T03:40:45Z")
+        fun note(id: String, body: String, kind: ReminderKind? = null) =
+            ChatMessage(id, Sender.Agent, MessageContent.Text(body), now, reminderKind = kind)
+        val messages = listOf(
+            note("a", "The seedlings are ready."),
+            note("b", "Reminder: Water the basil", ReminderKind.Reminder),
+            note("c", "Bring the trays inside before the evening rain.", ReminderKind.Alarm),
+            note("d", "Reminder: rain tomorrow"),
+        )
+        val rows = buildChatRows(messages, AgentActivity.Idle, zenMode = compact)
+        val bubbles = rows.filterIsInstance<ChatRow.Bubble>()
+        Assert.assertTrue(bubbles.none { it.groupedWithNext || it.groupedWithPrev })
+        Assert.assertFalse(bubbles.any { it.message.reminderKind != null && it.showTime })
+        val appearance = DotAppearance(palette = DotPalettes.Grape, zenMode = compact)
+        lateinit var time: String
+        lateinit var view: android.view.View
+        rule.setContent {
+            view = LocalView.current
+            CompositionLocalProvider(LocalDensity provides Density(1f, if (compact) 1.35f else 1f)) {
+                time = formatTime(now)
+                DotsTheme(appearance.palette, compact) {
+                    ChatScreen(ChatUiState(rows = rows, messageCount = messages.size), ConnectionState.Connected("test", 31),
+                        appearance, { error("Viewing cards cannot send") },
+                        {_,_->}, {_,_->}, {_,_->}, {}, VoiceControls(mutableStateOf(null),Playback(),{true},{},{},{},{_,_->}))
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onAllNodesWithContentDescription(time, useUnmergedTree = true).assertCountEquals(2)
+        rule.onNodeWithText("Reminder").assertIsDisplayed()
+        rule.onNodeWithText("Alarm").assertIsDisplayed()
+        rule.onNodeWithText("Reminder: Water the basil").assertDoesNotExist()
+        rule.onNodeWithText("Reminder: rain tomorrow").assertIsDisplayed()
+        captureView(view, "reminder-cards-$compact")
+        rule.onNodeWithText("Water the basil").performTouchInput { longClick() }
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithText("Copy").assertIsDisplayed()
+        rule.onNodeWithText("Reply").assertIsDisplayed()
+    }
+
     @Test fun actionInLightChat() = actionInChat(false)
 
     @Test

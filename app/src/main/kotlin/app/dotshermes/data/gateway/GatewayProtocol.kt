@@ -14,6 +14,7 @@ import app.dotshermes.data.model.ApprovalStatus
 import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.Delivery
 import app.dotshermes.data.model.MessageContent
+import app.dotshermes.data.model.ReminderKind
 import app.dotshermes.data.model.Sender
 import app.dotshermes.data.model.ToolCall
 import app.dotshermes.data.model.ToolKind
@@ -261,6 +262,19 @@ internal object GatewayProtocol {
         return MessageContent.AudioCall(incoming, seconds, summary, missed)
     }
 
+    // Check-ins and background work share the reminder flag. Actual deliveries also
+    // store checkin (even when empty) or urgent. Only live frames have reminder_group.
+    private fun reminderKind(event: JSONObject): ReminderKind? {
+        if (event.opt("reminder") != true || event.opt("role") != "agent" || chatOf(event) != MAIN_CHAT ||
+            event.opt("personal_check") == true || event.opt("control") == true ||
+            !event.isNull("turn") || !event.isNull("speaker") || !event.isNull("room")) return null
+        return when {
+            event.opt("urgent") == true -> ReminderKind.Alarm
+            event.opt("checkin") is String || event.opt("reminder_group") is Boolean -> ReminderKind.Reminder
+            else -> null
+        }
+    }
+
     // Old gateways omitted final. Live edits and history must agree about unfinished replies.
     fun textContent(event: JSONObject) = MessageContent.Text(
         event.optString("text"), isFinal = !event.has("final") || event.optBoolean("final"),
@@ -334,6 +348,7 @@ internal object GatewayProtocol {
         return ChatMessage(
             id = id, remoteId = id, sender = sender, content = content, sentAt = sentAt,
             reactions = reactions(event),
+            reminderKind = if (content is MessageContent.Text && content.isFinal) reminderKind(event) else null,
             delivery = if (sender == Sender.User && !event.optBoolean("read")) Delivery.Sent else Delivery.Read,
             turn = event.optString("turn").takeIf { !event.isNull("turn") && it.isNotEmpty() },
             seq = event.optLong("seq", 0).takeIf { it > 0 },

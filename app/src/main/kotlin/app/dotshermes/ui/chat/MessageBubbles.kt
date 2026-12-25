@@ -19,6 +19,11 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.layout.width
+import app.dotshermes.ui.theme.readableAccent
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -67,6 +72,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.ui.layout.layout
@@ -78,6 +85,7 @@ import androidx.compose.ui.unit.sp
 import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.Delivery
 import app.dotshermes.data.model.MessageContent
+import app.dotshermes.data.model.ReminderKind
 import app.dotshermes.data.model.Sender
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
@@ -253,7 +261,7 @@ internal fun MessageRow(
         ) {
             speakerLook?.let { SpeakerHeader(it) }
             when (val content = message.content) {
-                is MessageContent.Text -> TextBubble(headerHeightPx, message, content.text, fromUser,
+                is MessageContent.Text -> TextBubble(headerHeightPx, message, content.text, time, fromUser,
                     row.groupedWithPrev, row.groupedWithNext, onReact, onMenu, footer, excerpt, previews, avoidJump)
                 is MessageContent.Task -> TaskCard(content, Modifier.fillMaxWidth(0.86f), footer)
                 is MessageContent.Approval -> ApprovalCard(content, onApproval, Modifier.fillMaxWidth(0.86f), footer)
@@ -341,6 +349,7 @@ private fun TextBubble(
     headerHeightPx: Int,
     message: ChatMessage,
     text: String,
+    time: String,
     fromUser: Boolean,
     groupedWithPrev: Boolean,
     groupedWithNext: Boolean,
@@ -353,6 +362,7 @@ private fun TextBubble(
 ) {
     val palette = LocalDotPalette.current
 
+    val kind = message.reminderKind
     val round = 20.dp
     val tight = 6.dp
     val topStart = if (!fromUser && groupedWithPrev) tight else round
@@ -371,15 +381,21 @@ private fun TextBubble(
     val ink = if (fromUser) palette.onBase else Ink.Primary
     val literal = message.remoteId?.startsWith("review-") == true
     val reminder = remember(text, fromUser, literal) { if (fromUser && !literal) reminderAttachment(text) else null }
-    val body = if (reminder == null) text else text.substringAfter("\n\n")
+    val body = when {
+        reminder != null -> text.substringAfter("\n\n")
+        // The card heading replaces the standard prefix only on screen. Copy and reply keep the original.
+        kind == ReminderKind.Reminder -> text.removePrefix("Reminder: ").ifBlank { text }
+        else -> text
+    }
     val isFinal = (message.content as MessageContent.Text).isFinal
-    val colors = MdColors(ink, if (fromUser) ink else palette.deep)
+    val accent = if (kind == null) palette.deep else palette.deep.readableAccent(Ink.dark, palette.light.toArgb())
+    val colors = MdColors(ink, if (fromUser) ink else accent)
     val blocks = remember(body, colors, literal, fromUser, isFinal) {
         if (fromUser || literal) null else parseMarkdown(body, colors, isFinal)
     }
     val html = remember(blocks) { blocks?.hasHtmlPreview() == true }
     val bubbleMaxWidth = when {
-        html -> (screenWidthDp - 24.dp).coerceAtMost(720.dp)
+        html || kind != null -> (screenWidthDp - 24.dp).coerceAtMost(720.dp)
         screenWidthDp < 600.dp -> 296.dp
         else -> (screenWidthDp * 0.72f).coerceIn(296.dp, 720.dp)
     }
@@ -400,17 +416,18 @@ private fun TextBubble(
         horizontalAlignment = AbsoluteAlignment.Right,
         verticalArrangement = Arrangement.spacedBy((-7).dp),
     ) {
-        Column(
+        BubbleLayout(kind, time, accent,
             modifier = Modifier
                 .widthIn(max = bubbleMaxWidth)
-                .bubbleSurface(shape, if (fromUser) palette.base else Ink.AgentBubble, fromUser)
+                .then(if (kind != null) Modifier.clip(shape)
+                    else Modifier.bubbleSurface(shape, if (fromUser) palette.base else Ink.AgentBubble, fromUser))
                 .onGloballyPositioned { bounds = it.boundsInRoot() }
                 .combinedClickable(
                     onClick = ::openMenu,
                     onLongClick = ::openMenu,
                     onDoubleClick = { onReact("❤️") },
                 )
-                .padding(bottom = if (html) 5.dp else 9.dp),
+                .padding(bottom = if (kind != null) 0.dp else if (html) 5.dp else 9.dp),
         ) {
             val candidates = if (literal) emptyList() else messagePreviewLinks(previews, message, body)
             val caption = if (fromUser) body.previewCaption(candidates) else body
@@ -433,7 +450,7 @@ private fun TextBubble(
             if (excerpt != null) Box(Modifier.padding(start = 14.dp, end = 14.dp, top = 9.dp)) { excerpt() }
             if (links.isNotEmpty()) {
                 val edge = 3.dp
-                val first = if (excerpt == null) RoundedCornerShape(
+                val first = if (excerpt == null && kind == null) RoundedCornerShape(
                     topStart - edge, topEnd - edge, bottomEnd = 12.dp, bottomStart = 12.dp) else null
                 Column(Modifier.padding(start = edge, end = edge, top = edge)) {
                     MessageLinkCards(previews, links, above = false, fromUser = fromUser, firstShape = first, onHold = ::openTarget)
@@ -442,6 +459,7 @@ private fun TextBubble(
             val inset = when {
                 links.isNotEmpty() -> if (caption.isEmpty()) 0.dp else 5.dp
                 excerpt != null -> 0.dp
+                kind != null -> 5.dp
                 html -> 12.dp
                 else -> 9.dp
             }
@@ -473,7 +491,7 @@ private fun TextBubble(
                 }
                 if (long) {
                     Text(if (expanded) "Show less" else "Read more",
-                        style = MaterialTheme.typography.labelLarge, color = if (fromUser) ink else palette.deep,
+                        style = MaterialTheme.typography.labelLarge, color = if (fromUser) ink else accent,
                         modifier = Modifier.clickable { pending = !expanded; expanded = !expanded }.padding(top = 10.dp, bottom = 4.dp, end = 12.dp))
                 }
                 if (html && shareCard != null) HtmlFooter(footer, avoidJump) { fullScreen.value = true }
@@ -481,6 +499,45 @@ private fun TextBubble(
             if (!html || shareCard == null) BubbleFooter(footer, Modifier.padding(horizontal = 14.dp))
         }
         if (reactions.isNotEmpty()) ReactionBadge(reactions)
+    }
+}
+
+@Composable
+private fun BubbleLayout(
+    kind: ReminderKind?, time: String, accent: Color, modifier: Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (kind == null) {
+        Column(modifier, content = content)
+        return
+    }
+
+    val palette = LocalDotPalette.current
+    val panel = palette.base.copy(alpha = if (Ink.dark) .19f else .15f).compositeOver(palette.light)
+    val timeInk = palette.deep.readableAccent(Ink.dark, panel.toArgb())
+    val alarm = kind == ReminderKind.Alarm
+    // Keep the device's localized digits and separator. The period may precede the time.
+    val clock = time.trim { !it.isDigit() }.ifEmpty { time }
+    val period = time.replace(clock, "").trim()
+    val size = with(LocalDensity.current) { 22.sp.toDp().coerceAtMost(27.dp) }
+    Row(modifier.fillMaxWidth().background(panel), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.width(size * 3.9f).clearAndSetSemantics { contentDescription = time },
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(clock, style = MaterialTheme.typography.headlineSmall, color = timeInk,
+                fontSize = with(LocalDensity.current) { size.toSp() }, fontWeight = FontWeight.Bold)
+            if (period.isNotEmpty()) Text(period, style = MaterialTheme.typography.labelSmall,
+                color = timeInk, fontWeight = FontWeight.Bold, letterSpacing = .8.sp)
+        }
+        Column(Modifier.weight(1f).background(palette.light).padding(vertical = 12.dp)) {
+            Row(Modifier.padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (alarm) Icons.Rounded.Alarm else Icons.Rounded.NotificationsActive,
+                    contentDescription = null, modifier = Modifier.size(16.dp), tint = accent)
+                Text(stringResource(if (alarm) R.string.chat_alarm else R.string.chat_reminder),
+                    style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = accent)
+            }
+            content()
+        }
     }
 }
 
