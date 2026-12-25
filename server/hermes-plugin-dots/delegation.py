@@ -6,10 +6,11 @@ import json
 import logging
 import re
 import secrets
+import sqlite3
 import subprocess
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -728,14 +729,73 @@ def _current(r, turn, session):
         return event
 
 
-def _without_phone_rows(text):
-    """Drop standalone contact rows in an index, then check the entire remaining reply."""
+_PHONE = r"\+?(?:[ ().-]*[0-9]){10,15}[ ().-]*"
+
+
+def _listing_phones(raw):
+    """Use only phone fields in named Maps listings, never a URL, query or arbitrary digit substring."""
+    try:
+        try:
+            result = json.loads(raw)
+            if result.get("isError"):
+                return
+            data = result["structuredContent"]
+        except json.JSONDecodeError:
+            # Hermes clips MCP results at 4000 characters. Accept only complete fields
+            # before the last separator in the projected Maps text summary.
+            prefix = '{"content": [{"type": "text", "text": '
+            if len(raw) != 4000 or not raw.startswith(prefix):
+                return
+            quoted = raw[len(prefix):]
+            try:
+                inner, _ = json.JSONDecoder().raw_decode(quoted)
+            except json.JSONDecodeError:
+                inner = json.loads(quoted.rpartition(" · ")[0] + '"') + '"}'
+            data = json.loads(inner)
+        if not isinstance(data["places"], list) or not data["places"]:
+            return
+        for line in data["summary"].splitlines():
+            match = re.match(r"^\*\*(.+?)\*\*", line)
+            if match:
+                for field in line[match.end():].split(" · ")[1:]:
+                    if re.fullmatch(_PHONE, field):
+                        yield match[1].casefold(), field.strip()
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return
+
+
+def _current_place_phones(home, session, message):
+    # The owner session has persisted this turn before delivery. Read only its
+    # native Maps results, never worker claims, prior turns or another session.
+    try:
+        with closing(sqlite3.connect((home / "state.db").as_uri() + "?mode=ro", uri=True, timeout=.1)) as db:
+            rows = db.execute("""WITH turn AS (
+                SELECT id,platform_message_id FROM messages WHERE session_id=? AND role='user'
+                AND active=1 ORDER BY id DESC LIMIT 1)
+                SELECT content FROM messages,turn WHERE messages.session_id=? AND turn.platform_message_id=?
+                AND messages.id>turn.id AND active=1 AND role='tool'
+                AND tool_call_id GLOB 'codex_mcp__google_maps__search_places_?*'
+                AND length(content)<=4000 ORDER BY messages.id DESC LIMIT 24""", (session, session, message))
+            return {pair for raw, in rows for pair in _listing_phones(raw)}
+    except (sqlite3.Error, OSError):
+        return set()
+
+
+def _without_phone_rows(text, verified=()):
+    """Keep only standalone numbers paired with their exact Maps listing."""
     card = re.search(r"(?im)^ {0,3}~~~menaka-index\b[^\n]*\n(.+?)\n {0,3}~~~[ \t]*$", text, re.S)
     if not card:
         return text
     lines = card[1].split("\n")
-    phone = re.compile(r"(?i) *(?:call|phone|tel|contact)(?: number)? *\| *\+?(?:[ ().-]*\d){10,15}[ ().-]*")
-    kept = [line for line in lines if not phone.fullmatch(line)]
+    phone = re.compile(r"(?i) *(?:call|phone|tel|contact)(?: number)? *\| *(" + _PHONE + ")")
+    kept = []
+    for i, line in enumerate(lines):
+        match = phone.fullmatch(line)
+        if match:
+            name = lines[i - 1].partition("|")[0].strip().casefold() if i > 1 else ""
+            if not name or (name, match[1].strip()) not in verified:
+                continue
+        kept.append(line)
     # A contact-only card would have no useful rows left.
     if len(kept) == len(lines) or not any("|" in line for line in kept[1:]):
         return text
@@ -785,6 +845,9 @@ class WorkReturn:
         # Keep the answer and source names without turning links into phone previews.
         text = re.sub(r"(?i)\[([^\]\n]+)\]\(https?://[^)\s]+\)", r"\1", text)
         text = re.sub(r"(?i)(?:https?://|www\.)\S+", "", text).strip()
+        # Check the whole card without phone rows. Only an exact name and number
+        # from this private turn's Maps tool may put a contact row back.
+        original = text
         if len(text) <= 4000:
             text = _without_phone_rows(text)
         if (not text or len(text) > 4000 or private_text(text) or "://" in text
@@ -793,6 +856,9 @@ class WorkReturn:
                     text, re.I)):
             text = "I can’t share those details safely in chat."
             expression = None
+        elif text != original:
+            verified = _current_place_phones(r.home, self.session, self.message_id)
+            text = _without_phone_rows(original, verified)
         # Validate the short, untrusted answer before adding trusted markup.
         from .initiative import render_card
         from .adapter import MAX_MESSAGE_LENGTH
@@ -885,7 +951,11 @@ owner_turn. After it reports presented, return [SKIP]. No external actions, dele
 or progress updates. Use the matching three-tilde card in plans.md whenever it helps her scan or
 share details. Choose Compact Index for everyday lists and Postcard for special occasions. Respect
 her requested format. Short answers and specific gaps can be plain text. Cite sources by name.
-Omit links, phone numbers, private codes and internal details. Keep useful place names, hours and travel times.
+Omit links, private contact details, codes and internal details. For public place recommendations,
+verify business numbers with Google Maps search_places in this turn using only relevant public details.
+In a menaka-index card, use the exact listing name as the row label. Put its public number exactly as
+listed in a separate Call | number row immediately below, if available.
+Keep hours and travel times. Never invent numbers or take them from worker text.
 """
     if resumed:
         instruction += """This was a quiet continuation. Reply only for a useful verified development.

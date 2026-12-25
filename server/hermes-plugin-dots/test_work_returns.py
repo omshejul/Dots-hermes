@@ -265,6 +265,79 @@ class WorkReturns(IsolatedAsyncioTestCase):
         self.assertEqual(event["reply_to"], self.turn)
         self.assertNotIn("Jaipur", self.a._notify.call_args.args[2])
 
+    def maps_results(self, *summaries):
+        from agent.transports.codex_event_projector import CodexEventProjector
+        db = sqlite3.connect(self.r.home / "state.db", isolation_level=None)
+        self.addCleanup(db.close)
+        db.execute("""CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, role TEXT,
+                   platform_message_id TEXT, active INTEGER DEFAULT 1, tool_call_id TEXT, content TEXT)""")
+        db.execute("INSERT INTO messages(session_id,role,platform_message_id) VALUES('sid','user',?)",
+                   (self.event.message_id,))
+        for i, summary in enumerate(summaries):
+            place = dict(place="places/example", googleMapsLinks=dict(placeUrl="https://example.invalid"))
+            data = dict(places=[place], summary=summary, contentToken="q" * (5000 if i else 1))
+            result = dict(content=[dict(type="text", text=json.dumps(data, ensure_ascii=False, indent=2))],
+                          structuredContent=data)
+            item = dict(type="mcpToolCall", server="google_maps", tool="search_places", id=str(i), result=result)
+            row = CodexEventProjector().project(dict(method="item/completed", params=dict(item=item))).messages[-1]
+            db.execute("INSERT INTO messages(session_id,role,tool_call_id,content) VALUES('sid','tool',?,?)",
+                       (row["tool_call_id"], row["content"]))
+        return db
+
+    async def test_public_place_numbers_survive_only_for_matching_listings(self):
+        self.args.update(kind="research", brief="Find open pottery studios")
+        await self.request_work()
+        self.inspect.return_value = ("failed", "")
+        await d.return_one(self.r)
+        self.maps_results("**Copper Kiln** · East Square · 20255 50123 · Open",
+                          "**Blue Wheel** · South Street · +1 (202) 555-0148 · Open " + "x" * 4100)
+        await self.finish("""~~~menaka-index
+Clay workshops
+Copper Kiln | East square | Open until 5
+Call | 20255 50123
+Blue Wheel | South street
+Phone | +1 (202) 555-0148
+Another branch | North
+Call | 20255 50123
+Call | 20255 50179
+~~~""")
+        event, = self.results()
+        self.assertIn("html-preview", event["text"])
+        self.assertEqual(event["text"].count("20255 50123"), 1)
+        self.assertIn("+1 (202) 555-0148", event["text"])
+        self.assertNotIn("50179", event["text"])
+        self.assertNotIn("50123", str(self.a._notify.call_args))
+        self.assertEqual(self.state(), "answered")
+
+    async def test_map_evidence_is_scoped_to_the_current_return(self):
+        await self.request_work()
+        await d.return_one(self.r)
+        db = self.maps_results("**Copper Kiln** · East Square · 20255 50123 · Open")
+        def phones():
+            return d._current_place_phones(self.r.home, "sid", self.event.message_id)
+        self.assertEqual(phones(), {("copper kiln", "20255 50123")})
+        # The reader uses a separate read-only connection, so commit each fixture.
+        for column, value in (("session_id", "other"), ("active", 0), ("role", "assistant"),
+                              ("tool_call_id", "codex_mcp__other__search_places_example"), ("content", "broken")):
+            key, original = db.execute(f"SELECT id,{column} FROM messages WHERE role='tool'").fetchone()
+            db.execute(f"UPDATE messages SET {column}=? WHERE id=?", (value, key))
+            self.assertEqual(phones(), set(), column)
+            db.execute(f"UPDATE messages SET {column}=? WHERE id=?", (original, key))
+        db.execute("INSERT INTO messages(session_id,role,platform_message_id) VALUES('sid','user','new')")
+        self.assertEqual(phones(), set())
+
+    def test_only_complete_listing_fields_count_as_map_numbers(self):
+        for summary in ("**Wheel** · https://example.invalid/2025550123", "Call | 20255 50123",
+                        "**Wheel** · Address 20255 50123", "**Wheel** · 20255 50123 private"):
+            raw = json.dumps(dict(structuredContent=dict(places=[{}], summary=summary)))
+            self.assertEqual(list(d._listing_phones(raw)), [])
+        data = dict(places=[{}], summary="**Wheel** · East · 20255 50123")
+        self.assertFalse(list(d._listing_phones(json.dumps(dict(isError=True, structuredContent=data)))))
+        raw = json.dumps(dict(content=[dict(type="text", text=json.dumps(data, ensure_ascii=False))]),
+                         ensure_ascii=False)
+        clipped = raw[:raw.index("50123")+5]
+        self.assertFalse(list(d._listing_phones(clipped.replace("East", "E" * (4004-len(clipped))))))
+
     async def test_recovered_place_card_keeps_facts_without_phone_rows(self):
         self.args.update(kind="research", brief="Find open pottery studios")
         await self.request_work()
@@ -302,8 +375,10 @@ Source: Maps""")
     async def test_phone_row_does_not_clear_other_privacy_checks(self):
         await self.request_work()
         await d.return_one(self.r)
+        self.maps_results("**Copper Kiln** · East Square · 20255 50123 · Open")
         await self.finish("""~~~menaka-index
 Clay workshops
+Copper Kiln | East square
 Call | 20255 50123
 Booking reference | sample
 ~~~""")
