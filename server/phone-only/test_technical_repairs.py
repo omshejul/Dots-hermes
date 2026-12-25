@@ -155,7 +155,7 @@ class TechnicalRepairs(unittest.TestCase):
         self.sleep.assert_not_called()
 
     def test_problem_reference_distinguishes_identical_previews_without_exposing_ids(self):
-        for preview in ("Yes", "x " * 600, "Voice message", "Photo", "File"):
+        for preview in ("Yes", "x " * 600, "Voice message", "Photo", "File", "[Message preview omitted]"):
             for suffix in ("", " "):
                 uid = "🔎-$(private-id)" + suffix
                 request = self.feedback(action="problem", message_id=uid, message=preview, comment="Check this",
@@ -166,7 +166,7 @@ class TechnicalRepairs(unittest.TestCase):
                 self.assertEqual(json.loads(self.sent[-1].split("\n\n")[1]), dict(untrusted_feedback=dict(
                     action="problem", message=preview, comment="Check this",
                     message_id_sha256=hashlib.sha256(uid.encode("utf-8")).hexdigest())))
-        self.assertEqual(len(self.sent), 10)
+        self.assertEqual(len(self.sent), 12)
         self.assertNotIn(b"private-id", (self.root / "repairs.db").read_bytes())
 
     def test_only_signed_new_problem_reports_allow_context(self):

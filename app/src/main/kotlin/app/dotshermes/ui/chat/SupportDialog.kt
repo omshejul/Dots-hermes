@@ -1,102 +1,212 @@
 package app.dotshermes.ui.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.dotshermes.device.COMMENT_LIMIT
-import app.dotshermes.places.ReminderEditor
 import app.dotshermes.ui.theme.Ink
+import app.dotshermes.ui.theme.onAccent
+import app.dotshermes.ui.theme.readableAccent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SupportDialog(preview: String?, onDismiss: () -> Unit, send: suspend (String) -> String) {
+internal fun SupportDialog(
+    preview: String?,
+    onDismiss: () -> Unit,
+    referenceOnly: Boolean = false,
+    send: suspend (String) -> String,
+) {
     val scope = rememberCoroutineScope()
     val tick = rememberChatTick()
-    val problem = preview != null
-    val receipt = if (problem) "Problem report sent" else "Change request sent"
+    val problem = referenceOnly || preview != null
     var comment by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
-    val finished = result == "sent" || result == "unknown"
+    val finished = result == "sent" || result == "unknown" || result == "missing_message"
     val allowed = !sending && (problem || comment.isNotBlank()) && comment.length <= COMMENT_LIMIT
-    ReminderEditor(
+    val muted = if (Ink.dark) Ink.Secondary else Color(0xFF606069)
+    val accent = MaterialTheme.colorScheme.primary.readableAccent(Ink.dark)
+    val scroll = rememberScrollState()
+    LaunchedEffect(result) {
+        if (result != null) scroll.scrollTo(if (finished) 0 else scroll.maxValue)
+    }
+    ModalBottomSheet(
         onDismissRequest = { if (!sending) onDismiss() },
-        title = { Text(if (problem) "Report a problem" else "Request a change", color = Ink.Primary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (!finished) {
-                    if (preview != null) {
-                        Text(preview, color = Ink.Primary, style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 124.dp)
-                                .background(Ink.AgentBubble, RoundedCornerShape(16.dp))
-                                .verticalScroll(rememberScrollState()).padding(12.dp))
-                    }
-                    Text(if (problem) "Menaka’s private technical thread receives this preview, a message reference and your comment. " +
-                        "It may read the full message, related chat history and diagnostics. Leave out passwords and codes."
-                        else "Only your request goes to Menaka’s private technical thread. Leave out passwords and codes.",
-                        color = Ink.Primary, style = MaterialTheme.typography.bodyMedium)
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden || !sending }),
+        containerColor = Ink.Grouped,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = Ink.Tertiary) },
+    ) {
+        val focus = LocalFocusManager.current
+        Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(scroll).padding(bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (finished) {
+                    SupportReceipt(problem, result, comment.trim(), accent)
+                } else {
+                    Text(if (problem) "Report a problem" else "Request a change",
+                        Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall, color = Ink.Primary)
+                    if (referenceOnly) {
+                        Text("Preview hidden because this message may contain private details.",
+                            color = Ink.Primary, style = MaterialTheme.typography.bodyMedium)
+                    } else if (preview != null) ReportPreview(preview, accent)
+                    val overLimit = comment.length > COMMENT_LIMIT
                     OutlinedTextField(
                         value = comment,
                         onValueChange = { comment = it; result = null },
                         modifier = Modifier.fillMaxWidth(),
-                        enabled = !sending,
+                        readOnly = sending,
                         label = { Text(if (problem) "Comment (optional)" else "What would you change?") },
+                        placeholder = { Text(if (problem) "What went wrong?" else "Describe your idea and how it would help.", color = muted) },
+                        shape = MaterialTheme.shapes.large,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accent, focusedLabelColor = accent, cursorColor = accent,
+                            unfocusedLabelColor = muted, unfocusedBorderColor = Ink.Primary.copy(alpha = .45f),
+                            focusedContainerColor = Ink.Surface, unfocusedContainerColor = Ink.Surface),
                         minLines = 3, maxLines = 5,
-                        isError = comment.length > COMMENT_LIMIT,
+                        isError = overLimit,
                         supportingText = if (comment.length < COMMENT_LIMIT - 100) null else
-                            ({ Text("${comment.length} / $COMMENT_LIMIT") }),
+                            ({ Text(if (overLimit) "Shorten by ${comment.length - COMMENT_LIMIT} characters"
+                                else "${comment.length} / $COMMENT_LIMIT") }),
                     )
-                }
-                result?.let {
-                    Text(when (it) {
-                        "sent" -> "Sent to Menaka’s technical thread. Tap “$receipt” in chat for details."
-                        "busy" -> "The technical thread is busy. Nothing was sent. Try again later."
-                        "offline" -> "Reconnect in your private chat to send this."
-                        "unpaired" -> "Couldn’t verify this phone. Nothing was sent."
-                        "invalid" -> "Check for passwords or codes and make sure the message is still available."
-                        "skipped", "unavailable" -> "Nothing was sent. Try again later."
-                        else -> "Couldn’t confirm delivery. Check your chat for “$receipt” and don’t resend yet."
-                    }, color = if (finished) Ink.Primary else MaterialTheme.colorScheme.error)
-                    if (it == "unknown" && comment.isNotBlank()) {
-                        SelectionContainer { Text(comment.trim(), color = Ink.Secondary) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Lock, null, Modifier.padding(top = 2.dp).size(15.dp), tint = muted)
+                        val shared = when {
+                            referenceOnly -> "Only a message reference and your comment go to Menaka’s private support chat."
+                            problem -> "Menaka’s private support chat gets this preview, a message reference and your comment."
+                            else -> "Only your request goes to Menaka’s private support chat."
+                        }
+                        val access = if (problem) " Support may read the full message, related chat history and diagnostics." else ""
+                        Text("$shared$access Leave out passwords and codes.",
+                            color = muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    result?.let {
+                        Text(supportError(it, problem), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
-        },
-        dismissButton = {
-            if (!finished) TextButton(onClick = onDismiss, enabled = !sending) { Text("Cancel") }
-        },
-        confirmButton = {
-            if (finished) TextButton(onClick = onDismiss) { Text("Close") }
-            else TextButton(enabled = allowed, onClick = {
-                if (sending) return@TextButton
-                tick()
-                sending = true
-                result = null
-                val input = comment.trim()
-                scope.launch {
-                    result = try {
-                        when (val status = send(input)) {
-                            "sent", "busy", "offline", "unpaired", "invalid", "skipped", "unavailable" -> status
-                            else -> "unknown"
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!finished) TextButton(onClick = onDismiss, enabled = !sending,
+                    colors = ButtonDefaults.textButtonColors(contentColor = Ink.Primary)) { Text("Cancel") }
+                Button(modifier = Modifier.weight(1f).heightIn(min = 50.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    enabled = finished || allowed, colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = accent.onAccent()),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    onClick = {
+                        if (finished) return@Button onDismiss()
+                        if (sending) return@Button
+                        focus.clearFocus()
+                        tick()
+                        sending = true
+                        result = null
+                        val input = comment.trim()
+                        scope.launch {
+                            result = try {
+                                when (val status = send(input)) {
+                                    "sent", "busy", "offline", "unpaired", "invalid", "skipped", "unavailable",
+                                    "unsafe_comment", "missing_message" -> status
+                                    else -> "unknown"
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                "unknown"
+                            } finally {
+                                sending = false
+                            }
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        "unknown"
-                    } finally {
-                        sending = false
+                    }) {
+                    if (sending) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Ink.Primary)
+                        Spacer(Modifier.width(8.dp))
                     }
+                    Text(when {
+                        finished -> "Done"
+                        sending -> "Sending…"
+                        problem -> "Send report"
+                        else -> "Send request"
+                    }, color = if (sending) Ink.Primary else LocalContentColor.current)
                 }
-            }) { Text(if (sending) "Sending…" else "Send") }
-        },
-    )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportPreview(preview: String, accent: Color) {
+    var expanded by remember(preview) { mutableStateOf(false) }
+    var truncated by remember(preview) { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        Spacer(Modifier.matchParentSize().wrapContentWidth(Alignment.Start).width(3.dp).background(accent, CircleShape))
+        Column(Modifier.padding(start = 14.dp)) {
+            Text("Message preview", color = accent, style = MaterialTheme.typography.labelMedium)
+            Text(preview, Modifier.padding(top = 4.dp), color = Ink.Primary, style = MaterialTheme.typography.bodyMedium,
+                maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
+                onTextLayout = { if (!expanded) truncated = it.hasVisualOverflow })
+            if (truncated || expanded) {
+                Text(if (expanded) "Show less" else "Show full preview",
+                    Modifier.clickable(role = Role.Button) { expanded = !expanded }.heightIn(min = 48.dp).wrapContentHeight(),
+                    color = accent, style = MaterialTheme.typography.titleSmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SupportReceipt(problem: Boolean, status: String?, comment: String, accent: Color) {
+    val sent = status == "sent"
+    val missing = status == "missing_message"
+    val receipt = if (problem) "Problem report sent" else "Change request sent"
+    Row(Modifier.semantics { liveRegion = LiveRegionMode.Polite; heading() },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(when {
+            sent -> Icons.Rounded.CheckCircle
+            missing -> Icons.Rounded.Info
+            else -> Icons.Rounded.Schedule
+        }, null, Modifier.size(28.dp), tint = accent)
+        Text(when {
+            sent -> receipt
+            missing -> "Message unavailable"
+            else -> "Couldn’t confirm delivery"
+        }, style = MaterialTheme.typography.headlineSmall, color = Ink.Primary)
+    }
+    Text(when {
+        missing -> "Nothing was sent. " + (if (comment.isNotBlank()) "Copy your comment before closing. " else "") +
+            "In your private chat, press and hold another message and choose “Report a problem”."
+        !sent -> "Check your chat for “$receipt” before sending again. Your message may have gone through."
+        problem -> "If a receipt appears in chat, tap it to see your report details."
+        else -> "If a receipt appears in chat, tap it to check progress on your request."
+    }, color = Ink.Primary, style = MaterialTheme.typography.bodyLarge)
+    if (!sent && comment.isNotBlank()) {
+        SelectionContainer { Text(comment, Modifier.fillMaxWidth().background(Ink.Surface, MaterialTheme.shapes.large)
+            .padding(14.dp), color = Ink.Primary) }
+    }
+}
+
+private fun supportError(status: String, problem: Boolean) = when (status) {
+    "busy" -> "Support is busy. Nothing was sent. Try again in a moment."
+    "offline" -> "Reconnect to your private chat and try again."
+    "unpaired" -> "Couldn’t verify this phone. Check your connection to Menaka and try again."
+    "unsafe_comment" -> if (problem) "Remove private details, reword your comment or leave it blank."
+        else "Remove private details or reword your request and try again."
+    "invalid" -> "Couldn’t verify these details. Nothing was sent."
+    else -> "Support is unavailable. Nothing was sent. Try again later."
 }

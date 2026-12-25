@@ -126,7 +126,10 @@ async def support(adapter, frame, ws):
             fields.update(("message_id", "message"))
             if data.get("context") == "relevant":
                 fields.add("context")
-            if not data.get("message") or data["message"] != _selected(adapter._history, data.get("message_id")):
+            selected = _selected(adapter._history, data.get("message_id"))
+            reference_only = data.get("context") == "relevant" and data.get("message") == "[Message preview omitted]"
+            if not selected or (not reference_only and data.get("message") != selected):
+                status = "missing_message"
                 raise ValueError
         elif not data.get("comment", "").strip():
             raise ValueError
@@ -151,7 +154,7 @@ async def support(adapter, frame, ws):
                 receipt = hashlib.sha256(raw.encode()).hexdigest()  # Legacy broker.
             label = "Problem report sent" if data["action"] == "problem" else "Change request sent"
             # Android accepts 600 UTF-16 units, even when every character is an emoji.
-            detail = data["comment"].strip() or "You sent the selected message for review."
+            detail = data["comment"].strip() or "You reported a message without a comment."
             if len(detail) > 300:
                 detail = detail[:299] + "…"
             try:

@@ -1,6 +1,10 @@
 package app.dotshermes.ui.chat
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import org.robolectric.shadows.ShadowDialog
+import java.io.File
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -80,12 +84,74 @@ class SupportTest {
         assertNull(supportPayload(link, null, "x ".repeat(501)))
         for (bad in listOf(link.token, "password: private", "API_KEY=abc", "Bearer abc", "code\u202etext")) {
             assertNull(supportPayload(link, null, bad))
-            assertNull(supportPayload(link, message.copy(content = MessageContent.Text(bad)), ""))
+            assertNull(supportPayload(link, message, bad))
+        }
+        for (text in listOf("Drop a location pin. 📌", "PIN 1234", "Your code is 4567", link.token, "https://example.org/?x=y")) {
+            val raw = supportPayload(link, message.copy(content = MessageContent.Text(text)), "Please check")!!
+            assertFalse(raw.contains(text))
+            val report = JSONObject(raw)
+            assertEquals("[Message preview omitted]", report.getString("message"))
+            assertEquals("relevant", report.getString("context"))
+            assertEquals("selected", report.getString("message_id"))
+            assertEquals("Please check", report.getString("comment"))
         }
         val change = JSONObject(supportPayload(link, null, "  Larger text  ")!!)
         assertEquals("change", change.getString("action"))
         assertEquals("Larger text", change.getString("comment"))
         assertFalse(change.has("message") || change.has("message_id") || change.has("context"))
+    }
+
+    private fun snapshot(name: String) {
+        rule.waitForIdle()
+        val image = rule.runOnIdle {
+            val view = ShadowDialog.getLatestDialog().window!!.decorView
+            Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        }
+        File("build/zen-previews").apply { mkdirs() }.resolve("support-$name.png").outputStream().use {
+            image.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
+
+    @Test fun filteredMessageCanBeReportedWithoutCopyingIt() {
+        val text = "Drop a location pin. 📌"
+        val selected = message.copy(content = MessageContent.Text(text))
+        rule.setContent {
+            DotsTheme(DotAppearance().palette, dark = true) {
+                SupportDialog(text, {}, referenceOnly = app.dotshermes.device.supportSensitive(link, text)) {
+                    if (supportPayload(link, selected, it) == null) "unsafe_comment" else "sent"
+                }
+            }
+        }
+        rule.onNodeWithText(text).assertDoesNotExist()
+        rule.onNodeWithText("Preview hidden", substring = true).assertIsDisplayed()
+        val field = rule.onNodeWithText("Comment (optional)")
+        field.performTextInput("PIN 1234")
+        rule.onNodeWithText("Send report").performClick()
+        rule.onNodeWithText("Remove private details", substring = true).assertIsDisplayed()
+        snapshot("error")
+        field.performTextReplacement("Please check the map.")
+        snapshot("hidden")
+        rule.onNodeWithText("Send report").performClick()
+        rule.onNodeWithText("Problem report sent").assertIsDisplayed()
+        snapshot("sent")
+    }
+
+    @Test fun unavailableMessageKeepsDraftWithoutOfferingToResend() {
+        rule.setContent {
+            DotsTheme(DotAppearance().palette) {
+                SupportDialog("A meeting at the library. ".repeat(15), {}) { "missing_message" }
+            }
+        }
+        rule.onNodeWithText("Show full preview").performClick()
+        rule.onNodeWithText("Show less").performScrollTo().performClick()
+        rule.onNodeWithText("Comment (optional)").performTextInput("Please check the time.")
+        snapshot("long")
+        rule.onNodeWithText("Send report").performClick()
+        rule.onNodeWithText("Message unavailable").assertIsDisplayed()
+        rule.onNodeWithText("Please check the time.").assertIsDisplayed()
+        rule.onNodeWithText("Send report").assertDoesNotExist()
+        rule.onNodeWithText("Done").assertIsDisplayed()
+        snapshot("missing")
     }
 
     @Test fun holdReportCancelAndSendOnceWithoutChat() {
@@ -119,16 +185,17 @@ class SupportTest {
             assertEquals(message, selected)
         }
         report()
+        snapshot("report")
         rule.onNodeWithText("Cancel").performClick()
         assertTrue(sent.isEmpty())
         report()
-        rule.onNodeWithText("Send").assertIsEnabled().performClick()
+        rule.onNodeWithText("Send report").assertIsEnabled().performClick()
         rule.onNodeWithText("Sending…").assertIsNotEnabled()
         rule.onNodeWithText("Cancel").assertIsNotEnabled()
+        snapshot("sending")
         rule.runOnIdle { receipt.complete("sent") }
-        rule.onNodeWithText("Sent to Menaka", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Problem report sent", substring = true).assertIsDisplayed()
-        rule.onNodeWithText("Close").performClick()
+        rule.onNodeWithText("Done").performClick()
         assertEquals(listOf(""), sent)
     }
 
@@ -143,13 +210,13 @@ class SupportTest {
             }
         }
         rule.onNodeWithText("What would you change?").performTextInput("Larger text")
-        rule.onNodeWithText("Send").performClick()
+        rule.onNodeWithText("Send request").performClick()
         rule.onNodeWithText("Nothing was sent", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Larger text").assertExists()
         rule.onNodeWithText("Change request sent", substring = true).assertDoesNotExist()
-        rule.onNodeWithText("Send").assertIsEnabled().performClick()
+        rule.onNodeWithText("Send request").assertIsEnabled().performClick()
         rule.onNodeWithText("Change request sent", substring = true).assertIsDisplayed()
-        rule.onNodeWithText("Send").assertDoesNotExist()
+        rule.onNodeWithText("Send request").assertDoesNotExist()
         assertEquals(listOf("Larger text", "Larger text"), attempts)
     }
 
@@ -171,8 +238,9 @@ class SupportTest {
         assertTrue(seen.isEmpty())
         rule.onNodeWithText("Change request sent").performClick()
         rule.onNodeWithText("Request received").assertIsDisplayed()
-        rule.onNodeWithText("No later update recorded.").assertIsDisplayed()
+        rule.onNodeWithText("No updates yet.").assertIsDisplayed()
         rule.onNodeWithText("Larger text").assertIsDisplayed()
+        snapshot("progress")
         for (stage in listOf("Testing", "Released", "Couldn’t load progress")) {
             rule.onNodeWithContentDescription("Refresh progress").performClick()
             rule.onNodeWithText(stage).assertIsDisplayed()
@@ -181,6 +249,7 @@ class SupportTest {
         rule.runOnIdle { item = change.copy(record = MessageContent.Action("Problem report sent", "Example")) }
         rule.onNodeWithText("Problem report sent").performClick()
         rule.onNodeWithText("Example").assertIsDisplayed()
+        snapshot("details")
         rule.onNodeWithText("Latest progress").assertDoesNotExist()
         assertEquals(List(4) { key }, seen)
         assertNull(parseChangeProgress(JSONObject().put("stage", "released")))
@@ -223,20 +292,21 @@ class SupportTest {
         rule.onNodeWithText("Request a change").performScrollTo().performClick()
         rule.onNodeWithText("Only your request goes", substring = true).assertIsDisplayed()
         rule.onNodeWithText("related chat history", substring = true).assertDoesNotExist()
-        rule.onNodeWithText("Send").assertIsNotEnabled()
+        rule.onNodeWithText("Send request").assertIsNotEnabled()
         val field = rule.onNodeWithText("What would you change?")
         field.performTextInput("   ")
-        rule.onNodeWithText("Send").assertIsNotEnabled()
+        rule.onNodeWithText("Send request").assertIsNotEnabled()
         field.performTextReplacement("Larger text")
-        rule.onNodeWithText("Send").performClick()
-        rule.onNodeWithText("thread is busy", substring = true).assertExists()
-        rule.onNodeWithText("Send").performClick()
+        rule.onNodeWithText("Send request").performClick()
+        rule.onNodeWithText("is busy", substring = true).assertExists()
+        rule.onNodeWithText("Send request").performClick()
         rule.onNodeWithText("Reconnect", substring = true).assertExists()
-        rule.onNodeWithText("Send").performClick()
+        rule.onNodeWithText("Send request").performClick()
         rule.onNodeWithText("Couldn’t confirm", substring = true).assertExists()
         rule.onNodeWithText("Larger text").assertIsDisplayed()
         rule.onNodeWithText("Check your chat", substring = true).assertExists()
-        rule.onNodeWithText("Send").assertDoesNotExist()
+        rule.onNodeWithText("Send request").assertDoesNotExist()
+        snapshot("unknown")
         assertEquals(List(3) { "Larger text" }, sent)
     }
 

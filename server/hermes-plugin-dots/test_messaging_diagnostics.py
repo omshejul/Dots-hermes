@@ -266,6 +266,22 @@ class PrivateSupport(unittest.IsolatedAsyncioTestCase):
             self.assert_reply(status if status != "answered" else "unknown")
         self.adapter.reminders.confirmed.assert_not_awaited()
 
+    async def test_signed_reference_needs_private_selection_and_context(self):
+        data = dict(self.data, context="relevant", message="[Message preview omitted]")
+        with patch.dict(self.event, text="Drop a location pin. 📌"):
+            await self.send(data)
+            self.assert_reply("sent")
+            self.request.assert_called_once_with(dict(action="support", payload=json.dumps(data), proof="a" * 64))
+        for changes in (dict(room=["other"]), dict(speaker="other"), dict(type="approval"), dict(text="")):
+            with patch.dict(self.event, changes):
+                await self.send(data)
+                self.assert_reply("missing_message")
+                self.request.assert_not_called()
+        del data["context"]
+        await self.send(data)
+        self.assert_reply("missing_message")
+        self.request.assert_not_called()
+
     async def test_confirmed_change_uses_one_feed_key_per_delivery(self):
         record = AsyncMock()
         self.adapter.reminders = SimpleNamespace(confirmed=record)
@@ -285,7 +301,7 @@ class PrivateSupport(unittest.IsolatedAsyncioTestCase):
         self.event.update(role="agent", final=True, text="Audio call · 1:12",
                           audio_call=dict(direction="outgoing", duration_s=72, summary="Private"))
         await self.send(dict(self.data, message="Missed audio call"))
-        self.assert_reply("invalid")
+        self.assert_reply("missing_message")
         await self.send(dict(self.data, message="Audio call"))
         self.assert_reply("sent")
         label, detail, key = record.await_args.args
@@ -326,7 +342,7 @@ class PrivateSupport(unittest.IsolatedAsyncioTestCase):
                         dict(message="> unrelated reply\n\nYes"), dict(history=[]), dict(action="report"),
                         dict(action="change", comment="extra message"), dict(action="approve")):
             await self.send(dict(self.data, **changes))
-            self.assert_reply("invalid")
+            self.assert_reply("missing_message" if "message" in changes or "message_id" in changes else "invalid")
             self.request.assert_not_called()
         for changes in (dict(ref="bad"), dict(proof=""), dict(payload="{"), dict(review_id="review-id")):
             await self.send(**changes)
