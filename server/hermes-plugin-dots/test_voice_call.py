@@ -147,11 +147,62 @@ class LiveVoice(IsolatedAsyncioTestCase):
         self.assertNotIn("green tea", str(event))
         self.assertNotIn("sounds great", str(event))
         self.assertTrue(self.model.call_args.kwargs["strict"])
+        self.assertIn("English only", self.model.call_args.args[0])
         self.assertEqual(json.loads(self.model.call_args.args[1])["conversation"],
                          [["caller", "What about green tea?"], ["Menaka", "That sounds great."]])
         a.handle_message.assert_not_called()
         a._push.assert_awaited_once_with(event)
         a._notify.assert_not_called()
+
+    async def test_only_retained_private_call_recap_follows_into_chat_and_voice(self):
+        a = self.gateway()
+        card = dict(type="message", role="agent", text="Audio call", chat="owner",
+                    transcript="Never include raw words", audio_call=dict(summary="We chose the noon train."))
+        a._history.add(dict(card, id="private"))
+        other = dict(card, audio_call=dict(summary="Excluded recap"))
+        for index, fields in enumerate((dict(room=["guest"]), dict(speaker="guest"), dict(turn="group"),
+                                        dict(chat="other"), dict(hidden=True), dict(deleted=True),
+                                        dict(audio_call=dict(missed=True, summary="Excluded recap")))):
+            a._history.add(dict(other, id=str(index), **fields))
+        follow = dict(type="message", chat="owner", id="follow", role="user", text="Which train?")
+        context = adapter.ticket_context(a, follow)
+        self.assertIn("noon train", context)
+        self.assertNotIn("Excluded recap", context)
+        self.assertNotIn("raw words", context)
+        self.assertIsNone(adapter.ticket_context(a, dict(follow, room=["guest"])))
+        self.assertIsNone(adapter.ticket_context(a, dict(follow, chat="guest")))
+        a._rooms["owner"] = object()
+        self.assertFalse(adapter._call_recap(a))
+        a._rooms.clear()
+
+        async def respond(event):
+            self.assertIn("noon train", event.channel_context)
+            self.assertNotIn("noon train", event.text)
+            await a.on_processing_start(event)
+            await a.send("owner", "At noon.")
+            await a.on_processing_complete(event, "success")
+
+        a.handle_message.side_effect = respond
+        self.assertEqual(await a._voice_request("Which train?", ""), "At noon.")
+        self.audio.put_nowait(SimpleNamespace(type=WSMsgType.CLOSE))
+        await a._voice_call(self.phone)
+        sent = [c.args[0] for c in self.api.send_json.await_args_list]
+        self.assertEqual(sent[1]["type"], "session.thinking.append")
+        self.assertIn("noon train", sent[1]["content"])
+        self.assertNotIn("raw words", str(sent))
+        self.assertNotIn("Excluded recap", str(sent))
+        self.assertNotIn("noon train", str(self.phone.send_json.await_args_list))
+        a._history.clear_owner()
+        self.assertNotIn("noon train", adapter.ticket_context(a, follow))
+        self.assertFalse(adapter._call_recap(a))
+
+    async def test_incoming_call_does_not_preload_private_recap(self):
+        a = self.gateway("Book club")
+        a._history.add(dict(type="message", role="agent", id="private", chat="owner",
+                            audio_call=dict(summary="Private train plans.")))
+        self.audio.put_nowait(SimpleNamespace(type=WSMsgType.CLOSE))
+        await a._voice_call(self.phone)
+        self.assertNotIn("Private train plans", str(self.api.send_json.await_args_list))
 
     async def test_interrupted_reminder_with_unavailable_summary(self):
         a = self.gateway("Book club")
@@ -161,7 +212,7 @@ class LiveVoice(IsolatedAsyncioTestCase):
         await a._voice_call(self.phone)
         event, = a._history.since(0)[0]
         self.assertEqual(event["audio_call"]["direction"], "incoming")
-        self.assertIn("Book club", event["audio_call"]["summary"])
+        self.assertEqual(event["audio_call"]["summary"], "Menaka called about a reminder.")
         self.assertNotIn("switch", str(event))
 
     async def test_no_connection_no_entry_and_silent_call_no_model(self):
@@ -197,7 +248,7 @@ class LiveVoice(IsolatedAsyncioTestCase):
         missed, answered = a._history.since(0)[0]
         self.assertTrue(missed["audio_call"]["missed"])
         self.assertNotIn("missed", answered["audio_call"])
-        self.assertIn("Collect tickets", answered["audio_call"]["summary"])
+        self.assertEqual(answered["audio_call"]["summary"], "Menaka called about a reminder.")
 
     async def test_clear_during_summary_never_restores_a_call(self):
         a = self.gateway()
@@ -218,10 +269,12 @@ class LiveVoice(IsolatedAsyncioTestCase):
         self.gateway()
         call = Call()
         call.note("caller", "When is choir?")
-        for result in ("SKIP", "When is choir?", "Caller: When is choir?\nMenaka: Tuesday",
+        for result in ("SKIP", "When is choir?", "चर्चा झाली.", "Caller: When is choir?\nMenaka: Tuesday",
                        "You asked “When is choir?” during our call.", "You asked me when is choir?"):
             self.model.return_value = result
             self.assertEqual(call.summary(None), call.fallback())
+        call.reminder = "चहा"
+        self.assertEqual(call.fallback(), "Menaka called about a reminder.")
 
     async def test_delegation_keeps_streamed_reply_private_and_preserves_approvals_and_files(self):
         a = self.gateway()
@@ -393,7 +446,9 @@ class CallScreenGuide(IsolatedAsyncioTestCase):
         with patch.object(voice_call, "_screen_hint", return_value=dict(mode="step", **step)) as lookup:
             await self.stream()
         lookup.assert_awaited_once_with(self.client, self.jpeg, "Find display")
-        self.phone.send_json.assert_any_await(dict(type="guide", id=2, **step))
+        self.phone.send_json.assert_any_await(dict(type="guide", id=2, speak=True, **step))
+        self.assertEqual([(c.args[0]["id"], c.args[0]["state"]) for c in self.phone.send_json.await_args_list
+                          if c.args[0]["type"] == "screen_status"], [(1, "received"), (2, "received"), (2, "visible")])
         self.assertNotIn(self.jpeg, str(self.api.send_json.await_args_list) + str(self.call.notes))
         self.assertNotIn("Look for the sun", str(self.call.notes))
         self.request.assert_not_called()
@@ -408,7 +463,35 @@ class CallScreenGuide(IsolatedAsyncioTestCase):
         self.phone.send_json.side_effect = recv
         await self.stream()
         self.client.post.assert_not_called()
+        self.phone.send_json.assert_any_await(dict(type="screen_status", id=1, state="waiting"))
+        self.assertNotIn("visible", str(self.phone.send_json.await_args_list))
         self.assertIsNone(self.phone.send_json.await_args.args[0]["target"])
+
+    async def test_clarification_does_not_block_next_screen_or_repeat_speech(self):
+        self.control("say", text="Show settings")
+        self.control("screen", id=1, jpeg=self.jpeg)
+
+        async def recv(data):
+            if data["type"] == "guide":
+                if data["id"] == 1:
+                    self.control("screen_stop")
+                    self.control("screen", id=2, jpeg=self.jpeg)
+                else:
+                    self.close()
+
+        self.phone.send_json.side_effect = recv
+
+        def step(*args):
+            return dict(mode="clarify", title="Which setting?", detail="", target=None)
+
+        with patch.object(voice_call, "_screen_hint", side_effect=step) as lookup:
+            await self.stream()
+        self.assertEqual(lookup.await_count, 2)
+        sent = [c.args[0] for c in self.phone.send_json.await_args_list]
+        self.assertEqual([e["speak"] for e in sent if e["type"] == "guide"], [True, False])
+        self.assertIn(dict(type="screen_status", id=2, state="visible"), sent)
+        self.assertEqual(sum(c.args[0]["type"] == "session.commentary.append"
+                             for c in self.api.send_json.await_args_list), 1)
 
     async def test_screen_stop_cancels_an_active_lookup_without_late_cues(self):
         self.control("say", text="Find brightness")
@@ -427,7 +510,9 @@ class CallScreenGuide(IsolatedAsyncioTestCase):
         with patch.object(voice_call, "_screen_hint", side_effect=lookup):
             await self.stream()
         self.assertTrue(cancelled.is_set())
-        self.phone.send_json.assert_awaited_once_with(dict(type="ready", guide=True))
+        self.assertEqual([c.args[0] for c in self.phone.send_json.await_args_list], [
+            dict(type="ready", guide=True), dict(type="screen_status", id=1, state="received")])
+        self.assertIn("No current screen", str(self.api.send_json.await_args_list))
         self.assertNotIn("Late", str(self.api.send_json.await_args_list))
 
     async def test_screen_error_is_private_and_does_not_end_audio(self):
@@ -443,6 +528,8 @@ class CallScreenGuide(IsolatedAsyncioTestCase):
         with patch.object(voice_call, "_screen_hint", side_effect=OSError("sensitive")):
             await self.stream()
         self.assertNotIn("sensitive", str(self.phone.send_json.await_args_list))
+        self.assertNotIn("visible", str(self.phone.send_json.await_args_list))
+        self.assertIn("could not read", str(self.api.send_json.await_args_list))
         self.assertIn("input_audio.append", str(self.api.send_json.await_args_list))
 
     async def test_private_images_invalid_regions_and_no_tool_or_storage(self):
@@ -459,6 +546,11 @@ class CallScreenGuide(IsolatedAsyncioTestCase):
                 self.assertIsNone(result["target"])
                 if mode == "private":
                     self.assertNotIn("theme", str(result))
+            output["mode"] = "unreadable"
+            response.json = AsyncMock(return_value=dict(status="completed", output=[
+                dict(type="message", content=[dict(type="output_text", text=json.dumps(output))])]))
+            with self.assertRaises(ValueError):
+                await voice_call._screen_hint(self.client, self.jpeg, "Find display")
         payload = self.client.post.call_args.kwargs["json"]
         self.assertFalse(payload["store"])
         self.assertNotIn("tools", payload)
