@@ -84,6 +84,17 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertEqual((await d.work(self.r, args))["status"], "acknowledged")
         self.assertIn(url, self.command.call_args.kwargs["body"])
 
+    async def test_markdown_retry(self):
+        url = "https://example.org/Guide_(city)?lang=en"
+        self.r.hist.get.return_value["text"] = f"> [Guide]({url}). [Private]({url}&token=abc)\n\nTry again"
+        args = dict(self.args, kind="browser")
+        for other in (url + ")", url + "&token=abc", url.split("?")[0], "https://other.example"):
+            self.assertEqual((await d.work(self.r, dict(args, brief=f"Open {other}")))["status"], "invalid")
+        self.command.assert_not_called()
+        self.command.return_value = self.receipt
+        self.assertEqual((await d.work(self.r, dict(args, brief=f"Open {url}")))["status"], "acknowledged")
+        self.assertIn(url, self.command.call_args.kwargs["body"])
+
     async def test_browser_is_private_and_accepts_only_its_own_worker(self):
         args = dict(self.args, kind="browser", brief="Compare public dates on a calendar")
         self.assertEqual(await d.dispatch(self.r, "chat:auto", "browser", args["brief"], sequence=1),

@@ -43,6 +43,23 @@ def printable(text):
     return all(c.isprintable() or c in "\n\u200c\u200d\u00a0\u202f" for c in text)
 
 
+def supplied_pages(text):
+    for match in PAGE_LINK.finditer(text):
+        link = match.group()
+        if text[max(0, match.start() - 2):match.start()] == "](":
+            # The first unmatched close ends the Markdown destination, not the URL.
+            depth = 0
+            for i, char in enumerate(link):
+                if char == "(":
+                    depth += 1
+                elif char == ")":
+                    if not depth:
+                        link = link[:i]
+                        break
+                    depth -= 1
+        yield link
+
+
 def safe_page(link):
     # Numeric path segments are common post IDs. Keep private-data checks elsewhere.
     path, _, query = link.partition("?")
@@ -402,7 +419,7 @@ async def dispatch(r, turn, kind, brief, *, sequence=None, update="", continuati
     prose = brief
     if kind in BROWSERS and "://" in brief:
         messages = continuation[1].values() if continuation else [r.hist.get(turn) or {}]
-        supplied = {url for m in messages for url in PAGE_LINK.findall(m.get("text") or "")}
+        supplied = {url for m in messages for url in supplied_pages(m.get("text") or "")}
         for link in PAGE_LINK.findall(brief):
             if link not in supplied or not safe_page(link):
                 return {"status": "invalid", "instruction": "Use the exact HTTPS page link from her request without credentials."}
