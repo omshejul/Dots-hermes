@@ -215,6 +215,49 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         stale = await tools.call(dict(tool="instagram_reply", owner_turn=token, message_id="old", text="late"))
         self.assertEqual(stale["status"], "stale")
 
+    async def test_failed_download_can_retry_and_refresh_in_same_turn(self):
+        from .place_bridge import PlaceBridge
+        tools = object.__new__(PlaceBridge)
+        seen = []
+        def download(root, url):
+            seen.append(root)
+            if len(seen) < 3:
+                raise TimeoutError
+            (root / "photo-00.jpg").write_bytes(b"fixture")
+            return ""
+        async def answer(role, mid, payload):
+            data = json.loads(payload)
+            self.assertEqual(data["media_status"], "unavailable")
+            args = dict(tool="instagram_get_media", owner_turn=data["owner_turn"], message_id=mid)
+            self.assertEqual(await tools.call(args), {"status": "unavailable"})
+            first = await tools.call(args)
+            self.assertEqual(first["status"], "ready")
+            self.assertEqual(first, await tools.call(args))
+            second = await tools.call(dict(args, refresh=True))
+            self.assertNotEqual(first["local_images"], second["local_images"])
+            self.assertTrue(Path(first["local_images"][0]).exists())
+            return {}
+        self.channel.hermes_reply = answer
+        with patch.object(bridge.instagram_media, "download", side_effect=download):
+            await self.channel.respond("a", dict(role="owner", kind="post", id="share",
+                                       url="https://www.instagram.com/p/ABC123/"))
+        self.assertEqual(len(seen), 4)
+        self.assertFalse(any(path.exists() for path in seen))
+
+    async def test_stalled_turn_releases_files_at_deadline(self):
+        files = []
+        async def hold(role, mid, payload):
+            files.append(Path(json.loads(payload)["local_images"][0]))
+            await asyncio.Event().wait()
+        self.channel.hermes_reply = hold
+        def download(root, url):
+            (root / "photo-00.jpg").touch()
+        with patch.object(bridge.instagram_media, "download", side_effect=download), patch.object(bridge, "MEDIA_TTL", .2):
+            with self.assertRaises(TimeoutError):
+                await self.channel.respond("a", dict(role="owner", kind="post", id="share",
+                                           url="https://www.instagram.com/p/ABC123/"))
+        self.assertFalse(files[0].exists())
+
     async def test_native_post_then_question_can_inspect_the_shared_preview(self):
         from .place_bridge import PlaceBridge
         tools = object.__new__(PlaceBridge)
@@ -317,14 +360,21 @@ class InstagramBridge(IsolatedAsyncioTestCase):
                 preview = "https://scontent.cdninstagram.com/slide.jpg"
                 post = dict(id="second", role="owner", kind="post", preview=preview,
                             url="https://www.instagram.com/p/ABC123/")
-                queue.put_nowait(("a", post))
-                while not self.channel.received(post):
-                    await asyncio.sleep(.01)
-                self.assertNotIn(preview, str(steered.call_args))
                 def download(root, url, **kwargs):
                     self.assertEqual(kwargs["preview"], preview)
                     (root / "preview.jpg").write_bytes(b"fixture")
+                    return ""
                 with patch.object(bridge.instagram_media, "download", side_effect=download) as fetch:
+                    queue.put_nowait(("a", post))
+                    while not self.channel.received(post):
+                        await asyncio.sleep(.01)
+                    self.assertNotIn(preview, str(steered.call_args))
+                    evidence = steered.call_args.args[2]
+                    self.assertEqual(evidence["media_status"], "preview")
+                    image = Path(evidence["local_images"][0])
+                    self.assertEqual(image.read_bytes(), b"fixture")
+                    fetch.assert_called_once()
+                    fetch.reset_mock()
                     args = dict(tool="instagram_get_media", owner_turn=token, message_id="second")
                     result = await tools.call(args)
                     self.assertEqual(result["status"], "ready")
@@ -332,7 +382,7 @@ class InstagramBridge(IsolatedAsyncioTestCase):
                     self.assertEqual(result, await tools.call(args))
                     fetch.assert_called_once()
                 finished.set()
-                while Path(result["local_images"][0]).exists():
+                while image.exists() or Path(result["local_images"][0]).exists():
                     await asyncio.sleep(.01)
                 self.assertEqual((await tools.call(args))["status"], "stale")
         finally:
@@ -384,3 +434,36 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         for fields in (dict(is_shh_mode=True), dict(content=dict(view_mode="REPLAYABLE")),
                        dict(content=dict(attachments=[dict(is_view_once=True)]))):
             self.assertIsNone(bridge.incoming(dict(type="message", message=msg, raw=dict(message=fields))))
+
+    async def test_direct_voice_note_auto_fetch_then_read_again_until_source_expires(self):
+        from .place_bridge import PlaceBridge
+        tools = object.__new__(PlaceBridge)
+        url = "https://scontent.cdninstagram.com/example?signature=temporary"
+        msg = dict(id="voice", sender_fbid="22", thread_fbid="b", kind="other", type="VOICE_MESSAGE",
+                   attachments=[dict(type="AUDIO", url=url)])
+        _, thread, event = bridge.incoming(dict(type="message", message=msg))
+        seen = []
+        def download(folder, *args, **kwargs):
+            self.assertEqual(args[-1], "--direct")
+            self.assertIn(url, kwargs["stdin"])
+            (folder / "audio-00.m4a").write_bytes(b"fixture")
+            return ""
+        async def answer(role, mid, payload):
+            self.assertNotIn(url, payload)
+            data = json.loads(payload)
+            if mid != "voice":
+                data = await tools.call(dict(tool="instagram_get_media", message_id="voice",
+                                             owner_turn=data["owner_turn"], refresh=True))
+            seen.append(data)
+            return {}
+        self.channel.hermes_reply = answer
+        with patch.object(bridge.instagram_media, "_run", side_effect=download) as reader:
+            await self.channel.respond(thread, dict(event, role="friend"))
+            await self.channel.respond(thread, dict(role="friend", id="again", kind="text"))
+            self.channel.previews.clear()
+            await self.channel.respond(thread, dict(role="friend", id="later", kind="text"))
+        self.assertEqual(reader.call_count, 2)
+        self.assertEqual(seen[0]["media_status"], "ready")
+        self.assertEqual(seen[1]["status"], "ready")
+        self.assertFalse(any(Path(row["local_audio"][0]).exists() for row in seen[:2]))
+        self.assertEqual(seen[2], {"status": "unavailable"})
