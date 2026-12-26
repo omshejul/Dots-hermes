@@ -274,7 +274,112 @@ class Check(IsolatedAsyncioTestCase):
         google.return_value = {"tasks":[dict(id=str(i),title="🟢 Call mum",due=d,status=s)
               for i,(d,s) in enumerate([("2029-12-30","completed"),("2029-12-31","needsAction"),
                                          ("2030-01-02","needsAction"),("","needsAction")])]}
-        self.assertEqual(h.tasks(None,self.now),google.return_value["tasks"])
+        self.assertEqual(h.tasks(None,self.now),[{**row,"list":"@default"} for row in google.return_value["tasks"]])
+
+    def stale_setup(self):
+        self.setup_planner()
+        self.db.isolation_level = None
+        self.db.execute("CREATE TABLE heartbeat_seen(id TEXT PRIMARY KEY, sent INTEGER)")
+        patcher = patch.object(h, "google_account", return_value="a")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def stale_plan(self, rows, remove, live=None, write=None):
+        """Run one plan against fictional Google Tasks. Return payload and the writes made."""
+        state = {row["id"]: dict(row) for row in (live or rows)}
+        writes = []
+
+        def read(tool, *args, **kw):
+            ident = args[-1]
+            if "done" in args:
+                self.assertLess(args.index("--results-only"), args.index("tasks"))
+                writes.append(ident)
+                if write != "lost":
+                    state[ident]["status"] = "completed"
+                if write:
+                    raise h.subprocess.TimeoutExpired("gog", 40)
+            else:
+                self.assertIn("--readonly", args)
+            return {"task": state[ident]}
+        with patch.object(h, "read", side_effect=read), patch.object(
+                reminder_voice, "isolated_reply", return_value=h.json.dumps(dict(remove=remove))) as reply:
+            await h.plan(self.r, {"tasks": rows}, [], int(self.now.timestamp()))
+        return h.json.loads(reply.call_args.args[1]), writes
+
+    @staticmethod
+    def task(ident="t1", **extra):
+        return {**dict(id=ident, list="L", title="🟢 Pack for "+ident, due="2029-12-30T00:00:00Z",
+                       notes="Fictional", status="needsAction"), **extra}
+
+    async def test_stale_task_moves_to_completed_with_a_receipt(self):
+        self.stale_setup()
+        row = self.task()
+        src = h.task_source(row)
+        self.db.execute("INSERT INTO planned VALUES(?,'r1',0)", (src,))
+        self.db.execute("INSERT INTO tasks(id,title,due,next) VALUES('r1','Pack',1893500000,1893500000)")
+        payload, writes = await self.stale_plan([row], [dict(source=src, reason="The trip is over.")])
+        self.assertEqual(writes, ["t1"])
+        self.assertIn(["Pack", "2030-01-01T17:43:20+05:30", "reminder:r1"], payload["existing"])
+        self.assertEqual(self.db.execute("SELECT * FROM tasks").fetchall(), [])
+        (label, detail), = self.db.execute("SELECT label,detail FROM chat_actions")
+        self.assertEqual(label, "Outdated task removed")
+        self.assertIn("The trip is over.\nStill under Completed", detail)
+        # She reopened it, so it stays.
+        _, writes = await self.stale_plan([row], [dict(source=src, reason="The trip is over.")])
+        self.assertEqual(writes, [])
+
+    async def test_stale_removal_skips_anything_changed_shared_partial_or_unseen(self):
+        self.stale_setup()
+        row = self.task()
+        item = [dict(source=h.task_source(row), reason="Over.")]
+        for live in ({"title": "🟢 New plan"}, {"notes": "User notes: keep"}, {"status": "completed"}):
+            _, writes = await self.stale_plan([row], item, live=[{**row, **live}])
+            self.assertEqual(writes, [])
+        for extra in ({"assignmentInfo": {"surfaceType": "DOCUMENT"}}, {"notes": "n"*601}):
+            changed = self.task(**extra)
+            _, writes = await self.stale_plan([changed], [dict(source=h.task_source(changed), reason="Over.")])
+            self.assertEqual(writes, [])
+        _, writes = await self.stale_plan([row, self.task("child", parent="t1")], item)
+        self.assertEqual(writes, [])
+        for bad in ([dict(source="task:nope", reason="Over.")], [dict(source=item[0]["source"])], ["x"], "x"):
+            _, writes = await self.stale_plan([row], bad)
+            self.assertEqual(writes, [])
+        self.assertEqual(self.db.execute("SELECT * FROM chat_actions").fetchall(), [])
+
+    async def test_stale_removal_is_bounded_and_never_writes_twice(self):
+        self.stale_setup()
+        rows = [self.task(f"t{i}") for i in range(8)]
+        remove = [dict(source=h.task_source(row), reason="Over.") for row in rows]
+        _, writes = await self.stale_plan(rows, remove)
+        self.assertEqual(len(writes), 3)
+        _, writes = await self.stale_plan(rows[3:], remove[3:])
+        self.assertEqual(len(writes), 2)
+        _, writes = await self.stale_plan(rows[5:], remove[5:])
+        self.assertEqual(writes, [])
+
+    async def test_stale_removal_reads_back_an_uncertain_write(self):
+        for write, receipts in (("late", 1), ("lost", 0)):
+            with self.subTest(write):
+                self.setUp()
+                self.stale_setup()
+                row = self.task()
+                _, writes = await self.stale_plan([row], [dict(source=h.task_source(row), reason="Over.")], write=write)
+                self.assertEqual(writes, ["t1"])
+                self.assertEqual(self.db.execute("SELECT count(*) FROM chat_actions").fetchone()[0], receipts)
+
+    async def test_stale_reminder_removal_leaves_alarms_repeats_and_medicine(self):
+        self.stale_setup()
+        for ident, title, urgent, period in (("one", "Leave for the fair", 0, 0), ("alarm", "Wake", 1, 0),
+                                             ("daily", "Stretch", 0, 1), ("med", "Take tablets", 0, 0)):
+            self.db.execute("INSERT INTO tasks(id,title,due,next,urgent,period) VALUES(?,?,1893500000,1893500000,?,?)",
+                            (ident, title, urgent, period))
+        payload, _ = await self.stale_plan([], [dict(source="reminder:one", reason="The fair was cancelled.")])
+        self.assertEqual([x[2:] for x in payload["existing"] if x[0] != "Leave for the fair"], [[], [], []])
+        self.assertEqual({x for x, in self.db.execute("SELECT id FROM tasks")}, {"alarm", "daily", "med"})
+        for ident in ("alarm", "daily", "med"):
+            await self.stale_plan([], [dict(source="reminder:"+ident, reason="Over.")])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM tasks").fetchone()[0], 3)
+        self.assertEqual(self.db.execute("SELECT label FROM chat_actions").fetchall(), [("Outdated reminder removed",)])
 
     @patch.object(h, "read")
     def test_delegated_only(self, read):

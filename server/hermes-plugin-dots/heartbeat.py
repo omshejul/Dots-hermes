@@ -1,4 +1,4 @@
-"""Menaka-only check. No writes to Google, WhatsApp or T3."""
+"""Menaka-only check. Its only outside write closes a stale Google Task, which stays restorable."""
 import asyncio
 from contextlib import closing
 from functools import lru_cache
@@ -56,6 +56,71 @@ def google_account(home):
 
 def google(home, *args):
     return read("gog", "--account", google_account(home), "--json", "--no-input", "--readonly", *args)
+
+
+def task_source(row):
+    return "task:" + key(row["id"], row.get("due"), row.get("title"), row.get("notes"))
+
+
+def close_task(home, row):
+    """Complete one task if it is still exactly what the planner read. Return whether it is closed."""
+    where = row["list"], row["id"]
+
+    def live():
+        return google(home, "tasks", "get", *where)["task"]
+    task = live()
+    if task.get("status") != "needsAction" or task_source(task) != task_source(row):
+        return False
+    try:
+        # --results-only before the command skips the wrapper's "Task completed" receipt. She didn't do it.
+        read("gog", "--account", google_account(home), "--json", "--no-input", "--results-only",
+             "tasks", "done", *where)
+    except (subprocess.SubprocessError, ValueError):
+        pass  # The outcome is unknown, so only the read below decides. Never write twice.
+    return live().get("status") == "completed"
+
+
+async def clear_stale(r, stale, opened, shown, now, valid):
+    """Apply at most three clear cases per check and five a day. Never close a reopened item again."""
+    from . import commitments
+    from .reminders import record_action
+    db = r.db
+    used = db.execute("SELECT count(*) FROM heartbeat_seen WHERE id LIKE 'removed:%' AND sent>?", (now-86400,)).fetchone()[0]
+    for item in stale[:min(3, max(0, 5-used))]:
+        source, reason = item.get("source"), item.get("reason")
+        if (not isinstance(source, str) or not isinstance(reason, str) or not 0 < len(reason.strip()) <= 160
+                or not reason.isprintable()):
+            continue
+        if source in shown:
+            title, due = shown[source]
+            ident = source.partition(":")[2]
+            if not valid() or not db.execute("""DELETE FROM tasks WHERE id=? AND title=? AND due=? AND next IS NOT NULL
+                    AND batch IS NULL AND urgent=0 AND period=0""", (ident, title, due)).rowcount:
+                continue
+            commitments.finish(db, ident, "no_longer_relevant", now)
+            receipt, label = source, "Outdated reminder removed"
+        elif source in opened:
+            row = opened[source]
+            receipt, label = "task:" + row["id"], "Outdated task removed"
+            if not valid() or db.execute("SELECT 1 FROM heartbeat_seen WHERE id=?", ("removed:"+receipt,)).fetchone():
+                continue
+            try:
+                if not await asyncio.to_thread(close_task, r.home, row):
+                    continue
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+                log.warning("Could not close a stale task")
+                continue
+            linked = db.execute("SELECT task FROM planned WHERE source=?", (source,)).fetchone()
+            if linked and linked[0]:
+                commitments.finish(db, linked[0], "no_longer_relevant", now)
+            db.execute("DELETE FROM planned WHERE source=?", (source,))
+            title = row.get("title") or "Google Tasks"
+            reason = reason.strip() + "\nStill under Completed in Google Tasks."
+        else:
+            continue
+        db.execute("INSERT OR IGNORE INTO heartbeat_seen VALUES (?,?)", ("removed:"+receipt, now))
+        record_action(db, label, title[:120] + "\n" + reason)
+        r.wake.set()
 
 
 async def route_minutes(home, route):
@@ -249,18 +314,22 @@ async def plan(r, results, recent, now, seen=(), *, wake=None):
     excluded.update(s.partition(":")[2] for s, in db.execute("SELECT source FROM decisions WHERE closed=1"))
     inbox = {s: text for s, text in results.get("inbox_context", {}).items() if s.partition(":")[2] not in excluded}
     unlisted = results.get("unlisted", {})
-    active = {}
+    active, opened = {}, {}
     if "tasks" in results:
+        parents = {row.get("parent") for row in results["tasks"] if row.get("status") == "needsAction"}
         completed = set()
         for row in results["tasks"]:
             if row.get("deleted") or not row.get("id"):
                 continue
-            source = "task:" + key(row["id"], row.get("due"), row.get("title"), row.get("notes"))
+            source = task_source(row)
             if row.get("status") == "completed":
                 completed.add(source)
             if row.get("status") != "needsAction":
                 continue
-            active[source] = [row.get("title","")[:120], (row.get("due") or "")[:10], (row.get("notes") or "")[:300]]
+            active[source] = [row.get("title","")[:120], (row.get("due") or "")[:10], (row.get("notes") or "")[:600]]
+            # Close only her own tasks, read in full, with no open steps underneath.
+            if row.get("list") and not row.get("assignmentInfo") and row["id"] not in parents and len(row.get("notes") or "") <= 600:
+                opened[source] = row
         for source, task in db.execute("SELECT source,task FROM planned WHERE source LIKE 'task:%'").fetchall():
             if source not in active and task:
                 commitments.finish(db, task, "completed" if source in completed else "no_longer_relevant", now)
@@ -357,7 +426,15 @@ async def plan(r, results, recent, now, seen=(), *, wake=None):
     state = initiative.planning(db, {**work, **candidates}, active if "tasks" in results else None, now,
                                 context=[*finished, *inbox, *unlisted])
     options = delegation.opportunities(db, candidates, prep_sources)
-    existing = list(db.execute("SELECT title,due FROM tasks WHERE next IS NOT NULL ORDER BY due"))
+    existing, shown = [], {}
+    for ident, title, due, once in db.execute("""SELECT id,title,due,urgent=0 AND period=0 AND batch IS NULL
+            FROM tasks WHERE next IS NOT NULL ORDER BY due LIMIT 80""").fetchall():
+        existing.append([title, due and datetime.fromtimestamp(due, IST).isoformat()])
+        # Alarms, repeats and medicine are hers to stop.
+        if once and not commitments.medicine_check(title):
+            shown["reminder:"+ident] = title, due
+            existing[-1].append("reminder:"+ident)
+    opened = {k: v for k, v in opened.items() if k in candidates or k in work}
     remaining = max(0, min(remaining, 2))
     prompt = Path(__file__).with_name("HEARTBEAT.md").read_text()
 
@@ -407,7 +484,7 @@ async def plan(r, results, recent, now, seen=(), *, wake=None):
                               worker_results=finished,
                               coverage={k:len(v) for k,v in results.items() if k in (
                                   "inbox_checked","inbox_unavailable","inbox_partial","inbox_stale")},
-                              existing=existing[:80], reminder_limit=remaining,
+                              existing=existing, reminder_limit=remaining,
                               context_only=references(work), **state, lookback=lookback,
                               can_catch_up=list(eligible), pending_followups=pending,
                               trigger="phone_unlock" if wake_reason else "scheduled",
@@ -514,7 +591,13 @@ async def plan(r, results, recent, now, seen=(), *, wake=None):
         schedule.decide(items.get("next_minutes") if isinstance(items, dict) else None, sleep=hints.get("sleep"))
     saved = None
     note = None
+    stale = []
     if isinstance(items, dict):
+        if isinstance(items.get("remove"), list):
+            stale = [x for x in items["remove"] if isinstance(x, dict)]
+            for item in stale:
+                if isinstance(item.get("source"), str):
+                    candidates.pop(item["source"], None)
         code = items.get("repair")
         if isinstance(code, str) and code in recurring and counts[code] >= 2:
             messaging_diagnostics.report(code)
@@ -615,6 +698,7 @@ async def plan(r, results, recent, now, seen=(), *, wake=None):
         finally:
             db.execute("RELEASE plan_reminder")
         r.wake.set()
+    await clear_stale(r, stale, opened, shown, now, valid)
     if note and not saved and "note_context" in state and valid():
         sent = int(time.time())
         if note_due(sent):
@@ -626,7 +710,8 @@ def tasks(home, now):
     lists = google(home, "tasks", "lists", "list", "--all").get("tasklists") or []
     rows = []
     for list_id in [row["id"] for row in lists] or ["@default"]:
-        rows.extend(google(home, "tasks", "list", list_id, "--show-assigned", "--all")["tasks"] or [])
+        rows.extend({**row, "list": list_id} for row in
+                    google(home, "tasks", "list", list_id, "--show-assigned", "--all")["tasks"] or [])
     return rows
 
 
@@ -1110,7 +1195,7 @@ async def tick(r):
     now = int(time.time())
     db = r.db
     db.execute("CREATE TABLE IF NOT EXISTS heartbeat_seen(id TEXT PRIMARY KEY, sent INTEGER)")
-    db.execute("DELETE FROM heartbeat_seen WHERE sent < ?", (now - 14 * 86400,))
+    db.execute("DELETE FROM heartbeat_seen WHERE sent < ? AND id NOT LIKE 'removed:%'", (now - 14 * 86400,))
     seen = {row[0] for row in db.execute("SELECT id FROM heartbeat_seen")}
     # Overlap short collection races. Recheck held items against current inbox replies before asking.
     cursors = {k:t-180 for k,t in db.execute("SELECT source,checked FROM inbox_cursor")}
