@@ -357,20 +357,23 @@ def _reel_fallback(root, canonical):
     return caption
 
 
+def _read_attachments(root, mode, payload, timeout):
+    try:
+        _run(root, sys.executable, "-I", "-B", Path(__file__).resolve(), mode, stdin=json.dumps(payload), timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        for part in ("photo.part", "stream.part"):
+            (root / part).unlink(missing_ok=True)
+
+
 def download(root, url, preview=""):
     # Direct messages have no durable URL. Neither these nor story previews use an extractor.
     if isinstance(preview, list) or STORY.fullmatch(url):
-        try:
-            if isinstance(preview, list):
-                _run(root, sys.executable, "-I", "-B", Path(__file__).resolve(), "--direct",
-                     stdin=json.dumps(preview), timeout=45)
-            elif photo_url(preview):
-                _run(root, sys.executable, "-I", "-B", Path(__file__).resolve(), "--photos",
-                     stdin=json.dumps(dict(photos=[], preview=preview)), timeout=10)
-        except (OSError, subprocess.SubprocessError):
-            pass
-        for part in ("photo.part", "stream.part"):
-            (root / part).unlink(missing_ok=True)
+        if isinstance(preview, list):
+            _read_attachments(root, "--direct", preview, 45)
+        elif photo_url(preview):
+            _read_attachments(root, "--photos", dict(photos=[], preview=preview), 10)
         return ""
     match = POST.fullmatch(url)
     if not match:
@@ -407,12 +410,7 @@ def download(root, url, preview=""):
         fallback = _reel_fallback(root, canonical)
         caption = caption or fallback
     if any(photos) or (photo_url(preview) and not files(root)):
-        try:
-            _run(root, sys.executable, "-I", "-B", Path(__file__).resolve(), "--photos",
-                 stdin=json.dumps(dict(photos=photos, preview=preview)), timeout=20 if kind == "p" else 6)
-        except (OSError, subprocess.SubprocessError):
-            pass
-        (root / "photo.part").unlink(missing_ok=True)
+        _read_attachments(root, "--photos", dict(photos=photos, preview=preview), 20 if kind == "p" else 6)
     return caption
 
 

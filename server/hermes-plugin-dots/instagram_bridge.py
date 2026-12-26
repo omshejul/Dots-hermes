@@ -313,7 +313,7 @@ async def prepare(db, event, root):
     return evidence
 
 
-async def dm_action(db, role, root, queued, args, preview_for=None, cache=None):
+async def dm_action(db, role, root, queued, args, preview_for, cache):
     mid = args.get("message_id")
     if not isinstance(mid, str) or mid.startswith("reaction-"):
         return {"status": "invalid"}
@@ -322,8 +322,8 @@ async def dm_action(db, role, root, queued, args, preview_for=None, cache=None):
         return {"status": "unavailable"}
     tool = args["tool"]
     if tool == "instagram_get_media":
-        preview = preview_for(role, mid) if preview_for else ""
-        folder = cache.get(mid) if cache is not None else None
+        preview = preview_for(role, mid)
+        folder = cache.get(mid)
         media = instagram_media.files(folder) if folder else {}
         if not media or args.get("refresh") is True:
             if not row[0] and not preview:
@@ -331,7 +331,7 @@ async def dm_action(db, role, root, queued, args, preview_for=None, cache=None):
             folder = Path(tempfile.mkdtemp(dir=root))
             await fetch_media(folder, row[0], preview)
             media = instagram_media.files(folder)
-            if media and cache is not None:
+            if media:
                 cache[mid] = folder
         return {"status": "ready", **media} if media else {"status": "unavailable"}
     if tool == "instagram_reply":
@@ -540,27 +540,26 @@ class Channel:
     async def respond(self, thread, payload, prepared=None, cache=None):
         if self.received(payload):
             return
-        async with asyncio.timeout(MEDIA_TTL):
-            await self._respond(thread, payload, prepared, {} if cache is None else cache)
-
-    async def _respond(self, thread, payload, prepared, cache):
         mid = payload["id"]
-        with tempfile.TemporaryDirectory(dir=HOME, prefix="menaka-ig-") as directory:
-            root = Path(directory)
-            async with asyncio.TaskGroup() as tasks:
-                def mark_seen():
-                    if payload["kind"] != "reaction":
-                        tasks.create_task(self.receipt(thread, mid))
+        if cache is None:
+            cache = {}
+        async with asyncio.timeout(MEDIA_TTL):
+            with tempfile.TemporaryDirectory(dir=HOME, prefix="menaka-ig-") as directory:
+                root = Path(directory)
+                async with asyncio.TaskGroup() as tasks:
+                    def mark_seen():
+                        if payload["kind"] != "reaction":
+                            tasks.create_task(self.receipt(thread, mid))
 
-                self.remember_preview(payload)
-                result = await reply(self.db, payload, self.hermes_reply, root, mark_seen, self.preview_for, prepared, cache)
-            if any(result.get(k) for k in ("text", "reaction", "image")):
-                try:
-                    await self.deliver(thread, payload, result, root)
-                except Exception:
-                    record_stage("instagram_delivery", False)
-                    raise
-                record_stage("instagram_delivery", True)
+                    self.remember_preview(payload)
+                    result = await reply(self.db, payload, self.hermes_reply, root, mark_seen, self.preview_for, prepared, cache)
+                if any(result.get(k) for k in ("text", "reaction", "image")):
+                    try:
+                        await self.deliver(thread, payload, result, root)
+                    except Exception:
+                        record_stage("instagram_delivery", False)
+                        raise
+                    record_stage("instagram_delivery", True)
 
     async def deliver(self, thread, payload, result, root):
         text, emoji = result.get("text", ""), result.get("reaction", "")
@@ -604,34 +603,32 @@ class Channel:
                 thread, payload = await queue.get()
                 if self.received(payload):
                     continue
+                role, mid = payload["role"], payload["id"]
                 prepared = directory = None
-                if active and not active.done():
-                    if thread == current:
-                        role = payload["role"]
-                        self.remember_preview(payload)
-                        if payload.get("url") or payload.get("preview"):
-                            # Keep the files alive for whichever turn accepts this follow-up.
-                            directory = tempfile.TemporaryDirectory(dir=HOME, prefix="menaka-ig-")
-                            prepared = await prepare(self.db, payload, Path(directory.name))
-                        evidence = prepared or incoming_evidence(self.db, payload)
-                        try:
-                            accepted = not active.done() and await steer(role, opener, evidence, active)
-                        except Exception as exc:
-                            log.warning("Instagram follow-up needs its own turn: %s", type(exc).__name__)
-                            accepted = False
-                        if accepted:
-                            if directory:
-                                cache[payload["id"]] = Path(directory.name)
-                                active.add_done_callback(lambda _, d=directory: d.cleanup())
-                            save_incoming(self.db, role, evidence)
-                            if payload["kind"] != "reaction":
-                                tasks.create_task(self.receipt(thread, payload["id"]))
-                            continue
-                    await active
-                current, opener = thread, payload["id"]
-                cache = {opener: Path(directory.name)} if directory else {}
-                active = tasks.create_task(process(thread, payload, prepared, cache))
+                accepted = False
+                if active and not active.done() and thread == current:
+                    self.remember_preview(payload)
+                    if payload.get("url") or payload.get("preview"):
+                        directory = tempfile.TemporaryDirectory(dir=HOME, prefix="menaka-ig-")
+                        prepared = await prepare(self.db, payload, Path(directory.name))
+                    evidence = prepared or incoming_evidence(self.db, payload)
+                    try:
+                        accepted = not active.done() and await steer(role, opener, evidence, active)
+                    except Exception as exc:
+                        log.warning("Instagram follow-up needs its own turn: %s", type(exc).__name__)
+                if accepted:
+                    save_incoming(self.db, role, evidence)
+                    if payload["kind"] != "reaction":
+                        tasks.create_task(self.receipt(thread, mid))
+                else:
+                    if active:
+                        await active
+                    current, opener = thread, mid
+                    cache = {}
+                    active = tasks.create_task(process(thread, payload, prepared, cache))
                 if directory:
+                    # The accepting turn owns the files, whether steered or started here.
+                    cache[mid] = Path(directory.name)
                     active.add_done_callback(lambda _, d=directory: d.cleanup())
 
     async def receive(self, realtime, SessionExpired):
