@@ -600,8 +600,8 @@ async def plan(r, results, recent, now, seen=(), *, wake=None):
                     candidates.pop(item["source"], None)
         code = items.get("repair")
         if isinstance(code, str) and code in recurring and counts[code] >= 2:
-            messaging_diagnostics.report(code)
-            del counts[code]
+            if messaging_diagnostics.report(code):
+                del counts[code]
         elif isinstance(code, str) and code in lookups:
             receipt = "repair:" + originals.get(code, code)
             if db.execute("INSERT OR IGNORE INTO heartbeat_seen VALUES (?,?)", (receipt, now)).rowcount:

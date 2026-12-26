@@ -161,6 +161,19 @@ class Check(IsolatedAsyncioTestCase):
         self.r.a.send.assert_not_awaited()
 
     @patch.object(reminder_voice, "isolated_reply", return_value='{"repair":"instagram_download"}')
+    async def test_busy_report_keeps_recurring_instagram_failure(self, reply):
+        from . import messaging_diagnostics as diagnostics
+        self.setup_planner()
+        counts = diagnostics.instagram_failures
+        with patch.dict(counts, {"instagram_download": 2}, clear=True), patch.object(
+                diagnostics, "report", side_effect=[False, True]) as report:
+            await h.plan(self.r, {}, [], self.now.timestamp())
+            self.assertEqual(counts["instagram_download"], 2)
+            await h.plan(self.r, {}, [], self.now.timestamp())
+            self.assertNotIn("instagram_download", counts)
+            self.assertEqual(report.call_count, 2)
+
+    @patch.object(reminder_voice, "isolated_reply", return_value='{"repair":"instagram_download"}')
     async def test_repair_only_for_outstanding_repeated_failures(self, reply):
         from . import messaging_diagnostics as diagnostics
         self.setup_planner()

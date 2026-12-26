@@ -104,6 +104,15 @@ class PersonalToolsTest(unittest.TestCase):
                 self.assertEqual(tools.delegate_work(*args), {"status": "invalid"})
             request.assert_not_called()
 
+    def test_instagram_read_timeout_does_not_suggest_nonexistent_status_call(self):
+        with patch("socket.socket") as socket:
+            client = socket.return_value.__enter__.return_value
+            client.makefile.return_value.__enter__.return_value.readline.side_effect = TimeoutError("private")
+            result = tools.instagram_get_media("a"*32, "incoming")
+            self.assertEqual(result, {"status": "unavailable"})
+            self.assertGreater(client.settimeout.call_args.args[0], 110)
+            client.sendall.assert_called_once()
+
     def test_delegation_timeout_does_not_retry_or_expose_details(self):
         with patch("socket.socket") as socket:
             client = socket.return_value.__enter__.return_value

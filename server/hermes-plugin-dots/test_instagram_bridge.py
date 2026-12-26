@@ -9,6 +9,11 @@ from . import instagram_bridge as bridge
 from .conversation_search import search
 
 
+def fake_reel(root, url):
+    (root / "reel.mp4").write_bytes(b"fixture")
+    return ""
+
+
 class InstagramBridge(IsolatedAsyncioTestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -63,6 +68,11 @@ class InstagramBridge(IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 bridge.publish_portrait(self.client, bridge.base64.b64encode(bytes(1008)).decode(), style)
             self.client.rupload.assert_called_once()
+
+    def test_unknown_response_is_not_intentional_silence(self):
+        with self.assertRaises(ValueError):
+            bridge.response('{"error":"could not reply"}')
+        self.assertEqual(bridge.response('{}')["text"], "")
 
     def test_music_label_is_only_for_media(self):
         for kind in ("image", "video", "reel", "post", "story"):
@@ -134,8 +144,8 @@ class InstagramBridge(IsolatedAsyncioTestCase):
             return {"text": Path(json.loads(payload)["local_reel"]).name}
 
         self.owner.side_effect = inspect
-        with patch.object(bridge.instagram_media, "download", side_effect=lambda root, url: (root / "reel.mp4").touch()):
-            await self.channel.respond("b", dict(role="friend", kind="reel", id="1", url="https://example.invalid"))
+        with patch.object(bridge.instagram_media, "download", side_effect=fake_reel):
+            await self.channel.respond("b", dict(role="friend", kind="reel", id="1", url="https://www.instagram.com/reel/ABC123/"))
         self.client.send_text.assert_called_once_with("b", "reel.mp4", "1")
 
     async def test_reel_starts_immediately_and_followups_steer_until_turn_closes(self):
@@ -157,7 +167,7 @@ class InstagramBridge(IsolatedAsyncioTestCase):
                     await asyncio.sleep(.01)
         worker = asyncio.create_task(self.channel.worker(queue, RuntimeError, adapter.steer))
         try:
-            queue.put_nowait(("a", dict(role="owner", id="1", kind="reel", url="https://example.invalid")))
+            queue.put_nowait(("a", dict(role="owner", id="1", kind="reel", url="https://www.instagram.com/reel/ABC123/")))
             await until(lambda: ("owner", "1") in adapter.pending)
             for mid in ("2", "3", "4"):
                 queue.put_nowait(("a", dict(role="owner", id=mid, kind="text", text=mid)))
@@ -206,7 +216,7 @@ class InstagramBridge(IsolatedAsyncioTestCase):
             return {"text": "duplicate", "reaction": "👍"}
 
         self.owner.side_effect = turn
-        with patch.object(bridge.instagram_media, "download", side_effect=lambda root, url: (root / "reel.mp4").touch()):
+        with patch.object(bridge.instagram_media, "download", side_effect=fake_reel):
             await self.channel.respond("a", dict(role="owner", kind="text", id="now", text="Which cafe?"))
         self.assertEqual([r["status"] for r in results], ["unavailable", "queued", "queued", "ready"])
         self.assertFalse(Path(results[-1]["local_reel"]).exists())
@@ -373,12 +383,11 @@ class InstagramBridge(IsolatedAsyncioTestCase):
                     self.assertEqual(evidence["media_status"], "preview")
                     image = Path(evidence["local_images"][0])
                     self.assertEqual(image.read_bytes(), b"fixture")
-                    fetch.assert_called_once()
-                    fetch.reset_mock()
                     args = dict(tool="instagram_get_media", owner_turn=token, message_id="second")
                     result = await tools.call(args)
                     self.assertEqual(result["status"], "ready")
                     self.assertTrue(result["preview_only"])
+                    self.assertEqual(result["local_images"], evidence["local_images"])
                     self.assertEqual(result, await tools.call(args))
                     fetch.assert_called_once()
                 finished.set()
@@ -467,3 +476,94 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.assertEqual(seen[1]["status"], "ready")
         self.assertFalse(any(Path(row["local_audio"][0]).exists() for row in seen[:2]))
         self.assertEqual(seen[2], {"status": "unavailable"})
+
+    async def test_full_queue_preserves_next_message_after_transient_peer_read(self):
+        class LoginExpired(Exception):
+            pass
+        queue = self.channel.queues["friend"] = asyncio.Queue(1)
+        queue.put_nowait(("b", {"id": "first"}))
+        verified = dict(is_group=False, users=[dict(interop_messaging_user_fbid="22", pk="44")])
+        self.client.thread_raw.side_effect = [TimeoutError(), verified]
+        async def events():
+            yield dict(type="message", message=dict(id="next", kind="text", text="hello",
+                                                     sender_fbid="22", thread_fbid="b"))
+        stream = asyncio.create_task(self.channel.receive(Mock(events=events), LoginExpired))
+        try:
+            async with asyncio.timeout(3):
+                while self.client.thread_raw.call_count < 2 and not stream.done():
+                    await asyncio.sleep(.01)
+                self.assertFalse(stream.done())
+                self.assertEqual(queue.get_nowait()[1]["id"], "first")
+                await stream
+                self.assertEqual(queue.get_nowait()[1]["id"], "next")
+        finally:
+            stream.cancel()
+            await asyncio.gather(stream, return_exceptions=True)
+
+    async def test_failed_steer_isolated_from_next_turn(self):
+        queue = self.channel.queues["friend"]
+        started, release, done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        calls = []
+        async def answer(role, mid, payload):
+            calls.append(mid)
+            if mid == "1":
+                started.set()
+                await release.wait()
+            else:
+                done.set()
+            return {}
+        async def fail(*args):
+            release.set()
+            raise ValueError("session closed before steering")
+        self.channel.hermes_reply = answer
+        worker = asyncio.create_task(self.channel.worker(queue, RuntimeError, fail))
+        try:
+            async with asyncio.timeout(2):
+                queue.put_nowait(("b", dict(role="friend", kind="text", id="1", text="one")))
+                await started.wait()
+                queue.put_nowait(("b", dict(role="friend", kind="text", id="2", text="two")))
+                await done.wait()
+                self.assertEqual(calls, ["1", "2"])
+                self.assertFalse(worker.done())
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_missing_output_is_failed_without_replaying_text(self):
+        with patch.dict(bridge.instagram_failures, clear=True):
+            self.owner.return_value = {"text": "Caption", "image": "send"}
+            msg = dict(role="owner", kind="text", id="1", text="Show me")
+            with self.assertRaises(FileNotFoundError):
+                await self.channel.respond("a", msg)
+            await self.channel.respond("a", msg)
+            self.assertEqual(bridge.instagram_failures["instagram_delivery"], 1)
+            self.client.send_text.assert_called_once()
+            self.client.send_photo.assert_not_called()
+
+    async def test_external_link_is_not_a_failed_media_download(self):
+        with patch.object(bridge.instagram_media, "download") as fetch:
+            data = await bridge.prepare(self.channel.db, dict(id="1", kind="link", url="https://example.org"), self.home)
+            fetch.assert_not_called()
+            self.assertNotIn("media_status", data)
+
+    def test_reel_and_pasted_post_are_clean_media_sources(self):
+        preview = "https://scontent.cdninstagram.com/frame.jpg?signature=temporary"
+        msg = dict(id="r", kind="reel", sender_fbid="22", thread_fbid="b")
+        reel = "https://www.instagram.com/reel/ABC123/"
+        share = dict(url=reel+"?igsh=private", preview_url=preview, caption="Clip " + preview)
+        data = bridge.incoming(dict(type="message", message=dict(msg, share=share)))[2]
+        self.assertEqual(data["url"], reel)
+        self.assertEqual(data["preview"], preview)
+        self.assertEqual(data["caption"], "Clip")
+        post = "https://www.instagram.com/p/ABC123/"
+        pasted = bridge.incoming(dict(type="message", message=dict(msg, kind="text", text=post+"?igsh=private")))[2]
+        self.assertEqual(pasted["url"], post)
+        self.assertEqual(pasted["text"], post)
+        self.assertNotIn("private", str(bridge.incoming_evidence(self.channel.db, data)))
+
+    def test_no_target_preview_stays_out_of_chat(self):
+        preview = "https://scontent.cdninstagram.com/frame.jpg?signature=temporary"
+        msg = dict(id="p", kind="post", sender_fbid="22", thread_fbid="b", share=dict(preview_url=preview))
+        payload = bridge.incoming(dict(type="message", message=msg))[2]
+        self.assertIn(preview, str(payload["preview"]))
+        self.assertNotIn(preview, str(bridge.incoming_evidence(self.channel.db, payload)))

@@ -463,9 +463,14 @@ def assess_urgency(situation: Literal["imminent_deadline", "awaiting_reply", "re
 def _request(args, data=b""):
     import socket
     device = args.get("tool") == "get_device_info"
+    media = args.get("tool") == "instagram_get_media"
     try:
         with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(222 if args.get("file") else 97 if args.get("tool") in ("prepare_message", "request_secret", "instagram_get_media") else 85 if device else 50)
+            # A reel can need the extractor, a fallback video and then a preview.
+            timeout = 125 if media else 85 if device else 50
+            if args.get("tool") in ("prepare_message", "request_secret"):
+                timeout = 97
+            client.settimeout(222 if args.get("file") else timeout)
             client.connect(str(HOME / ".hermes/menaka-places.sock"))
             client.sendall(json.dumps(args, ensure_ascii=False).encode() + b"\n")
             if data:
@@ -476,6 +481,8 @@ def _request(args, data=b""):
                     raise ValueError
                 return result
     except (OSError, ValueError):
+        if media:
+            return {"status": "unavailable"}
         if args.get("tool") == "delegate_work":
             return work_unconfirmed()
         if args.get("tool") == "prepare_message":

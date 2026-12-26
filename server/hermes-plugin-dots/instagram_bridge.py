@@ -15,6 +15,8 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from requests import exceptions as network_errors
+
 from gateway.config import Platform
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent
@@ -43,7 +45,7 @@ Distinguish an idea from a commitment. A casual share alone doesn't establish a 
     "friend": "You're talking to Om (@om_shejul), Shruti's friend. Shruti is your primary user. Shared notes are read-only here. Keep his preferences distinct from hers.",
 }
 GUIDANCE = """Instagram and the app have separate chats and shared memory. Use search_conversations when a past plan or preference helps.
-Inspect local_images, local_videos and local_audio when relevant. preview_only means you saw only a preview. local_reel combines the best available video and audio. Inspect it with ffmpeg as needed. Use Astra for sight and speech, Sarvam only as a speech backup. Never download another format.
+Inspect local_images, local_videos and local_audio when relevant. preview_only means you saw only a preview. For mixed carousels, use the numeric suffixes to read photos and videos in order. local_reel combines the best available video and audio. Inspect it with ffmpeg as needed. Use Astra for sight and speech, Sarvam only as a speech backup. Never download another format.
 Follow-ups are new messages in this DM. Honor corrections. Files expire at turn end. For earlier media use instagram_get_media with the original incoming message_id (quoted_message_id for a direct reply) and current owner_turn. If a file is missing, incomplete or unreadable, check the ID and retry once with refresh=true. Use the result to answer.
 If a download unexpectedly fails (even if a retry works) or a DM tool seems broken, privately call technical_consult on the first failure before asking for a screenshot or resend. For missing media use action=consult, component=messaging, operation=read, symptom=unavailable. In context include only the media type and failed step, never chat content, names, IDs or links. Later check action=status with id from the receipt and verify the fix. Don’t resubmit or escalate known access limits.
 Keep owner_turn private. Search covers Shruti's chats. Use instagram_get_media, instagram_reply and instagram_react only with incoming IDs from this chat. A queued response replaces that field in your final JSON.
@@ -140,7 +142,7 @@ def record_stage(code, success):
 
 def response(raw):
     result = json.loads(raw)
-    if not isinstance(result, dict):
+    if not isinstance(result, dict) or (result and not result.keys() & {"text", "reaction", "image"}):
         raise ValueError("Expected message")
     text = result.get("text") or ""
     reaction = result.get("reaction") or ""
@@ -298,14 +300,16 @@ async def fetch_media(folder, url, preview):
 
 async def prepare(db, event, root):
     url, preview = event.get("url", ""), event.get("preview")
-    caption = await fetch_media(root, url, preview) if url or preview else ""
+    post = instagram_media.POST.fullmatch(url)
+    source = preview or post or instagram_media.STORY.fullmatch(url)
+    caption = await fetch_media(root, url, preview) if source else ""
     evidence = incoming_evidence(db, event, caption)
     media = instagram_media.files(root)
     evidence.update(media)
-    if url or preview or event["kind"] in ("image", "video", "audio", "post", "reel", "story"):
+    if source or event["kind"] in ("image", "video", "audio", "post", "reel", "story"):
         evidence["media_status"] = "preview" if media.get("preview_only") else "ready" if media else "unavailable"
-    if "/reel/" in url or "/reels/" in url:
-        record_stage("instagram_download", "local_reel" in evidence)
+    if post and post[1] != "p":
+        record_stage("instagram_download", "local_reel" in evidence or "local_videos" in evidence)
     return evidence
 
 
@@ -366,12 +370,12 @@ def save_incoming(db, role, evidence):
                    (role, evidence["message_id"], saved, evidence["url"]))
 
 
-async def reply(db, event, hermes_reply, root, mark_seen, preview_for=None, prepared=None):
+async def reply(db, event, hermes_reply, root, mark_seen, preview_for, prepared, cache):
     role, mid = event["role"], event["id"]
     evidence = prepared or await prepare(db, event, root)
     save_incoming(db, role, evidence)
     evidence["image_output"] = str(root / "reply.png")
-    cache = {mid: root}
+    cache.setdefault(mid, root)
     try:
         queued = {}
         with instagram_turn(role, lambda args: dm_action(db, role, root, queued, args, preview_for, cache)) as token:
@@ -409,40 +413,47 @@ def incoming(event):
         if instagram_media.disappearing(message, raw, node, content, share,
                                         *(message.get("attachments") or []), *(content.get("attachments") or [])):
             return None
-        url = share.get("url") or ""
         text = message.get("text") or ""
+        url = share.get("url") or ""
         direct = instagram_media.attachments(message) if not share else []
-        if not (url or text or direct or message.get("kind") == "reel"):
+        if not share and not direct and instagram_media.POST.fullmatch(text.strip()):
+            url = text.strip()
+        clean = url.split("?", 1)[0].split("#", 1)[0]
+        post = instagram_media.POST.fullmatch(clean)
+        story = instagram_media.STORY.fullmatch(clean)
+        kind = direct[0]["kind"] if direct else message["kind"]
+        if post:
+            kind = "post" if post[1] == "p" else "reel"
+        xma = content.get("xma") or (content.get("xmas") or [{}])[0]
+        if instagram_media.disappearing(xma) or instagram_media.photo_url(url):
             return None
+        preview = share.get("preview_url")
+        if not preview and (xma.get("target_url") or "") == url:
+            preview = (xma.get("xmaPreviewImage") or {}).get("url")
+        if not instagram_media.photo_url(preview):
+            preview = ""
         payload = {
-            "id": str(message.get("id") or ""),
-            "kind": direct[0]["kind"] if direct else message["kind"],
-            "text": text,
-            "url": url,
+            "id": str(message.get("id") or ""), "kind": kind, "text": text,
+            "url": clean if post or story else url,
             "caption": share.get("caption") or "",
             "reply_to": str(message.get("replied_to_message_id") or ""),
             "reaction": "",
         }
-        clean = url.split("?", 1)[0].split("#", 1)[0]
         if direct:
             payload["preview"] = direct
-        elif instagram_media.is_post(url) or instagram_media.STORY.fullmatch(clean):
-            payload["url"] = clean
-            preview = share.get("preview_url")
-            # The stream parser recognizes both XMA variants but only copies preview_image.url.
-            xma = content.get("xma") or (content.get("xmas") or [{}])[0]
-            if instagram_media.disappearing(xma):
-                return None
-            if not preview and xma.get("target_url") == url:
-                preview = (xma.get("xmaPreviewImage") or {}).get("url")
-            if instagram_media.photo_url(preview):
-                payload["preview"] = preview
-        elif instagram_media.photo_url(url):
+        elif preview and (post or story):
+            payload["preview"] = preview
+        elif preview and (kind in ("post", "story", "reel", "share") or
+                          clean.startswith(("https://www.instagram.com/share/", "https://instagram.com/share/"))):
+            # An unsupported target can still have a usable thumbnail. Never present it as the original.
+            payload["preview"] = [dict(kind="image", url="", preview=preview)]
+        if not (url or text or payload.get("preview") or kind == "reel"):
             return None
-        # Some message bodies repeat the transport URL alongside the caption.
-        links = [item[key] for item in direct for key in ("url", "preview")]
-        if not direct:
-            links.append(payload.get("preview"))
+        # A caption can repeat a signed URL even if its attachment is unsupported.
+        links = [preview]
+        for item in message.get("attachments") or []:
+            if isinstance(item, dict):
+                links.extend(item[k] for k in ("url", "preview_url") if instagram_media.photo_url(item.get(k)))
         for field in ("text", "caption"):
             for link in links:
                 if link:
@@ -526,13 +537,13 @@ class Channel:
         return self.db.execute("SELECT 1 FROM messages WHERE role=? AND id=? AND direction='in'",
                                (payload["role"], payload["id"])).fetchone()
 
-    async def respond(self, thread, payload, prepared=None):
+    async def respond(self, thread, payload, prepared=None, cache=None):
         if self.received(payload):
             return
         async with asyncio.timeout(MEDIA_TTL):
-            await self._respond(thread, payload, prepared)
+            await self._respond(thread, payload, prepared, {} if cache is None else cache)
 
-    async def _respond(self, thread, payload, prepared):
+    async def _respond(self, thread, payload, prepared, cache):
         mid = payload["id"]
         with tempfile.TemporaryDirectory(dir=HOME, prefix="menaka-ig-") as directory:
             root = Path(directory)
@@ -542,7 +553,7 @@ class Channel:
                         tasks.create_task(self.receipt(thread, mid))
 
                 self.remember_preview(payload)
-                result = await reply(self.db, payload, self.hermes_reply, root, mark_seen, self.preview_for, prepared)
+                result = await reply(self.db, payload, self.hermes_reply, root, mark_seen, self.preview_for, prepared, cache)
             if any(result.get(k) for k in ("text", "reaction", "image")):
                 try:
                     await self.deliver(thread, payload, result, root)
@@ -561,7 +572,9 @@ class Channel:
         photo = root / "reply.png" if result.get("image") == "send" else None
         reacted = ""
         try:
-            if photo and photo.is_file() and not photo.is_symlink():
+            if photo:
+                if photo.is_symlink() or not photo.is_file() or not photo.stat().st_size:
+                    raise FileNotFoundError("Instagram reply image unavailable")
                 sent = await asyncio.to_thread(self.client.send_photo, thread, str(photo), target)
                 with self.db:
                     self.db.execute("INSERT OR IGNORE INTO messages(role,id,direction,text,url) VALUES(?,?,'out','[Photo]','')",
@@ -576,9 +589,9 @@ class Channel:
                                     (payload["role"], mid, (text + " " + reacted).strip()))
 
     async def worker(self, queue, SessionExpired, steer):
-        async def process(thread, payload, prepared):
+        async def process(thread, payload, prepared, cache):
             try:
-                await self.respond(thread, payload, prepared)
+                await self.respond(thread, payload, prepared, cache)
             except SessionExpired:
                 raise
             except Exception as exc:
@@ -601,8 +614,14 @@ class Channel:
                             directory = tempfile.TemporaryDirectory(dir=HOME, prefix="menaka-ig-")
                             prepared = await prepare(self.db, payload, Path(directory.name))
                         evidence = prepared or incoming_evidence(self.db, payload)
-                        if not active.done() and await steer(role, opener, evidence, active):
+                        try:
+                            accepted = not active.done() and await steer(role, opener, evidence, active)
+                        except Exception as exc:
+                            log.warning("Instagram follow-up needs its own turn: %s", type(exc).__name__)
+                            accepted = False
+                        if accepted:
                             if directory:
+                                cache[payload["id"]] = Path(directory.name)
                                 active.add_done_callback(lambda _, d=directory: d.cleanup())
                             save_incoming(self.db, role, evidence)
                             if payload["kind"] != "reaction":
@@ -610,7 +629,8 @@ class Channel:
                             continue
                     await active
                 current, opener = thread, payload["id"]
-                active = tasks.create_task(process(thread, payload, prepared))
+                cache = {opener: Path(directory.name)} if directory else {}
+                active = tasks.create_task(process(thread, payload, prepared, cache))
                 if directory:
                     active.add_done_callback(lambda _, d=directory: d.cleanup())
 
@@ -635,10 +655,16 @@ class Channel:
                     key = (sender, payload["id"])
                     if key in self.seen:
                         continue
-                    role = await asyncio.to_thread(self.identify, sender, thread)
+                    try:
+                        role = await asyncio.to_thread(self.identify, sender, thread)
+                    except SessionExpired:
+                        raise
+                    except (TimeoutError, ConnectionError, network_errors.Timeout, network_errors.ConnectionError):
+                        # Only retry the read that verifies a private peer, never a send.
+                        role = await asyncio.to_thread(self.identify, sender, thread)
                     if role:
                         payload["role"] = role
-                        self.queues[role].put_nowait((thread, payload))
+                        await self.queues[role].put((thread, payload))
                         self.seen[key] = None
                         if len(self.seen) > 4096:
                             del self.seen[next(iter(self.seen))]

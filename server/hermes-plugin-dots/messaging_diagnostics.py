@@ -172,21 +172,23 @@ async def support(adapter, frame, ws):
                 logging.getLogger(__name__).warning("Could not record support confirmation")
 
 
-def report(code: str) -> None:
-    """Start at most one short-lived worker per code, without queuing any work."""
+def report(code: str) -> bool:
+    """Return whether a worker started. This does not confirm delivery."""
     if type(code) is not str or code not in _CODES:
-        return
+        return False
     if not _busy[code].acquire(blocking=False):
-        return
+        return False
     try:
         if time.time() < _next.get(code, 0):
             _busy[code].release()
-            return
+            return False
         # Bound repeated launch or filesystem failures even without a new record.
         _next[code] = time.time() + _HOUR
         Thread(target=_worker, args=(code,), daemon=True).start()
+        return True
     except Exception:
         _busy[code].release()
+        return False
 
 
 def _worker(code):

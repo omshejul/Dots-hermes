@@ -47,7 +47,7 @@ class MessagingDiagnostics(unittest.TestCase):
             self.assertFalse(worker.is_alive())
 
     def send(self, code):
-        self.assertIsNone(diagnostics.report(code))
+        self.assertIsInstance(diagnostics.report(code), bool)
         self.join()
 
     def test_private_evidence_is_recorded_before_code_only_request(self):
@@ -111,7 +111,7 @@ class MessagingDiagnostics(unittest.TestCase):
                 self.assertTrue(started.wait(1))
                 self.assertTrue(self.workers[0].daemon and self.workers[0].is_alive())
                 for _ in range(50):
-                    diagnostics.report(REVIEW)
+                    self.assertFalse(diagnostics.report(REVIEW))
                 self.assertEqual(len(self.workers), 1)
             finally:
                 finish.set()
