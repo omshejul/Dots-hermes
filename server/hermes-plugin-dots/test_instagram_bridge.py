@@ -214,3 +214,127 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.client.react.assert_called_once_with("a", "old", "✨")
         stale = await tools.call(dict(tool="instagram_reply", owner_turn=token, message_id="old", text="late"))
         self.assertEqual(stale["status"], "stale")
+
+    async def test_native_post_then_question_can_inspect_the_shared_preview(self):
+        from .place_bridge import PlaceBridge
+        tools = object.__new__(PlaceBridge)
+        preview = "https://scontent.cdninstagram.com/example.jpg?signature=temporary"
+        share = dict(url="https://www.instagram.com/p/ABC123/", preview_url=preview, caption="Clay studio")
+        _, thread, post = bridge.incoming(dict(type="message", message=dict(
+            id="post1", kind="post", share=share, sender_fbid="22", thread_fbid="b")))
+        seen, denied = [], []
+
+        def download(root, *args, **kwargs):
+            if args[-1] != "--photos":
+                raise TimeoutError
+            self.assertIn(preview, kwargs["stdin"])
+            (root / "preview.jpg").write_bytes(b"fixture")
+            return ""
+
+        async def answer(role, mid, payload):
+            data = json.loads(payload)
+            self.assertNotIn(preview, payload)
+            if mid != "post1":
+                data = await tools.call(dict(tool="instagram_get_media", owner_turn=data["owner_turn"],
+                                             message_id="post1"))
+            if role == "owner":
+                denied.append(data)
+            else:
+                self.assertTrue(data["preview_only"])
+                image, = data["local_images"]
+                self.assertEqual(Path(image).read_bytes(), b"fixture")
+                seen.append(Path(image))
+            return {}
+
+        self.channel.hermes_reply = answer
+        with patch.object(bridge.instagram_media, "_run", side_effect=download):
+            await self.channel.respond(thread, dict(post, role="friend"))
+            await self.channel.respond(thread, dict(id="next", role="friend", kind="text", text="What color?"))
+            await self.channel.respond("a", dict(id="next", role="owner", kind="text", text="What color?"))
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(denied, [{"status": "unavailable"}])
+        self.assertFalse(any(path.exists() for path in seen))
+        self.assertNotIn(preview, str(self.channel.db.execute("SELECT * FROM messages").fetchall()))
+        self.client.send_text.assert_not_called()
+
+    async def test_native_carousel_attaches_images_to_hermes_for_one_turn(self):
+        adapter = object.__new__(bridge.InstagramAdapter)
+        adapter.pending = {}
+        adapter.build_source = lambda **kw: Mock(**kw)
+        adapter.gateway_runner = Mock(_startup_restore_in_progress=False)
+        self.channel.hermes_reply = adapter.hermes_reply
+        events = []
+
+        async def receive(event):
+            events.append((event, [Path(p).read_bytes() for p in event.media_urls]))
+            await adapter.send("owner", '{}', event.message_id)
+
+        adapter.handle_message = receive
+        def download(root, url):
+            (root / "photo-01.jpg").write_bytes(b"second")
+            (root / "photo-00.jpg").write_bytes(b"first")
+            return "Studio tour"
+
+        with patch.object(bridge.instagram_media, "download", side_effect=download):
+            await self.channel.respond("a", dict(role="owner", kind="post", id="share",
+                                       url="https://www.instagram.com/p/ABC123/"))
+        (event, images), = events
+        self.assertEqual(images, [b"first", b"second"])
+        self.assertEqual(event.media_types, ["image/jpeg", "image/jpeg"])
+        self.assertEqual(json.loads(event.text)["local_images"], event.media_urls)
+        self.assertFalse(any(Path(p).exists() for p in event.media_urls))
+        self.client.send_text.assert_not_called()
+
+    def test_alternate_xma_preview_must_match_the_shared_post(self):
+        post = "https://www.instagram.com/p/ABC123/"
+        preview = "https://scontent.cdninstagram.com/preview.jpg"
+        xma = dict(target_url=post, xmaPreviewImage=dict(url=preview))
+        raw = dict(slide_message=dict(content=dict(xmas=[xma])))
+        event = dict(type="message", raw=raw, message=dict(id="post", kind="post",
+                     sender_fbid="22", thread_fbid="b", share=dict(url=post)))
+        self.assertEqual(bridge.incoming(event)[2]["preview"], preview)
+        xma["target_url"] = "https://www.instagram.com/p/OTHER/"
+        self.assertNotIn("preview", bridge.incoming(event)[2])
+
+    async def test_post_steered_into_an_active_turn_is_available_by_incoming_id(self):
+        from .place_bridge import PlaceBridge
+        tools = object.__new__(PlaceBridge)
+        queue = self.channel.queues["owner"]
+        active = asyncio.Future()
+        steered = AsyncMock(return_value=True)
+        finished = asyncio.Event()
+        async def hold(role, mid, payload):
+            active.set_result(json.loads(payload)["owner_turn"])
+            await finished.wait()
+            return {}
+
+        self.channel.hermes_reply = hold
+        worker = asyncio.create_task(self.channel.worker(queue, RuntimeError, steered))
+        try:
+            async with asyncio.timeout(2):
+                queue.put_nowait(("a", dict(id="first", role="owner", kind="text", text="Look at this")))
+                token = await active
+                preview = "https://scontent.cdninstagram.com/slide.jpg"
+                post = dict(id="second", role="owner", kind="post", preview=preview,
+                            url="https://www.instagram.com/p/ABC123/")
+                queue.put_nowait(("a", post))
+                while not self.channel.received(post):
+                    await asyncio.sleep(.01)
+                self.assertNotIn(preview, str(steered.call_args))
+                def download(root, url, **kwargs):
+                    self.assertEqual(kwargs["preview"], preview)
+                    (root / "preview.jpg").write_bytes(b"fixture")
+                with patch.object(bridge.instagram_media, "download", side_effect=download) as fetch:
+                    args = dict(tool="instagram_get_media", owner_turn=token, message_id="second")
+                    result = await tools.call(args)
+                    self.assertEqual(result["status"], "ready")
+                    self.assertTrue(result["preview_only"])
+                    self.assertEqual(result, await tools.call(args))
+                    fetch.assert_called_once()
+                finished.set()
+                while Path(result["local_images"][0]).exists():
+                    await asyncio.sleep(.01)
+                self.assertEqual((await tools.call(args))["status"], "stale")
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)

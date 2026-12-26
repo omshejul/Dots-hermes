@@ -56,3 +56,44 @@ class InstagramMedia(TestCase):
             media._network_guard("socket.getaddrinfo", ("evil.example",))
         with self.assertRaises(PermissionError):
             media._network_guard("socket.connect", (None, ("127.0.0.1", 443)))
+
+    def test_post_photos_use_largest_cdn_images_in_order_and_skip_video_posters(self):
+        tiny = "https://scontent.cdninstagram.com/small.jpg"
+        large = "https://scontent.cdninstagram.com/large.jpg"
+        other = "https://photos.fbcdn.net/next.jpg"
+        info = dict(entries=[
+            dict(thumbnails=[dict(url=large, width=1080), dict(url=tiny, width=320)]),
+            dict(formats=[dict(url="movie")], thumbnails=[dict(url=tiny)]),
+            dict(thumbnails=[dict(url="https://invalid.example/photo", width=2048), dict(url=other)])])
+        photos = media._post_photos(info)
+        self.assertEqual(photos, [large, other])
+        self.run.side_effect = [json.dumps(dict(caption="Studio", photos=photos)), ""]
+        post = "https://www.instagram.com/p/ABC123/"
+        self.assertEqual(media.download(self.root, post + "?igsh=tracking"), "Studio")
+        first, second = self.run.call_args_list
+        self.assertEqual(first.args[-1], post)
+        self.assertNotIn(large, str(second.args))
+        self.assertEqual(json.loads(second.kwargs["stdin"])["photos"], photos)
+        self.open.assert_not_called()
+
+    def test_preview_requires_a_real_bounded_cdn_image(self):
+        from PIL import Image
+        preview = self.root / "preview.jpg"
+        for url in ("file:///tmp/image", "http://photos.fbcdn.net/image", "https://127.0.0.1/image",
+                    "https://photos.fbcdn.net@other.example/image", "https://cdninstagram.com.example/image",
+                    "https://www.instagram.com/p/ABC123/", "https://photos.fbcdn.net:8443/image"):
+            self.assertFalse(media._photo(url, preview))
+        self.open.assert_not_called()
+        cdn = "https://scontent.cdninstagram.com/preview.jpg"
+        for bad in (b"<html>not an image</html>", b"x" * (media.PHOTO_LIMIT + 1)):
+            self.open.return_value = io.BytesIO(bad)
+            self.assertFalse(media._photo(cdn, preview))
+            self.assertFalse(preview.exists())
+        photo = io.BytesIO()
+        Image.new("RGB", (36, 24), "green").save(photo, "PNG")
+        photo.seek(0)
+        self.open.return_value = photo
+        self.assertTrue(media._photo(cdn, preview))
+        with Image.open(preview) as image:
+            self.assertEqual((image.format, image.size), ("JPEG", (36, 24)))
+        self.assertEqual(media.files(self.root), dict(local_images=[str(preview)], preview_only=True))

@@ -212,7 +212,9 @@ class InstagramAdapter(BasePlatformAdapter):
         while getattr(self.gateway_runner, "_startup_restore_in_progress", False):
             await asyncio.sleep(0.2)
         source = self.build_source(chat_id=role, user_id=role, user_name=NAMES[role], message_id=mid)
+        images = json.loads(payload).get("local_images", [])
         event = MessageEvent(text=payload, source=source, message_id=mid, allow_gateway_control=False,
+                             media_urls=images, media_types=["image/jpeg"] * len(images),
                              channel_prompt="\n".join((STYLE, IDENTITY[role], GUIDANCE)))
         future = asyncio.get_running_loop().create_future()
         self.pending[role, mid] = future
@@ -277,7 +279,7 @@ def register(ctx):
     )
 
 
-async def dm_action(db, role, root, queued, args):
+async def dm_action(db, role, root, queued, args, preview_for=None):
     mid = args.get("message_id")
     if not isinstance(mid, str) or mid.startswith("reaction-"):
         return {"status": "invalid"}
@@ -289,11 +291,12 @@ async def dm_action(db, role, root, queued, args):
         if not row[0]:
             return {"status": "unavailable"}
         folder = root / hashlib.sha256(mid.encode()).hexdigest()
-        video = folder / "reel.mp4"
         if not folder.exists():
             folder.mkdir()
-            await asyncio.to_thread(instagram_media.download, folder, row[0])
-        return {"status": "ready", "local_reel": str(video)} if video.is_file() else {"status": "unavailable"}
+            preview = preview_for(role, mid) if preview_for else ""
+            await asyncio.to_thread(instagram_media.download, folder, row[0], **({"preview": preview} if preview else {}))
+        media = instagram_media.files(folder)
+        return {"status": "ready", **media} if media else {"status": "unavailable"}
     if tool == "instagram_reply":
         field, value = "text", args.get("text")
     else:  # instagram_react
@@ -317,6 +320,7 @@ def incoming_evidence(db, event, caption=""):
                            (event["role"], event["reply_to"])).fetchone()
         if quote:
             evidence["quoted"] = quote
+            evidence["quoted_message_id"] = event["reply_to"]
     return evidence
 
 
@@ -329,22 +333,22 @@ def save_incoming(db, role, evidence):
                    (role, evidence["message_id"], saved, evidence["url"]))
 
 
-async def reply(db, event, hermes_reply, root, mark_seen):
+async def reply(db, event, hermes_reply, root, mark_seen, preview_for=None):
     url = event.get("url", "")
-    caption = await asyncio.to_thread(instagram_media.download, root, url) if url else ""
+    extra = {"preview": event["preview"]} if event.get("preview") else {}
+    caption = await asyncio.to_thread(instagram_media.download, root, url, **extra) if url else ""
     role, mid = event["role"], event["id"]
     evidence = incoming_evidence(db, event, caption)
     save_incoming(db, role, evidence)
     evidence["image_output"] = str(root / "reply.png")
-    if (root / "reel.mp4").is_file():
-        evidence["local_reel"] = str(root / "reel.mp4")
+    evidence.update(instagram_media.files(root))
 
     if "/reel/" in url or "/reels/" in url:
         record_stage("instagram_download", "local_reel" in evidence)
 
     try:
         queued = {}
-        with instagram_turn(role, lambda args: dm_action(db, role, root, queued, args)) as token:
+        with instagram_turn(role, lambda args: dm_action(db, role, root, queued, args, preview_for)) as token:
             evidence["owner_turn"] = token
             mark_seen()
             result = await hermes_reply(role, mid, json.dumps(evidence, ensure_ascii=False))
@@ -386,6 +390,18 @@ def incoming(event):
             "reply_to": str(message.get("replied_to_message_id") or ""),
             "reaction": "",
         }
+        if instagram_media.is_post(url):
+            preview = share.get("preview_url")
+            if not preview:
+                # The stream parser recognizes both XMA variants but only copies preview_image.url.
+                raw = event.get("raw") or {}
+                node = raw.get("message") or raw.get("slide_message") or raw
+                content = node.get("content") or {}
+                xma = content.get("xma") or (content.get("xmas") or [{}])[0]
+                if xma.get("target_url") == url:
+                    preview = (xma.get("xmaPreviewImage") or {}).get("url")
+            if instagram_media.photo_url(preview):
+                payload["preview"] = preview
         sender = message.get("sender_fbid")
         thread = message.get("thread_fbid")
     elif "Reaction" in event.get("delta_type", ""):
@@ -420,6 +436,7 @@ class Channel:
         self.owner_pk, self.friend = owner_pk, friend
         self.owner = None
         self.seen = {}
+        self.previews = {}
         self.queues = {"owner": asyncio.Queue(64), "friend": asyncio.Queue(64)}
 
     def identify(self, sender, thread):
@@ -444,6 +461,20 @@ class Channel:
         except Exception as exc:
             log.warning("Instagram read receipt failed: %s", type(exc).__name__)
 
+    def remember_preview(self, payload):
+        # Never put signed CDN URLs in chat, the model payload, or the message database.
+        if payload.get("preview"):
+            key = payload["role"], payload["id"]
+            if key in self.previews:
+                return
+            self.previews[key] = payload["preview"]
+            asyncio.get_running_loop().call_later(900, self.previews.pop, key, None)
+            if len(self.previews) > 64:
+                del self.previews[next(iter(self.previews))]
+
+    def preview_for(self, role, mid):
+        return self.previews.get((role, mid), "")
+
     def received(self, payload):
         return self.db.execute("SELECT 1 FROM messages WHERE role=? AND id=? AND direction='in'",
                                (payload["role"], payload["id"])).fetchone()
@@ -459,7 +490,8 @@ class Channel:
                     if payload["kind"] != "reaction":
                         tasks.create_task(self.receipt(thread, mid))
 
-                result = await reply(self.db, payload, self.hermes_reply, root, mark_seen)
+                self.remember_preview(payload)
+                result = await reply(self.db, payload, self.hermes_reply, root, mark_seen, self.preview_for)
             if any(result.get(k) for k in ("text", "reaction", "image")):
                 try:
                     await self.deliver(thread, payload, result, root)
@@ -511,6 +543,7 @@ class Channel:
                         continue
                     if thread == current:
                         role = payload["role"]
+                        self.remember_preview(payload)
                         evidence = incoming_evidence(self.db, payload)
                         if await steer(role, opener, evidence, active):
                             save_incoming(self.db, role, evidence)

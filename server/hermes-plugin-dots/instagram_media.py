@@ -1,5 +1,6 @@
-"""Read public reel evidence without an Instagram login or conversation history."""
+"""Read public post and reel evidence without an Instagram login or conversation history."""
 
+import io
 import ipaddress
 import json
 import os
@@ -11,6 +12,76 @@ from http.client import HTTPException
 from urllib import request
 
 LIMIT = 256 * 1024 * 1024
+PHOTO_LIMIT = 8 * 1024 * 1024
+MAX_PHOTOS = 10
+POST = re.compile(r"https://(?:www\.)?instagram\.com/(?:[\w.]+/)?(reels?|p)/"
+                  r"([a-zA-Z0-9_-]{5,32})/?(?:[?#].*)?")
+
+
+def is_post(url):
+    match = POST.fullmatch(url) if isinstance(url, str) else None
+    return bool(match and match[1] == "p")
+
+
+def photo_url(url):
+    # A signed preview is a temporary capability. Accept only Instagram's CDN, never a page URL.
+    return (isinstance(url, str) and len(url) <= 8192 and url.isprintable() and
+            re.fullmatch(r"https://(?:[A-Za-z0-9-]+\.)+(?:cdninstagram\.com|fbcdn\.net)/[^\s\\]+", url) is not None)
+
+
+def _post_photos(info):
+    photos = []
+    for item in (info.get("entries") or [info])[:MAX_PHOTOS]:
+        if item.get("formats"):
+            continue  # Video posters are not carousel photos.
+        sizes = [t for t in item.get("thumbnails") or [] if photo_url(t.get("url"))]
+        if sizes:
+            photos.append(max(sizes, key=lambda t: t.get("width") or 0)["url"])
+    return photos
+
+
+def _photo(url, name):
+    from PIL import Image, ImageOps
+
+    if not photo_url(url):
+        return False
+    try:
+        with _opener().open(url, timeout=5) as response:
+            data = response.read(PHOTO_LIMIT + 1)
+        if len(data) > PHOTO_LIMIT:
+            return False
+        with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
+            if image.width * image.height > 16000000 or getattr(image, "is_animated", False):
+                return False
+            image.thumbnail((2048, 2048))
+            rgb = ImageOps.exif_transpose(image).convert("RGB")
+            rgb.info.clear()
+            part = Path(name).with_name("photo.part")
+            rgb.save(part, "JPEG", quality=92)
+        os.replace(part, name)
+        return True
+    except (OSError, ValueError, HTTPException, Image.DecompressionBombError):
+        return False
+
+
+def _photos(data):
+    for i, url in enumerate(data["photos"][:MAX_PHOTOS]):
+        _photo(url, f"photo-{i:02}.jpg")
+    if not any(Path.cwd().glob("photo-*.jpg")):
+        _photo(data["preview"], "preview.jpg")
+
+
+def files(root):
+    result = {}
+    if (root / "reel.mp4").is_file():
+        result["local_reel"] = str(root / "reel.mp4")
+    images = sorted(root.glob("photo-??.jpg"))
+    if not images and (root / "preview.jpg").is_file():
+        images = [root / "preview.jpg"]
+        result["preview_only"] = True
+    if images:
+        result["local_images"] = [str(path) for path in images]
+    return result
 
 
 def _network_guard(event, args):
@@ -32,15 +103,31 @@ def _download(url):
 
     resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, LIMIT))
     sys.addaudithook(_network_guard)
+    post = is_post(url)
     with YoutubeDL({
+        "ignore_no_formats_error": post,
         "quiet": True, "noprogress": True, "cachedir": False, "proxy": "",
         "noplaylist": True, "retries": 0, "socket_timeout": 8, "max_filesize": LIMIT,
         "outtmpl": "reel.%(ext)s", "merge_output_format": "mp4",
         # Combine the best streams. Use a silent video only when no format has sound.
         "format": "bv[protocol=https]+ba[protocol=https]/b[protocol=https][ext=mp4]/bv[protocol=https][ext=mp4]",
     }) as client:
-        info = client.extract_info(url, ie_key="Instagram")
-        print((info.get("description") or "")[:1800])
+        info = client.extract_info(url, ie_key="Instagram", process=not post)
+        caption = (info.get("description") or "")[:1800]
+        if not post:
+            print(caption)
+            return
+        # The Instagram extractor exposes photos as thumbnails on entries without video formats.
+        photos = _post_photos(info)
+        video = next((item for item in info.get("entries") or [info] if item.get("formats")), None)
+        if video:
+            from yt_dlp.utils import DownloadError
+            try:
+                client.process_ie_result(video)
+            except DownloadError:
+                if not photos:
+                    raise
+        print(json.dumps(dict(caption=caption, photos=photos)))
 
 
 def _opener():
@@ -86,19 +173,31 @@ def _run(directory, *command, timeout=10, stdin=None):
                           check=True, text=True, input=stdin).stdout.strip()
 
 
-def download(root, url):
-    match = re.fullmatch(r"https://(?:www\.)?instagram\.com/(?:[\w.]+/)?(reels?|p)/"
-                         r"([a-zA-Z0-9_-]{5,32})/?(?:[?#].*)?", url)
+def download(root, url, preview=""):
+    match = POST.fullmatch(url)
     if not match:
         return ""
     python = (Path.home() / ".local/bin/yt-dlp").resolve().with_name("python")
     kind = "p" if match[1] == "p" else "reel"
     canonical = f"https://www.instagram.com/{kind}/{match[2]}/"
     caption = ""
+    photos = []
     try:
-        caption = _run(root, python, "-I", "-B", Path(__file__).resolve(), canonical, timeout=35)
-    except (OSError, subprocess.SubprocessError):
+        raw = _run(root, python, "-I", "-B", Path(__file__).resolve(), canonical, timeout=35)
+        if kind == "p":
+            item = json.loads(raw)
+            caption, photos = item["caption"], item["photos"]
+        else:
+            caption = raw
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         pass
+    if kind == "p" and (photos or (photo_url(preview) and not (root / "reel.mp4").is_file())):
+        try:
+            _run(root, sys.executable, "-I", "-B", Path(__file__).resolve(), "--photos",
+                 stdin=json.dumps(dict(photos=photos, preview=preview)), timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        (root / "photo.part").unlink(missing_ok=True)
     video = root / "reel.mp4"
     for part in root.glob("reel.*"):
         if part != video:
@@ -125,7 +224,10 @@ def download(root, url):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--cdn":
+    if sys.argv[1] == "--photos":
+        sys.addaudithook(_network_guard)
+        _photos(json.load(sys.stdin))
+    elif sys.argv[1] == "--cdn":
         _cdn_download(sys.stdin.read())
     else:
         _download(sys.argv[1])
