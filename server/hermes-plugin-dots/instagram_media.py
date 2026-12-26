@@ -1,4 +1,4 @@
-"""Read public post and reel evidence without an Instagram login or conversation history."""
+"""Read Instagram media without a login or conversation history."""
 
 import io
 import ipaddress
@@ -27,6 +27,55 @@ def photo_url(url):
     # A signed preview is a temporary capability. Accept only Instagram's CDN, never a page URL.
     return (isinstance(url, str) and len(url) <= 8192 and url.isprintable() and
             re.fullmatch(r"https://(?:[A-Za-z0-9-]+\.)+(?:cdninstagram\.com|fbcdn\.net)/[^\s\\]+", url) is not None)
+
+
+STORY = re.compile(r"https://(?:www\.)?instagram\.com/stories/[A-Za-z0-9._]+(?:/[A-Za-z0-9_-]+)?/?")
+DIRECT_TYPES = {
+    "image": {"IMAGE", "IMAGES", "PHOTO", "PHOTOS", "PICTURE"},
+    "video": {"VIDEO", "VIDEOS"},
+    "audio": {"AUDIO", "AUDIOS", "AUDIO_CLIP", "AUDIO_MESSAGE", "VOICE", "VOICE_NOTE", "VOICE_MESSAGE",
+              "VOICE_MEDIA", "VOICE_CLIP"},
+}
+
+
+def disappearing(*records):
+    # The stream normalizer omits visibility fields. Check raw message and attachment metadata too.
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        for key, value in record.items():
+            field = key.lower().replace("_", "")
+            if field in ("type", "kind", "contenttype", "contenttypename", "attachmenttype", "typename"):
+                field = str(value).lower().replace("_", "")
+            elif field == "viewmode" and value and str(value).lower() not in ("permanent", "keep_in_chat"):
+                return True
+            if value and any(marker in field for marker in (
+                    "ephemeral", "raven", "disappear", "viewonce", "vanish", "replay", "shh", "expiring", "expired")):
+                return True
+    return False
+
+
+def attachments(message):
+    # Only ordinary normalized media. Never resolve an attachment ID or infer a type from a URL.
+    def kind(value):
+        tag = str(value or "").upper().removeprefix("MESSAGE_").removeprefix("ATTACHMENT_")
+        return next((k for k, tags in DIRECT_TYPES.items() if tag in tags), None)
+
+    content = message.get("type")
+    fallback = kind(content)
+    if content and not fallback and content not in ("MEDIA", "MESSAGE_MEDIA", "ATTACHMENTS", "ATTACHMENT", "MESSAGE_ATTACHMENT"):
+        return []
+    fallback = fallback or kind(message.get("kind"))
+    items = []
+    for item in (message.get("attachments") or [])[:MAX_PHOTOS]:
+        if not isinstance(item, dict):
+            continue
+        media = kind(item.get("type")) if item.get("type") else fallback
+        url = item.get("url") if photo_url(item.get("url")) else ""
+        preview = item.get("preview_url") if media in ("image", "video") and photo_url(item.get("preview_url")) else ""
+        if media and (url or preview):
+            items.append(dict(kind=media, url=url, preview=preview))
+    return items
 
 
 def _post_photos(info):
@@ -71,8 +120,71 @@ def _photos(data):
         _photo(data["preview"], "preview.jpg")
 
 
+def _stream(url, kind, index, budget):
+    # The CDN can return an error page or a different media type. Check local bytes only.
+    limit = min(budget, (64 if kind == "video" else 24) * 1024 * 1024)
+    part = Path("stream.part")
+    try:
+        with _opener().open(url, timeout=8) as response, part.open("wb") as out:
+            expected = getattr(response, "length", None)
+            if expected is not None and expected > limit:
+                return 0
+            while chunk := response.read(65536):
+                if out.tell() + len(chunk) > limit:
+                    return 0
+                out.write(chunk)
+            size = out.tell()
+            if not size or (expected is not None and size != expected):
+                return 0
+        with part.open("rb") as source:
+            probe = subprocess.run([
+                "/usr/bin/ffprobe", "-v", "error", "-protocol_whitelist", "pipe",
+                "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,ogg,mp3,aac,wav,matroska,webm",
+                "-show_entries", "format=format_name:stream=codec_type,codec_name:stream_disposition=attached_pic",
+                "-of", "json", "pipe:0"], stdin=source, capture_output=True, check=True, timeout=5)
+        info = json.loads(probe.stdout)
+        streams = {s.get("codec_type") for s in info.get("streams", []) if s.get("codec_name")
+                   and not s.get("disposition", {}).get("attached_pic")}
+        if kind not in streams or (kind == "audio" and "video" in streams):
+            return 0
+        fmt = info.get("format", {}).get("format_name", "").split(",")[0]
+        suffix = {"mov": "mp4" if kind == "video" else "m4a", "matroska": "webm",
+                  "ogg": "ogg", "mp3": "mp3", "aac": "aac", "wav": "wav"}.get(fmt)
+        if not suffix:
+            return 0
+        part.replace(f"{kind}-{index:02}.{suffix}")
+        return size
+    except (OSError, ValueError, HTTPException, subprocess.SubprocessError):
+        return 0
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _direct(items):
+    budget = LIMIT
+    fallback = ""
+    for i, item in enumerate(items[:MAX_PHOTOS]):
+        kind, url, preview = item["kind"], item["url"], item["preview"]
+        if kind in ("image", "video") and photo_url(preview) and not fallback:
+            fallback = preview
+        if not photo_url(url):
+            continue
+        if kind == "image" and budget >= PHOTO_LIMIT:
+            if _photo(url, f"photo-{i:02}.jpg"):
+                budget -= PHOTO_LIMIT
+        elif kind in ("video", "audio") and budget > 0:
+            budget -= _stream(url, kind, i, budget)
+    if fallback and not files(Path.cwd()):
+        _photo(fallback, "preview.jpg")
+
+
 def files(root):
     result = {}
+    for key, pattern in (("local_videos", "video-??.*"), ("local_audio", "audio-??.*")):
+        paths = sorted(str(path) for path in root.glob(pattern) if path.is_file() and not path.is_symlink()
+                       and path.suffix in (".mp4", ".m4a", ".webm", ".ogg", ".mp3", ".aac", ".wav"))
+        if paths:
+            result[key] = paths
     if (root / "reel.mp4").is_file():
         result["local_reel"] = str(root / "reel.mp4")
     images = sorted(root.glob("photo-??.jpg"))
@@ -174,6 +286,20 @@ def _run(directory, *command, timeout=10, stdin=None):
 
 
 def download(root, url, preview=""):
+    # Direct messages have no durable URL. Neither these nor story previews use an extractor.
+    if isinstance(preview, list) or STORY.fullmatch(url):
+        try:
+            if isinstance(preview, list):
+                _run(root, sys.executable, "-I", "-B", Path(__file__).resolve(), "--direct",
+                     stdin=json.dumps(preview), timeout=45)
+            elif photo_url(preview):
+                _run(root, sys.executable, "-I", "-B", Path(__file__).resolve(), "--photos",
+                     stdin=json.dumps(dict(photos=[], preview=preview)), timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        for part in ("photo.part", "stream.part"):
+            (root / part).unlink(missing_ok=True)
+        return ""
     match = POST.fullmatch(url)
     if not match:
         return ""
@@ -224,7 +350,10 @@ def download(root, url, preview=""):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--photos":
+    if sys.argv[1] == "--direct":
+        sys.addaudithook(_network_guard)
+        _direct(json.load(sys.stdin))
+    elif sys.argv[1] == "--photos":
         sys.addaudithook(_network_guard)
         _photos(json.load(sys.stdin))
     elif sys.argv[1] == "--cdn":

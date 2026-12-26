@@ -338,3 +338,49 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         finally:
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_native_attachments_are_scoped_to_the_incoming_peer(self):
+        cdn = "https://scontent.cdninstagram.com/example?signature=temporary"
+        for kind, content, attachment, expected in (
+                ("image", "IMAGES", "IMAGE", "image"), ("video", "VIDEO", "VIDEO", "video"),
+                ("other", "VOICE_MESSAGE", "AUDIO", "audio"), ("other", "AUDIO", "AUDIO", "audio")):
+            with self.subTest(content=content):
+                msg = dict(id=content, sender_fbid="22", thread_fbid="b", kind=kind, type=content,
+                           attachments=[dict(type=attachment, url=cdn)])
+                if content == "AUDIO":
+                    msg["text"] = "Listen " + cdn
+                item = bridge.incoming(dict(type="message", message=msg))
+                self.assertIsNotNone(item)
+                payload = dict(item[2], role="friend")
+                self.assertEqual(payload["kind"], expected)
+                self.assertEqual(payload["url"], "")
+                self.channel.remember_preview(payload)
+                descriptor = self.channel.preview_for("friend", content)
+                self.assertIn(cdn, str(descriptor))
+                self.assertFalse(self.channel.preview_for("owner", content))
+                evidence = bridge.incoming_evidence(self.channel.db, payload)
+                self.assertNotIn(cdn, str(evidence))
+                bridge.save_incoming(self.channel.db, "friend", evidence)
+        self.assertNotIn(cdn, str(self.channel.db.execute("SELECT * FROM messages").fetchall()))
+
+    def test_story_uses_the_supplied_preview_only(self):
+        url = "https://www.instagram.com/stories/studio/123/"
+        preview = "https://scontent.cdninstagram.com/preview.jpg?signature=temporary"
+        share = dict(url=url + "?igsh=temporary", preview_url=preview, caption="Studio " + preview)
+        msg = dict(id="story", sender_fbid="22", thread_fbid="b", kind="story", share=share)
+        _, _, payload = bridge.incoming(dict(type="message", message=msg))
+        self.assertEqual(payload["url"], url)
+        self.assertEqual(payload["preview"], preview)
+        self.assertNotIn("temporary", str(bridge.incoming_evidence(self.channel.db, payload)))
+
+    def test_restricted_media_never_becomes_an_attachment_or_a_preview(self):
+        url = "https://scontent.cdninstagram.com/example"
+        msg = dict(id="x", sender_fbid="22", thread_fbid="b", kind="video", type="VIDEO",
+                   attachments=[dict(type="VIDEO", url=url, preview_url=url)])
+        for fields in (dict(type="RAVEN_VIDEO"), dict(is_ephemeral=True), dict(view_mode="view_once"),
+                       dict(content_typename="SlideMessageDisappearingVideoContent"), dict(is_from_me=True)):
+            with self.subTest(fields=fields):
+                self.assertIsNone(bridge.incoming(dict(type="message", message=dict(msg, **fields))))
+        for fields in (dict(is_shh_mode=True), dict(content=dict(view_mode="REPLAYABLE")),
+                       dict(content=dict(attachments=[dict(is_view_once=True)]))):
+            self.assertIsNone(bridge.incoming(dict(type="message", message=msg, raw=dict(message=fields))))

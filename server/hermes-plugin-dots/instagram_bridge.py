@@ -377,31 +377,52 @@ def incoming(event):
         if message.get("is_from_me"):
             return None
         share = message.get("share") or {}
+        raw = event.get("raw") or {}
+        node = raw.get("message") or raw.get("slide_message") or raw
+        content = node.get("content") or {}
+        if instagram_media.disappearing(message, raw, node, content, share,
+                                        *(message.get("attachments") or []), *(content.get("attachments") or [])):
+            return None
         url = share.get("url") or ""
         text = message.get("text") or ""
-        if not (url or text or message.get("kind") == "reel"):
+        direct = instagram_media.attachments(message) if not share else []
+        if not (url or text or direct or message.get("kind") == "reel"):
             return None
         payload = {
             "id": str(message.get("id") or ""),
-            "kind": message["kind"],
+            "kind": direct[0]["kind"] if direct else message["kind"],
             "text": text,
             "url": url,
             "caption": share.get("caption") or "",
             "reply_to": str(message.get("replied_to_message_id") or ""),
             "reaction": "",
         }
-        if instagram_media.is_post(url):
+        clean = url.split("?", 1)[0].split("#", 1)[0]
+        if direct:
+            payload["preview"] = direct
+        elif instagram_media.is_post(url) or instagram_media.STORY.fullmatch(clean):
+            payload["url"] = clean
             preview = share.get("preview_url")
-            if not preview:
-                # The stream parser recognizes both XMA variants but only copies preview_image.url.
-                raw = event.get("raw") or {}
-                node = raw.get("message") or raw.get("slide_message") or raw
-                content = node.get("content") or {}
-                xma = content.get("xma") or (content.get("xmas") or [{}])[0]
-                if xma.get("target_url") == url:
-                    preview = (xma.get("xmaPreviewImage") or {}).get("url")
+            # The stream parser recognizes both XMA variants but only copies preview_image.url.
+            xma = content.get("xma") or (content.get("xmas") or [{}])[0]
+            if instagram_media.disappearing(xma):
+                return None
+            if not preview and xma.get("target_url") == url:
+                preview = (xma.get("xmaPreviewImage") or {}).get("url")
             if instagram_media.photo_url(preview):
                 payload["preview"] = preview
+        elif instagram_media.photo_url(url):
+            return None
+        # Some message bodies repeat the transport URL alongside the caption.
+        links = [item[key] for item in direct for key in ("url", "preview")]
+        if not direct:
+            links.append(payload.get("preview"))
+        for field in ("text", "caption"):
+            for link in links:
+                if link:
+                    payload[field] = payload[field].replace(link, "").strip()
+            if payload["url"] != url:
+                payload[field] = payload[field].replace(url, payload["url"])
         sender = message.get("sender_fbid")
         thread = message.get("thread_fbid")
     elif "Reaction" in event.get("delta_type", ""):
