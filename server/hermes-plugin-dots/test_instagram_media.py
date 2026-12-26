@@ -1,9 +1,11 @@
 import io
 import json
+import subprocess
+from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from . import instagram_media as media
 
@@ -57,6 +59,93 @@ class InstagramMedia(TestCase):
         with self.assertRaises(PermissionError):
             media._network_guard("socket.connect", (None, ("127.0.0.1", 443)))
 
+    def test_interrupted_reel_and_cdn_leave_only_preview(self):
+        cdn = "https://media.fbcdn.net/movie"
+        preview = "https://media.fbcdn.net/preview?sig=temporary"
+        self.open.return_value = io.BytesIO(json.dumps([dict(shortCode="ABC123", videoUrl=cdn, caption="Studio")]).encode())
+        def interrupted(root, *command, **kwargs):
+            if command[-1] == "--photos":
+                self.assertEqual(json.loads(kwargs["stdin"]), dict(photos=[], preview=preview))
+                (root / "preview.jpg").write_bytes(b"preview")
+                return ""
+            for name in ("reel.mp4", "stream.part" if command[-1] == "--cdn" else "pending.mp4"):
+                (root / name).write_bytes(b"partial")
+            raise subprocess.TimeoutExpired("fixture", 1)
+        self.run.side_effect = interrupted
+        self.assertEqual(media.download(self.root, self.url, preview), "Studio")
+        self.assertEqual([p.name for p in self.root.iterdir()], ["preview.jpg"])
+        self.assertTrue(media.files(self.root)["preview_only"])
+        self.assertNotIn(preview, str([call.args for call in self.run.call_args_list]))
+        self.assertEqual(self.run.call_count, 3)
+
+    def test_short_or_invalid_cdn_reel_never_becomes_ready(self):
+        short = io.BytesIO(b"0000ftyptruncated")
+        short.length = 99
+        self.open.side_effect = [short, io.BytesIO(b"0000ftypnot-video")]
+        with chdir(self.root), patch.object(media.sys, "addaudithook"):
+            for _ in range(2):
+                media._cdn_download("https://media.fbcdn.net/movie")
+                self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_post_timeout_preserves_caption_photos_and_completed_slides(self):
+        photo = "https://media.fbcdn.net/photo"
+        raw = json.dumps(dict(caption="Studio", photos=[None, photo, None])).encode()
+        (self.root / "video-00.mp4").write_bytes(b"completed")
+        (self.root / "pending.mp4").write_bytes(b"incomplete")
+        self.run.side_effect = [subprocess.TimeoutExpired("fixture", 1, output=raw), ""]
+        self.assertEqual(media.download(self.root, self.url.replace("/reel/", "/p/")), "Studio")
+        self.assertEqual(json.loads(self.run.call_args.kwargs["stdin"])["photos"], [None, photo, None])
+        self.assertEqual([p.name for p in self.root.iterdir()], ["video-00.mp4"])
+
+    def test_carousel_video_failure_does_not_hide_later_slides(self):
+        direct = dict(url="https://media.fbcdn.net/movie.mp4", ext="mp4",
+                      thumbnail="https://media.fbcdn.net/poster")
+        entries = [dict(formats=[{}]), None, dict(formats=[{}]), direct]
+        self.assertEqual(media._post_photos(entries), [None] * 4)
+        module = MagicMock()
+        module.utils.DownloadError = module.utils.ExtractorError = RuntimeError
+        client = module.YoutubeDL.return_value.__enter__.return_value
+        client.extract_info.return_value = dict(entries=entries)
+        client.params = {}
+
+        def process(item):
+            Path("pending.mp4").write_bytes(b"fixture")
+            if item is entries[2]:
+                raise OSError("interrupted")
+        client.process_ie_result.side_effect = process
+        with (chdir(self.root), patch.object(media, "_stream_suffix", return_value="mp4"),
+              patch.dict(media.sys.modules, {"yt_dlp": module, "yt_dlp.utils": module.utils}),
+              patch("resource.setrlimit"), patch.object(media.sys, "addaudithook"), patch("builtins.print")):
+            media._download(self.url.replace("/reel/", "/p/"))
+        self.assertEqual([Path(p).name for p in media.files(self.root)["local_videos"]],
+                         ["video-00.mp4", "video-03.mp4"])
+        self.assertEqual(len(list(self.root.iterdir())), 2)
+
+    def test_bad_actor_result_still_uses_preview_without_losing_primary_caption(self):
+        preview = "https://media.fbcdn.net/preview"
+        self.run.side_effect = ["Studio", ""]
+        self.open.return_value = io.BytesIO(b"invalid")
+        self.assertEqual(media.download(self.root, self.url, preview), "Studio")
+        self.assertEqual(self.run.call_args.args[-1], "--photos")
+        self.assertEqual(json.loads(self.run.call_args.kwargs["stdin"])["preview"], preview)
+
+    def test_reel_requires_complete_mp4_even_without_content_length(self):
+        import shutil
+        if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+            self.skipTest("media tools unavailable")
+        clip = self.root / "example.mp4"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=64x64",
+                        "-t", "1", "-c:v", "mpeg4", "-movflags", "+faststart", str(clip)], check=True)
+        data = clip.read_bytes()
+        clip.unlink()
+        self.open.side_effect = [io.BytesIO(data[:-1]), io.BytesIO(data)]
+        cdn = "https://media.fbcdn.net/movie"
+        with chdir(self.root), patch.object(media.sys, "addaudithook"):
+            media._cdn_download(cdn)
+            self.assertEqual(media.files(self.root), {})
+            media._cdn_download(cdn)
+            self.assertEqual(Path(media.files(self.root)["local_reel"]).read_bytes(), data)
+
     def test_post_photos_use_largest_cdn_images_in_order_and_skip_video_posters(self):
         tiny = "https://scontent.cdninstagram.com/small.jpg"
         large = "https://scontent.cdninstagram.com/large.jpg"
@@ -65,8 +154,8 @@ class InstagramMedia(TestCase):
             dict(thumbnails=[dict(url=large, width=1080), dict(url=tiny, width=320)]),
             dict(formats=[dict(url="movie")], thumbnails=[dict(url=tiny)]),
             dict(thumbnails=[dict(url="https://invalid.example/photo", width=2048), dict(url=other)])])
-        photos = media._post_photos(info)
-        self.assertEqual(photos, [large, other])
+        photos = media._post_photos(info["entries"])
+        self.assertEqual(photos, [large, None, other])
         self.run.side_effect = [json.dumps(dict(caption="Studio", photos=photos)), ""]
         post = "https://www.instagram.com/p/ABC123/"
         self.assertEqual(media.download(self.root, post + "?igsh=tracking"), "Studio")
@@ -117,9 +206,7 @@ class InstagramMedia(TestCase):
         self.open.assert_not_called()
 
     def test_direct_message_images_audio_and_video_with_real_stream_probe(self):
-        from contextlib import chdir
         from PIL import Image
-        import subprocess
         import shutil
         if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
             self.skipTest("media tools unavailable")
@@ -144,7 +231,6 @@ class InstagramMedia(TestCase):
         self.assertEqual(len(list(self.root.iterdir())), 3)
 
     def test_blocked_direct_urls_and_preview_fallback(self):
-        from contextlib import chdir
         from PIL import Image
         photo = io.BytesIO()
         Image.new("RGB", (24, 24), "green").save(photo, "PNG")
@@ -157,7 +243,6 @@ class InstagramMedia(TestCase):
         self.assertTrue(media.files(self.root)["preview_only"])
 
     def test_partial_or_oversize_streams_never_become_local_files(self):
-        from contextlib import chdir
         cdn = "https://media.fbcdn.net/example"
         short = io.BytesIO(b"short")
         short.length = 99

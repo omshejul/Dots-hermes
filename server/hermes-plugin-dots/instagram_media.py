@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 from http.client import HTTPException
+from itertools import islice
 from urllib import request
 
 LIMIT = 256 * 1024 * 1024
@@ -78,14 +79,25 @@ def attachments(message):
     return items
 
 
-def _post_photos(info):
+def _has_video(item):
+    # A single MP4 can be returned directly instead of a list of formats.
+    if item.get("formats"):
+        return True
+    url = item.get("url")
+    return photo_url(url) and (item.get("ext") == "mp4" or url.partition("?")[0].lower().endswith(".mp4"))
+
+
+def _post_photos(entries):
     photos = []
-    for item in (info.get("entries") or [info])[:MAX_PHOTOS]:
-        if item.get("formats"):
+    for item in entries:
+        photos.append(None)  # Keep the original slide index across mixed photos and videos.
+        if not isinstance(item, dict) or _has_video(item):
             continue  # Video posters are not carousel photos.
-        sizes = [t for t in item.get("thumbnails") or [] if photo_url(t.get("url"))]
+        sizes = [t for t in item.get("thumbnails") or [] if isinstance(t, dict) and photo_url(t.get("url"))]
         if sizes:
-            photos.append(max(sizes, key=lambda t: t.get("width") or 0)["url"])
+            photos[-1] = max(sizes, key=lambda t: t["width"] if isinstance(t.get("width"), int) else 0)["url"]
+        elif photo_url(item.get("thumbnail")):
+            photos[-1] = item["thumbnail"]
     return photos
 
 
@@ -96,8 +108,9 @@ def _photo(url, name):
         return False
     try:
         with _opener().open(url, timeout=5) as response:
+            expected = getattr(response, "length", None)
             data = response.read(PHOTO_LIMIT + 1)
-        if len(data) > PHOTO_LIMIT:
+        if len(data) > PHOTO_LIMIT or (expected is not None and len(data) != expected):
             return False
         with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
             if image.width * image.height > 16000000 or getattr(image, "is_animated", False):
@@ -116,18 +129,63 @@ def _photo(url, name):
 def _photos(data):
     for i, url in enumerate(data["photos"][:MAX_PHOTOS]):
         _photo(url, f"photo-{i:02}.jpg")
-    if not any(Path.cwd().glob("photo-*.jpg")):
+    if not files(Path.cwd()):
         _photo(data["preview"], "preview.jpg")
 
 
-def _stream(url, kind, index, budget):
+def _complete_mp4(part):
+    # ffprobe can accept a shortened final packet. Check declared top-level box sizes too.
+    length = part.stat().st_size
+    with part.open("rb") as source:
+        while source.tell() < length:
+            start = source.tell()
+            header = source.read(8)
+            if len(header) != 8:
+                return False
+            size = int.from_bytes(header[:4], "big")
+            if size == 0:  # This box extends to EOF.
+                return True
+            if size == 1:
+                size = int.from_bytes(source.read(8), "big")
+            if size < source.tell() - start or start + size > length:
+                return False
+            source.seek(start + size)
+    return True
+
+
+def _stream_suffix(part, kind):
     # The CDN can return an error page or a different media type. Check local bytes only.
-    limit = min(budget, (64 if kind == "video" else 24) * 1024 * 1024)
+    try:
+        probe = subprocess.run([
+            "/usr/bin/ffprobe", "-v", "error", "-protocol_whitelist", "file",
+            "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,ogg,mp3,aac,wav,matroska,webm",
+            "-count_packets", "-show_entries",
+            "format=format_name:stream=codec_type,codec_name,nb_read_packets:stream_disposition=attached_pic",
+            "-of", "json", str(part)], capture_output=True, check=True, timeout=5)
+        if probe.stderr:
+            return None  # Even a successful probe can report a truncated stream.
+        info = json.loads(probe.stdout)
+        streams = {s.get("codec_type") for s in info.get("streams", []) if s.get("codec_name")
+                   and not s.get("disposition", {}).get("attached_pic") and int(s.get("nb_read_packets", 0)) > 0}
+        if kind not in streams or (kind == "audio" and "video" in streams):
+            return None
+        fmt = info.get("format", {}).get("format_name", "").split(",")[0]
+        if fmt == "mov" and not _complete_mp4(part):
+            return None
+        return {"mov": "mp4" if kind == "video" else "m4a", "matroska": "webm",
+                "ogg": "ogg", "mp3": "mp3", "aac": "aac", "wav": "wav"}.get(fmt)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _stream(url, kind, index, budget):
+    # A standalone reel has no attachment index and uses the full reel budget.
+    limit = budget if index is None else min(budget, (64 if kind == "video" else 24) * 1024 * 1024)
     part = Path("stream.part")
     try:
         with _opener().open(url, timeout=8) as response, part.open("wb") as out:
             expected = getattr(response, "length", None)
-            if expected is not None and expected > limit:
+            if getattr(response, "status", 200) != 200 or (expected is not None and expected > limit):
                 return 0
             while chunk := response.read(65536):
                 if out.tell() + len(chunk) > limit:
@@ -136,23 +194,10 @@ def _stream(url, kind, index, budget):
             size = out.tell()
             if not size or (expected is not None and size != expected):
                 return 0
-        with part.open("rb") as source:
-            probe = subprocess.run([
-                "/usr/bin/ffprobe", "-v", "error", "-protocol_whitelist", "pipe",
-                "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,ogg,mp3,aac,wav,matroska,webm",
-                "-show_entries", "format=format_name:stream=codec_type,codec_name:stream_disposition=attached_pic",
-                "-of", "json", "pipe:0"], stdin=source, capture_output=True, check=True, timeout=5)
-        info = json.loads(probe.stdout)
-        streams = {s.get("codec_type") for s in info.get("streams", []) if s.get("codec_name")
-                   and not s.get("disposition", {}).get("attached_pic")}
-        if kind not in streams or (kind == "audio" and "video" in streams):
+        suffix = _stream_suffix(part, kind)
+        if not suffix or (index is None and suffix != "mp4"):
             return 0
-        fmt = info.get("format", {}).get("format_name", "").split(",")[0]
-        suffix = {"mov": "mp4" if kind == "video" else "m4a", "matroska": "webm",
-                  "ogg": "ogg", "mp3": "mp3", "aac": "aac", "wav": "wav"}.get(fmt)
-        if not suffix:
-            return 0
-        part.replace(f"{kind}-{index:02}.{suffix}")
+        part.replace("reel.mp4" if index is None else f"{kind}-{index:02}.{suffix}")
         return size
     except (OSError, ValueError, HTTPException, subprocess.SubprocessError):
         return 0
@@ -209,9 +254,15 @@ def _network_guard(event, args):
             raise PermissionError("Unexpected media destination")
 
 
+def _clear_pending(root):
+    for path in root.glob("pending.*"):
+        path.unlink(missing_ok=True)
+
+
 def _download(url):
     import resource
     from yt_dlp import YoutubeDL
+    from yt_dlp.utils import DownloadError, ExtractorError
 
     resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, LIMIT))
     sys.addaudithook(_network_guard)
@@ -220,26 +271,33 @@ def _download(url):
         "ignore_no_formats_error": post,
         "quiet": True, "noprogress": True, "cachedir": False, "proxy": "",
         "noplaylist": True, "retries": 0, "socket_timeout": 8, "max_filesize": LIMIT,
-        "outtmpl": "reel.%(ext)s", "merge_output_format": "mp4",
+        "outtmpl": "pending.%(ext)s", "merge_output_format": "mp4",
         # Combine the best streams. Use a silent video only when no format has sound.
         "format": "bv[protocol=https]+ba[protocol=https]/b[protocol=https][ext=mp4]/bv[protocol=https][ext=mp4]",
     }) as client:
-        info = client.extract_info(url, ie_key="Instagram", process=not post)
-        caption = (info.get("description") or "")[:1800]
-        if not post:
-            print(caption)
-            return
-        # The Instagram extractor exposes photos as thumbnails on entries without video formats.
-        photos = _post_photos(info)
-        video = next((item for item in info.get("entries") or [info] if item.get("formats")), None)
-        if video:
-            from yt_dlp.utils import DownloadError
+        info = client.extract_info(url, ie_key="Instagram", process=False)
+        caption = info["description"][:1800] if isinstance(info.get("description"), str) else ""
+        entries = list(islice(info.get("entries") or [info], MAX_PHOTOS))
+        # Return metadata before a slow video can exhaust the subprocess deadline.
+        print(json.dumps(dict(caption=caption, photos=_post_photos(entries))) if post else caption, flush=True)
+        budget = LIMIT
+        pending = Path("pending.mp4")
+        for i, item in enumerate(entries):
+            if budget <= 0:
+                break
+            if not isinstance(item, dict) or not _has_video(item):
+                continue
+            client.params["max_filesize"] = budget
             try:
-                client.process_ie_result(video)
-            except DownloadError:
-                if not photos:
-                    raise
-        print(json.dumps(dict(caption=caption, photos=photos)))
+                client.process_ie_result(item)
+                size = pending.stat().st_size
+                if 0 < size <= budget and _stream_suffix(pending, "video") == "mp4":
+                    pending.replace("reel.mp4" if len(entries) == 1 else f"video-{i:02}.mp4")
+                    budget -= size
+            except (DownloadError, ExtractorError, OSError, ValueError):
+                continue
+            finally:
+                _clear_pending(Path.cwd())
 
 
 def _opener():
@@ -268,21 +326,35 @@ def _apify(url, token):
 def _cdn_download(url):
     # Run in the same restricted, credential-free subprocess as yt-dlp.
     sys.addaudithook(_network_guard)
-    with _opener().open(url, timeout=8) as response, open("video.part", "wb") as out:
-        while chunk := response.read(65536):
-            if out.tell() + len(chunk) > LIMIT:
-                raise ValueError("Oversized video")
-            if not out.tell() and chunk[4:8] != b"ftyp":
-                raise ValueError("Invalid video")
-            out.write(chunk)
-        if out.tell():
-            os.replace("video.part", "reel.mp4")
+    if photo_url(url):
+        _stream(url, "video", None, LIMIT)
 
 
 def _run(directory, *command, timeout=10, stdin=None):
     env = {"HOME": str(directory), "PATH": os.environ.get("PATH", os.defpath)}
     return subprocess.run(command, cwd=directory, env=env, timeout=timeout, capture_output=True,
                           check=True, text=True, input=stdin).stdout.strip()
+
+
+def _reel_fallback(root, canonical):
+    caption = ""
+    try:
+        token = os.getenv("APIFY_TOKEN")
+        if not token:
+            from dotenv import dotenv_values
+            token = dotenv_values(Path.home() / ".hermes/.env", interpolate=False).get("APIFY_TOKEN")
+        if token:
+            item = _apify(canonical, token)
+            if isinstance(item.get("caption"), str):
+                caption = item["caption"][:1800]
+            cdn = item.get("videoUrl")
+            if photo_url(cdn):
+                _run(root, sys.executable, "-I", "-B", Path(__file__).resolve(), "--cdn", stdin=cdn, timeout=20)
+    except (ImportError, OSError, ValueError, HTTPException, subprocess.SubprocessError):
+        (root / "reel.mp4").unlink(missing_ok=True)
+    finally:
+        (root / "stream.part").unlink(missing_ok=True)
+    return caption
 
 
 def download(root, url, preview=""):
@@ -308,44 +380,39 @@ def download(root, url, preview=""):
     canonical = f"https://www.instagram.com/{kind}/{match[2]}/"
     caption = ""
     photos = []
+    video = root / "reel.mp4"
     try:
         raw = _run(root, python, "-I", "-B", Path(__file__).resolve(), canonical, timeout=35)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        video.unlink(missing_ok=True)
+        raw = getattr(error, "stdout", None) or ""
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="replace")
+    finally:
+        _clear_pending(root)
+    try:
         if kind == "p":
             item = json.loads(raw)
-            caption, photos = item["caption"], item["photos"]
+            if isinstance(item, dict):
+                caption = item["caption"] if isinstance(item.get("caption"), str) else ""
+                photos = item["photos"] if isinstance(item.get("photos"), list) else []
         else:
             caption = raw
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+    except (ValueError, TypeError):
         pass
-    if kind == "p" and (photos or (photo_url(preview) and not (root / "reel.mp4").is_file())):
+    for part in root.glob("reel.*"):
+        if part != video or not part.stat().st_size:
+            part.unlink()
+    if kind == "reel" and not files(root):
+        fallback = _reel_fallback(root, canonical)
+        caption = caption or fallback
+    if any(photos) or (photo_url(preview) and not files(root)):
         try:
             _run(root, sys.executable, "-I", "-B", Path(__file__).resolve(), "--photos",
-                 stdin=json.dumps(dict(photos=photos, preview=preview)), timeout=20)
+                 stdin=json.dumps(dict(photos=photos, preview=preview)), timeout=20 if kind == "p" else 6)
         except (OSError, subprocess.SubprocessError):
             pass
         (root / "photo.part").unlink(missing_ok=True)
-    video = root / "reel.mp4"
-    for part in root.glob("reel.*"):
-        if part != video:
-            part.unlink()  # Never leave separate or partial streams for the agent.
-    if video.is_file() and video.stat().st_size:
-        return caption
-    video.unlink(missing_ok=True)
-    if kind == "reel":
-        token = os.getenv("APIFY_TOKEN")
-        if not token:
-            from dotenv import dotenv_values
-            token = dotenv_values(Path.home() / ".hermes/.env", interpolate=False).get("APIFY_TOKEN")
-        if token:
-            try:
-                item = _apify(canonical, token)
-                if isinstance(item.get("caption"), str):
-                    caption = caption or item["caption"][:1800]
-                cdn = item.get("videoUrl")
-                if isinstance(cdn, str) and cdn.startswith("https://"):
-                    _run(root, sys.executable, "-I", "-B", Path(__file__).resolve(), "--cdn", stdin=cdn, timeout=20)
-            except (OSError, ValueError, HTTPException, subprocess.SubprocessError):
-                pass
     return caption
 
 
