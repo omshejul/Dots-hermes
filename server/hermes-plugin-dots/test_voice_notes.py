@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 import wave
+import time
 
 from . import voice_notes as notes
 
@@ -40,13 +41,27 @@ class VoiceNotes(TestCase):
 
     def test_reel_speech_uses_sarvam_with_one_deadline(self):
         self.duration = 31
-        self.assertEqual(notes.transcribe(self.source, sarvam_only=True), "part1 part2")
+        self.assertEqual(notes.transcribe(self.source, reel_deadline=time.monotonic() + 35), "part1 part2")
         self.astra.assert_not_called()
         with patch.object(notes.time, "monotonic", side_effect=[0, 1, 36]):
             with self.assertRaises(TimeoutError):
-                notes.transcribe(self.source, sarvam_only=True)
+                notes.transcribe(self.source, reel_deadline=35)
         self.assertEqual(len(self.parts), 3)
         self.assertFalse(self.clip.parent.exists())
+
+    def test_reel_keeps_speech_either_side_of_a_wordless_section(self):
+        self.duration = 70
+        def middle_blank(args, **kwargs):
+            result = self.command(args, **kwargs)
+            if result and len(self.parts) == 2:
+                result.stdout = ""
+            return result
+        self.run.side_effect = middle_blank
+        self.assertEqual(notes.transcribe(self.source, reel_deadline=time.monotonic() + 55), "part1 […] part3")
+        self.parts.clear()
+        self.astra.side_effect = TimeoutError
+        with self.assertRaises(notes.NoSpeech):
+            notes.transcribe(self.source)
 
     def test_astra_medium_only_on_success(self):
         self.astra.return_value = '{"transcript":"सव्वा नऊला site visit आहे."}'

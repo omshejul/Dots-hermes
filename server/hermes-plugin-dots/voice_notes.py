@@ -33,7 +33,14 @@ class NoSpeech(ValueError):
     """Speech recognition returned no words for part of the clip."""
 
 
-def _sarvam(clip, deadline=None):
+def _timeout(deadline):
+    seconds = 20 if deadline is None else min(20, deadline - time.monotonic())
+    if seconds <= 0:
+        raise TimeoutError("Speech deadline reached")
+    return seconds
+
+
+def _sarvam(clip, reel_deadline=None):
     # The short-audio endpoint accepts up to 30 seconds. Avoid a tiny last chunk.
     with wave.open(str(clip), "rb") as source:
         frames = source.getnframes()
@@ -46,19 +53,18 @@ def _sarvam(clip, deadline=None):
             with wave.open(str(part), "wb") as out:
                 out.setparams(source.getparams())
                 out.writeframes(source.readframes(step))
-            timeout = 20 if deadline is None else min(20, deadline - time.monotonic())
-            if timeout <= 0:
-                raise TimeoutError("Speech deadline reached")
             result = subprocess.run([Path.home() / ".local/bin/sarvam-transcribe", part],
-                                    capture_output=True, text=True, check=True, timeout=timeout)
+                                    capture_output=True, text=True, check=True, timeout=_timeout(reel_deadline))
             text = result.stdout.strip()
-            if not text:
+            if not text and reel_deadline is None:
                 raise NoSpeech("Incomplete transcript")
             words.append(text)
-        return " ".join(words)
+        if not any(words):
+            raise NoSpeech("No words detected")
+        return " ".join(text or "[…]" for text in words)
 
 
-def transcribe(path, *, sarvam_only=False):
+def transcribe(path, *, reel_deadline=None):
     if not path.is_file():
         raise ValueError("Expected a recording")
     with tempfile.TemporaryDirectory(prefix="menaka-recording-") as tmp:
@@ -67,14 +73,14 @@ def transcribe(path, *, sarvam_only=False):
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
                         "-format_whitelist", "aac,ogg,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,wav,mp3,flac,amr",
                         "-i", path.resolve(), "-vn", "-ac", "1", "-ar", "16000", "-t", "601", clip],
-                       capture_output=True, check=True, timeout=20)
+                       capture_output=True, check=True, timeout=_timeout(reel_deadline))
         with wave.open(str(clip), "rb") as wav:
             if not 0 < wav.getnframes() <= 600 * wav.getframerate():
                 raise ValueError("Invalid recording length")
             if not any(wav.readframes(wav.getnframes())):
                 raise ValueError("Silent recording")
-        if sarvam_only:
-            return _sarvam(clip, time.monotonic() + 35)
+        if reel_deadline is not None:
+            return _sarvam(clip, reel_deadline)
         try:
             return _astra(clip)
         except Exception:

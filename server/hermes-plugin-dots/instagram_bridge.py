@@ -13,6 +13,7 @@ import tempfile
 import shutil
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from requests import exceptions as network_errors
@@ -47,7 +48,7 @@ Distinguish an idea from a commitment. A casual share alone doesn't establish a 
 }
 GUIDANCE = """Instagram and the app have separate chats and shared memory. Use search_conversations when a past plan or preference helps.
 Inspect local_images, local_videos and local_audio as needed. preview_only means you saw only a preview. For mixed carousels, use the numeric suffixes for slide order.
-Use reel_transcript alongside the visuals to understand dialogue and jokes. It can mishear speech. reel_audio and video_audio describe the downloaded copies only. A missing transcript says nothing about whether the original had sound. Inspect files with ffmpeg, use ~/.local/bin/sarvam-transcribe for Indian or mixed Indian-language speech and Astra otherwise. Never download another format.
+Use reel_transcript or per-slide video_transcripts alongside the visuals. Speech recognition can mishear words. […] marks a gap. reel_audio and video_audio describe the downloaded copies only. A missing transcript says nothing about whether the original had sound. Inspect files with ffmpeg, use ~/.local/bin/sarvam-transcribe for Indian or mixed Indian-language speech and Astra otherwise. Never download another format.
 Files expire at turn end. For follow-ups use instagram_get_media with media_message_id or the original share ID and current owner_turn. quoted_message_id may point to your own comment. When expected media or speech is missing, including after a correction, retry once with refresh=true. Recheck the evidence. Explain what you could verify without guessing or asking for a screenshot, recording or resend.
 An automatic_repair flag means the bridge handles private reporting. For other unexpected failures, privately call technical_consult on the first failure even if retry works. For missing media use action=consult, component=messaging, operation=read, symptom=unavailable. Include only the media type and failed step, never chat content, names, IDs or links. Check action=status with the receipt id and verify the fix. Don’t resubmit or escalate genuine silence or known access limits.
 Keep owner_turn private. Search covers Shruti's chats. Read media only from this DM. Use instagram_reply and instagram_react only with incoming IDs from this chat. A queued response replaces that field in your final JSON.
@@ -232,7 +233,7 @@ class InstagramAdapter(BasePlatformAdapter):
         self.pending[role, mid] = future
         try:
             await self.handle_message(event)
-            return await asyncio.wait_for(future, 145)
+            return await asyncio.wait_for(future, 210)
         finally:
             self.pending.pop((role, mid), None)
 
@@ -291,6 +292,21 @@ def register(ctx):
     )
 
 
+def video_tracks(media):
+    if media.get("local_reel"):
+        return {media["local_reel"]: media["reel_audio"]}
+    return media.get("video_audio", {})
+
+
+def video_evidence(media):
+    # Compare slide names across temporary directories. Never downgrade a working copy.
+    result = {}
+    for path, audio in video_tracks(media).items():
+        words = media.get("reel_transcript") or media.get("video_transcripts", {}).get(path)
+        result[Path(path).name] = (audio == "present", bool(words))
+    return result
+
+
 async def fetch_media(folder, url, preview):
     try:
         extra = {"preview": preview} if preview else {}
@@ -300,21 +316,28 @@ async def fetch_media(folder, url, preview):
         caption = ""
     media = instagram_media.files(folder)
     post = instagram_media.POST.fullmatch(url)
-    failure = None
-    if post and media.get("reel_audio") == "present":
+    if not post:
+        return caption, media  # Do not forward private attachments for automatic transcription.
+    failure = "instagram_download" if not media or media.get("preview_only") else None
+    clips = video_tracks(media)
+    deadline = monotonic() + 55  # One budget across the whole carousel.
+    for path, audio in clips.items():
+        if audio in ("absent", "unknown"):
+            failure = "instagram_audio"
+        if audio != "present":
+            continue
         try:
-            media["reel_transcript"] = await asyncio.to_thread(
-                transcribe, Path(media["local_reel"]), sarvam_only=True)
+            words = await asyncio.to_thread(transcribe, Path(path), reel_deadline=deadline)
+            if path == media.get("local_reel"):
+                media["reel_transcript"] = words
+            else:
+                media.setdefault("video_transcripts", {})[path] = words
         except NoSpeech:
             media["speech_unclear"] = True
         except Exception as exc:
             log.warning("Instagram transcription unavailable: %s", type(exc).__name__)
             failure = "instagram_audio"
-    elif post and media.get("reel_audio") in ("absent", "unknown"):
-        failure = "instagram_audio"
-    elif post and (not media or media.get("preview_only")):
-        failure = "instagram_download"
-    if media.get("local_reel"):
+    if clips:
         record_stage("instagram_audio", failure != "instagram_audio")
     if failure:
         # The broker deduplicates these fixed codes. No DM details leave this turn.
@@ -369,9 +392,8 @@ async def dm_action(db, role, root, queued, args, preview_for, cache):
                 return {"status": "unavailable"}
             folder = Path(tempfile.mkdtemp(dir=root))
             _, fresh = await fetch_media(folder, row[0], preview)
-            if media.get("local_reel") and (not fresh.get("local_reel") or
-                    (media.get("reel_audio") == "present" and fresh.get("reel_audio") != "present") or
-                    (media.get("reel_transcript") and not fresh.get("reel_transcript"))):
+            updated = video_evidence(fresh)
+            if any(updated.get(name, ()) < quality for name, quality in video_evidence(media).items()):
                 media = dict(media, kept_previous=True)
             else:
                 media = cache[mid] = fresh

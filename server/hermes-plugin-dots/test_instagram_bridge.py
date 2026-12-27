@@ -3,7 +3,7 @@ import json
 import tempfile
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 from . import instagram_bridge as bridge
 from .conversation_search import search
@@ -168,7 +168,7 @@ class InstagramBridge(IsolatedAsyncioTestCase):
             await self.channel.respond("b", dict(role="friend", kind="reel", id="1",
                                        url="https://www.instagram.com/reel/ABC123/"))
         path = Path(reads[0]["local_reel"])
-        speech.assert_called_once_with(path, sarvam_only=True)
+        speech.assert_called_once_with(path, reel_deadline=ANY)
         self.assertFalse(path.exists())
         self.assertTrue(reads[2]["kept_previous"])
         self.assertEqual([r["reel_transcript"] for r in reads], ["नीली पतंग"] * 4)
@@ -192,6 +192,16 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.assertTrue(unclear["speech_unclear"])
         self.assertNotIn("automatic_repair", unclear)
         self.assertEqual(speech.call_count, 2)
+        self.report.assert_called_once_with("instagram_audio")
+
+    async def test_shared_carousel_speech_is_scoped_to_its_slide_and_deadline(self):
+        tracks = {"video-00.mp4": "present", "video-02.mp4": "absent", "video-03.mp4": "present"}
+        with patch.object(bridge.instagram_media, "download", return_value=""), patch.object(
+                bridge.instagram_media, "files", return_value=dict(video_audio=tracks, local_videos=list(tracks))), patch.object(
+                bridge, "transcribe", side_effect=["first", "last"]) as speech:
+            _, data = await bridge.fetch_media(self.home, "https://www.instagram.com/p/ABC123/", "")
+        self.assertEqual(data["video_transcripts"], {"video-00.mp4": "first", "video-03.mp4": "last"})
+        self.assertEqual(len({call.kwargs["reel_deadline"] for call in speech.call_args_list}), 1)
         self.report.assert_called_once_with("instagram_audio")
 
     async def test_reel_starts_immediately_and_followups_steer_until_turn_closes(self):
