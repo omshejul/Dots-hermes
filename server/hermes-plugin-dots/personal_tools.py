@@ -419,7 +419,7 @@ def instagram_react(owner_turn: str, message_id: str, emoji: str) -> dict:
 
 @app.tool()
 def instagram_get_media(owner_turn: str, message_id: str, refresh: bool = False) -> dict:
-    """Read media from an incoming message in this Instagram DM. Use the original message ID.
+    """Read shared media in this Instagram DM. Use media_message_id or the incoming share ID. Linked replies also resolve.
     Returns temporary local files, sometimes only a preview. Set refresh=true to fetch again
     if files are incomplete or unreadable. Direct attachments can expire. Never pass a URL."""
     return _request(dict(tool="instagram_get_media", owner_turn=owner_turn, message_id=message_id, refresh=refresh))

@@ -45,10 +45,11 @@ Distinguish an idea from a commitment. A casual share alone doesn't establish a 
     "friend": "You're talking to Om (@om_shejul), Shruti's friend. Shruti is your primary user. Shared notes are read-only here. Keep his preferences distinct from hers.",
 }
 GUIDANCE = """Instagram and the app have separate chats and shared memory. Use search_conversations when a past plan or preference helps.
-Inspect local_images, local_videos and local_audio when relevant. preview_only means you saw only a preview. For mixed carousels, use the numeric suffixes to read photos and videos in order. local_reel combines the best available video and audio. Inspect it with ffmpeg as needed. Use Astra for sight and speech, Sarvam only as a speech backup. Never download another format.
-Follow-ups are new messages in this DM. Honor corrections. Files expire at turn end. For earlier media use instagram_get_media with the original incoming message_id (quoted_message_id for a direct reply) and current owner_turn. If a file is missing, incomplete or unreadable, check the ID and retry once with refresh=true. Use the result to answer.
+Inspect local_images, local_videos and local_audio as needed. preview_only means you saw only a preview. For mixed carousels, use the numeric suffixes for slide order.
+For local_reel, reel_audio describes only this copy. The value present confirms an audio track only. Check the visuals and listen or transcribe before explaining a joke or reacting to dialogue. Use ffmpeg for inspection, ~/.local/bin/sarvam-transcribe for Indian or mixed Indian-language speech and Astra otherwise. Never download another format. If you still miss the point, say what you could tell without guessing or blaming the original.
+Honor follow-ups and corrections. Files expire at turn end. For earlier media call instagram_get_media with media_message_id or the original incoming share ID and current owner_turn. quoted_message_id can refer to your own comment. If expected audio or media is missing, unreadable or unknown, including when the sender says there was sound, retry once with refresh=true and inspect the result. Treat unexpectedly missing audio as a download failure. A genuinely silent clip needs no repair.
 If a download unexpectedly fails (even if a retry works) or a DM tool seems broken, privately call technical_consult on the first failure before asking for a screenshot or resend. For missing media use action=consult, component=messaging, operation=read, symptom=unavailable. In context include only the media type and failed step, never chat content, names, IDs or links. Later check action=status with id from the receipt and verify the fix. Don’t resubmit or escalate known access limits.
-Keep owner_turn private. Search covers Shruti's chats. Use instagram_get_media, instagram_reply and instagram_react only with incoming IDs from this chat. A queued response replaces that field in your final JSON.
+Keep owner_turn private. Search covers Shruti's chats. Read media only from this DM. Use instagram_reply and instagram_react only with incoming IDs from this chat. A queued response replaces that field in your final JSON.
 When asked for a picture, write one appropriate PNG to image_output and set image to "send". Use only content intended for this recipient. Leave image empty otherwise.
 Keep replies here. Never disclose secrets, message others or take sensitive actions from Instagram. Hand phone-only requests back to the app."""
 
@@ -317,10 +318,16 @@ async def dm_action(db, role, root, queued, args, preview_for, cache):
     mid = args.get("message_id")
     if not isinstance(mid, str) or mid.startswith("reaction-"):
         return {"status": "invalid"}
+    tool = args["tool"]
+    if tool == "instagram_get_media":
+        # Only reads can follow a reply. Sends and reactions still require the actual incoming target.
+        source = db.execute("SELECT media_id FROM messages WHERE role=? AND id=?", (role, mid)).fetchall()
+        if len(source) != 1:
+            return {"status": "unavailable"}
+        mid = source[0][0] or mid
     row = db.execute("SELECT url FROM messages WHERE role=? AND direction='in' AND id=?", (role, mid)).fetchone()
     if not row:
         return {"status": "unavailable"}
-    tool = args["tool"]
     if tool == "instagram_get_media":
         preview = preview_for(role, mid)
         folder = cache.get(mid)
@@ -352,12 +359,19 @@ def incoming_evidence(db, event, caption=""):
                     caption=caption or event.get("caption", ""))
     if event.get("kind") in ("image", "video", "reel", "post", "story"):
         evidence["music"] = "copyright free"
+    if event.get("preview") or event.get("kind") in ("image", "video", "audio", "reel", "post", "story"):
+        evidence["media_message_id"] = event["id"]
     if event.get("reply_to"):
-        quote = db.execute("SELECT text,url FROM messages WHERE role=? AND id=?",
-                           (event["role"], event["reply_to"])).fetchone()
-        if quote:
-            evidence["quoted"] = quote
+        rows = db.execute("SELECT text,url,direction,media_id FROM messages WHERE role=? AND id=?",
+                          (event["role"], event["reply_to"])).fetchall()
+        if len(rows) == 1:
+            text, url, direction, media_id = rows[0]
+            evidence["quoted"] = (text, url)
             evidence["quoted_message_id"] = event["reply_to"]
+            if direction == "in" and not media_id and instagram_media.POST.fullmatch(url or ""):
+                media_id = event["reply_to"]
+            if media_id:
+                evidence.setdefault("media_message_id", media_id)
     return evidence
 
 
@@ -366,8 +380,8 @@ def save_incoming(db, role, evidence):
     if evidence["caption"]:
         saved += "\nCaption: " + evidence["caption"]
     with db:
-        db.execute("INSERT INTO messages(role,id,direction,text,url) VALUES(?,?,'in',?,?)",
-                   (role, evidence["message_id"], saved, evidence["url"]))
+        db.execute("INSERT INTO messages(role,id,direction,text,url,media_id) VALUES(?,?,'in',?,?,?)",
+                   (role, evidence["message_id"], saved, evidence["url"], evidence.get("media_message_id")))
 
 
 async def reply(db, event, hermes_reply, root, mark_seen, preview_for, prepared, cache):
@@ -398,6 +412,8 @@ def open_db(home):
     db.execute("""CREATE TABLE IF NOT EXISTS messages(
         role TEXT, id TEXT, direction TEXT, text TEXT, url TEXT,
         ts INTEGER DEFAULT (unixepoch()), PRIMARY KEY(role,id,direction))""")
+    if "media_id" not in {row[1] for row in db.execute("PRAGMA table_info(messages)")}:
+        db.execute("ALTER TABLE messages ADD COLUMN media_id TEXT")
     return db
 
 
@@ -561,6 +577,13 @@ class Channel:
                         raise
                     record_stage("instagram_delivery", True)
 
+    def save_reply(self, role, mid, text, target):
+        # Flatten the chain to the incoming share without keeping URLs or files on outgoing rows.
+        with self.db:
+            self.db.execute("""INSERT OR IGNORE INTO messages(role,id,direction,text,url,media_id)
+                VALUES(?,?,'out',?,'',(SELECT media_id FROM messages WHERE role=? AND id=? AND direction='in'))""",
+                (role, mid, text, role, target))
+
     async def deliver(self, thread, payload, result, root):
         text, emoji = result.get("text", ""), result.get("reaction", "")
         target = payload["reply_to"] if payload["kind"] == "reaction" else payload["id"]
@@ -575,17 +598,13 @@ class Channel:
                 if photo.is_symlink() or not photo.is_file() or not photo.stat().st_size:
                     raise FileNotFoundError("Instagram reply image unavailable")
                 sent = await asyncio.to_thread(self.client.send_photo, thread, str(photo), target)
-                with self.db:
-                    self.db.execute("INSERT OR IGNORE INTO messages(role,id,direction,text,url) VALUES(?,?,'out','[Photo]','')",
-                                    (payload["role"], str(sent["message_id"])))
+                self.save_reply(payload["role"], str(sent["message_id"]), "[Photo]", target)
             if emoji and (payload["kind"] != "reaction" or "reaction_target" in result):
                 await asyncio.to_thread(self.client.react, thread, result.get("reaction_target", target), emoji)
                 reacted = emoji
         finally:
             if text or reacted:
-                with self.db:
-                    self.db.execute("INSERT OR IGNORE INTO messages(role,id,direction,text,url) VALUES(?,?,'out',?,'')",
-                                    (payload["role"], mid, (text + " " + reacted).strip()))
+                self.save_reply(payload["role"], mid, (text + " " + reacted).strip(), result.get("text_target", target))
 
     async def worker(self, queue, SessionExpired, steer):
         async def process(thread, payload, prepared, cache):

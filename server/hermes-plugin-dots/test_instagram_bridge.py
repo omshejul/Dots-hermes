@@ -567,3 +567,53 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         payload = bridge.incoming(dict(type="message", message=msg))[2]
         self.assertIn(preview, str(payload["preview"]))
         self.assertNotIn(preview, str(bridge.incoming_evidence(self.channel.db, payload)))
+
+    async def test_reply_to_comment_resolves_original_media_across_turns(self):
+        from .place_bridge import PlaceBridge
+        tools = object.__new__(PlaceBridge)
+        self.client.send_text.side_effect = [{"message_id": "comment"}, {"message_id": "answer"}]
+        url = "https://www.instagram.com/reel/ABC123/"
+        events, reads = [], []
+        async def turn(role, mid, payload):
+            data = json.loads(payload)
+            events.append(data)
+            if mid == "share":
+                return {"text": "The ending!"}
+            for message_id in ("comment", mid):
+                args = dict(owner_turn=data["owner_turn"], message_id=message_id)
+                reads.append(await tools.call(dict(args, tool="instagram_get_media")))
+            reads.append(await tools.call(dict(tool="instagram_reply", owner_turn=data["owner_turn"],
+                                               message_id="comment", text="wrong target")))
+            return {"text": "The bell rang"} if mid == "question" else {}
+        self.channel.hermes_reply = turn
+        with patch.object(bridge.instagram_media, "download", side_effect=fake_reel) as download:
+            await self.channel.respond("b", dict(role="friend", kind="reel", id="share", url=url))
+            await self.channel.respond("b", dict(role="friend", kind="text", id="question", reply_to="comment"))
+            await self.channel.respond("b", dict(role="friend", kind="text", id="more", reply_to="answer"))
+            await self.channel.respond("a", dict(role="owner", kind="text", id="foreign", reply_to="comment"))
+        self.assertEqual(events[0]["reel_audio"], "unknown")
+        self.assertEqual(reads[0]["reel_audio"], "unknown")
+        self.assertEqual(events[1]["quoted_message_id"], "comment")
+        self.assertEqual(events[1]["media_message_id"], "share")
+        self.assertEqual(events[2]["media_message_id"], "share")
+        self.assertNotIn("media_message_id", events[3])
+        self.assertEqual([r["status"] for r in reads], ["ready","ready","unavailable"] * 2 + ["unavailable"] * 3)
+        self.assertEqual([c.args[1] for c in download.call_args_list], [url] * 3)
+        self.client.send_text.assert_called_with("b", "The bell rang", "question")
+
+    def test_legacy_database_does_not_guess_missing_reply_links(self):
+        import sqlite3
+        folder = self.home / "old"
+        folder.mkdir()
+        db = sqlite3.connect(folder / "instagram.db")
+        db.execute("CREATE TABLE messages(role TEXT,id TEXT,direction TEXT,text TEXT,url TEXT,ts INTEGER,PRIMARY KEY(role,id,direction))")
+        db.execute("INSERT INTO messages VALUES('friend','1','in','reel','https://www.instagram.com/reel/ABC123/',1)")
+        db.execute("INSERT INTO messages VALUES('friend','2','out','Nice','',2)")
+        db.commit()
+        db.close()
+        for _ in range(2):
+            db = bridge.open_db(folder)
+            self.addCleanup(db.close)
+            msg = dict(role="friend", kind="text", id="3")
+            self.assertNotIn("media_message_id", bridge.incoming_evidence(db, dict(msg, reply_to="2")))
+            self.assertEqual(bridge.incoming_evidence(db, dict(msg, reply_to="1"))["media_message_id"], "1")
