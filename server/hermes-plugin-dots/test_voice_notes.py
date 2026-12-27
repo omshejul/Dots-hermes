@@ -20,6 +20,7 @@ class VoiceNotes(TestCase):
         self.frame = bytes((1, 0))
         self.parts = []
         self.astra = self.enterContext(patch.object(notes, "isolated_reply"))
+        self.api = self.enterContext(patch.object(notes.dictation, "transcribe_wav", return_value=""))
         self.run = self.enterContext(patch.object(notes.subprocess, "run", side_effect=self.command))
 
     def command(self, args, **kwargs):
@@ -39,18 +40,41 @@ class VoiceNotes(TestCase):
                 self.parts.append(part.getnframes())
             return SimpleNamespace(stdout=f"part{len(self.parts)}\n")
 
-    def test_reel_speech_uses_sarvam_with_one_deadline(self):
+    def test_reel_uses_direct_audio_before_any_fallback(self):
+        self.astra.return_value = '{"transcript":"लाल छाता"}'
+        self.assertEqual(notes.transcribe(self.source, reel_deadline=time.monotonic() + 55), "लाल छाता")
+        self.assertEqual(self.astra.call_args.kwargs["audio"], self.clip)
+        self.api.assert_not_called()
+        self.assertFalse(self.parts)
+
+    def test_openai_api_recovers_blank_or_failed_model_for_reels_and_notes(self):
+        self.astra.side_effect = ['{"transcript":" "}', TimeoutError()]
+        self.api.return_value = "  लाल छाता  "
+        for deadline in (time.monotonic() + 55, None):
+            self.assertEqual(notes.transcribe(self.source, reel_deadline=deadline), "लाल छाता")
+        self.assertEqual(self.api.await_count, 2)
+        self.assertTrue(self.api.await_args.args[0].startswith(b"RIFF"))
+        self.assertFalse(self.parts)
+
+    def test_reel_sarvam_only_after_both_fail_with_one_deadline(self):
         self.duration = 31
+        self.astra.side_effect = TimeoutError()
+        self.api.side_effect = TimeoutError()
         self.assertEqual(notes.transcribe(self.source, reel_deadline=time.monotonic() + 35), "part1 part2")
-        self.astra.assert_not_called()
-        with patch.object(notes.time, "monotonic", side_effect=[0, 1, 36]):
+        self.astra.assert_called_once()
+        self.api.assert_awaited_once()
+        with patch.object(notes, "time") as clock:
+            clock.monotonic.side_effect = [0, 1, 22, 31, 36]
             with self.assertRaises(TimeoutError):
                 notes.transcribe(self.source, reel_deadline=35)
+        self.assertLess(self.astra.call_args.kwargs["timeout"], 34)
+        self.assertLess(self.api.await_args.args[1], 13)
         self.assertEqual(len(self.parts), 3)
         self.assertFalse(self.clip.parent.exists())
 
     def test_reel_keeps_speech_either_side_of_a_wordless_section(self):
         self.duration = 70
+        self.astra.side_effect = TimeoutError
         def middle_blank(args, **kwargs):
             result = self.command(args, **kwargs)
             if result and len(self.parts) == 2:
@@ -59,7 +83,6 @@ class VoiceNotes(TestCase):
         self.run.side_effect = middle_blank
         self.assertEqual(notes.transcribe(self.source, reel_deadline=time.monotonic() + 55), "part1 […] part3")
         self.parts.clear()
-        self.astra.side_effect = TimeoutError
         with self.assertRaises(notes.NoSpeech):
             notes.transcribe(self.source)
 
@@ -73,6 +96,7 @@ class VoiceNotes(TestCase):
         self.assertEqual(kwargs["audio"], self.clip)
         self.assertFalse(self.clip.parent.exists())
         self.assertTrue(self.source.exists())
+        self.api.assert_not_called()
         self.assertEqual(self.parts, [])
 
     def test_rejected_or_missing_transcript_uses_backup(self):
@@ -80,7 +104,9 @@ class VoiceNotes(TestCase):
             with self.subTest(output=output):
                 self.parts.clear()
                 self.astra.return_value = output
+                self.api.reset_mock()
                 self.assertEqual(notes.transcribe(self.source), "part1")
+                self.api.assert_awaited_once()
                 self.assertEqual(self.parts, [200])
                 self.assertFalse(self.clip.parent.exists())
 
@@ -111,6 +137,7 @@ class VoiceNotes(TestCase):
         with self.assertRaises(ValueError):
             notes.transcribe(self.source)
         self.astra.assert_not_called()
+        self.api.assert_not_called()
         self.assertEqual(self.parts, [])
 
     def test_empty_or_overlong_clips_are_not_sent_or_truncated(self):
@@ -118,4 +145,5 @@ class VoiceNotes(TestCase):
             with self.assertRaises(ValueError):
                 notes.transcribe(self.source)
         self.astra.assert_not_called()
+        self.api.assert_not_called()
         self.assertEqual(self.parts, [])

@@ -259,12 +259,12 @@ class InstagramMedia(TestCase):
             self.assertEqual((suffix, audio), ("mp4", "present"))
             media._save_reel(clip, audio)
 
-            def recognize(wav, deadline):
+            def recognize(wav, timeout):
                 with wave.open(str(wav), "rb") as source:
                     self.assertTrue(any(source.readframes(source.getnframes())))
                 return "example"
 
-            with patch.object(voice_notes, "_sarvam", side_effect=recognize):
+            with patch.object(voice_notes, "_astra", side_effect=recognize):
                 self.assertEqual(voice_notes.transcribe(Path("reel.mp4"), reel_deadline=time.monotonic() + 10),
                                  "example")
 

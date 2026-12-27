@@ -100,7 +100,6 @@ async def live(phone):
 
 async def transcribe_pcm(encoded):
     """Bounded retry from the phone's private copy, with no second lossy encoding."""
-    import aiohttp
     if not isinstance(encoded, str) or len(encoded) > 8 * 1024 * 1024:
         raise ValueError("Invalid audio size")
     audio = base64.b64decode(encoded, validate=True)
@@ -110,8 +109,14 @@ async def transcribe_pcm(encoded):
     with wave.open(buf, "wb") as wav:
         wav.setparams((1, 2, RATE, 0, "NONE", ""))
         wav.writeframes(audio)
-    async with _lock, aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as client:
-        return await _file_text(client, buf.getvalue(), "speech.wav", "audio/wav")
+    async with _lock:
+        return await transcribe_wav(buf.getvalue(), timeout=120)
+
+
+async def transcribe_wav(audio, timeout):
+    import aiohttp
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as client:
+        return await _file_text(client, audio, "speech.wav", "audio/wav")
 
 
 async def _file_text(client, audio, name, mime):
