@@ -149,6 +149,49 @@ class InstagramBridge(IsolatedAsyncioTestCase):
             await self.channel.respond("b", dict(role="friend", kind="reel", id="1", url="https://www.instagram.com/reel/ABC123/"))
         self.client.send_text.assert_called_once_with("b", "reel.mp4", "1")
 
+    async def test_public_video_without_a_track_recovers_same_reel_and_transcribes(self):
+        cdn = "https://media.fbcdn.net/video?signature=private"
+        item = dict(code="ABC123", product_type="clips", user=dict(is_private=False), has_audio=True,
+                    clips_metadata=dict(audio_type="original_sounds", original_sound_info=dict(should_mute_audio=False)),
+                    video_versions=[dict(url=cdn)])
+        self.client.op.return_value = {"xdt_api__v1__media__shortcode__web_info": {"items": [item]}}
+
+        def read(folder, *cmd, stdin, timeout):
+            self.assertEqual(stdin, cdn)
+            self.assertEqual(cmd[-1], "--cdn")
+            self.assertNotIn(cdn, str(cmd))
+            (folder / "reel.mp4").write_bytes(b"audible")
+
+        def probe(path):
+            return "present" if path.read_bytes() == b"audible" else "absent"
+
+        with patch.object(bridge.instagram_media, "download", side_effect=fake_reel), patch.object(
+                bridge.instagram_media, "_reel_audio", side_effect=probe), patch.object(
+                bridge.instagram_media, "_run", side_effect=read) as download, patch.object(
+                bridge, "transcribe", return_value="a joke"):
+            await self.channel.respond("b", dict(role="friend", kind="reel", id="1",
+                                       url="https://www.instagram.com/reel/ABC123/"))
+        self.client.op.assert_called_once_with("PolarisPostRootQuery", {"shortcode": "ABC123"})
+        download.assert_called_once()
+        data = json.loads(self.owner.call_args.args[2])
+        self.assertEqual((data["media_status"], data["reel_transcript"]), ("ready", "a joke"))
+        self.assertNotIn("signature", str(data))
+        self.assertFalse(Path(data["local_reel"]).exists())
+        self.report.assert_not_called()
+
+    async def test_signed_retry_rejects_unrelated_private_or_muted_versions(self):
+        clips = dict(audio_type="original_sounds", original_sound_info=dict(should_mute_audio=False))
+        item = dict(code="ABC123", product_type="clips", user=dict(is_private=False), has_audio=True,
+                    clips_metadata=clips, video_versions=[dict(url="https://media.fbcdn.net/video")])
+        with patch.object(bridge.instagram_media, "_run") as download:
+            for changes in (dict(code="OTHER"), dict(user=dict(is_private=True)), dict(has_audio=False),
+                            dict(clips_metadata=dict(clips, music_info={"licensed": True})),
+                            dict(clips_metadata=dict(clips, original_sound_info=dict(should_mute_audio=True))),
+                            dict(video_versions=[dict(url="https://example.org/video")])):
+                self.client.op.return_value = {"xdt_api__v1__media__shortcode__web_info": {"items": [dict(item, **changes)]}}
+                self.assertFalse(await bridge.recover_reel(self.client, "ABC123", self.home))
+            download.assert_not_called()
+
     async def test_reel_speech_survives_a_worse_refresh_only_within_this_turn(self):
         from .place_bridge import PlaceBridge
         tools = object.__new__(PlaceBridge)
@@ -162,6 +205,7 @@ class InstagramBridge(IsolatedAsyncioTestCase):
             return {"text": "OK"}
 
         self.channel.hermes_reply = answer
+        self.client.op.side_effect = TimeoutError
         with patch.object(bridge.instagram_media, "download", side_effect=fake_reel), patch.object(
                 bridge.instagram_media, "_reel_audio", side_effect=["present", "absent"]), patch.object(
                 bridge, "transcribe", return_value="नीली पतंग") as speech:
@@ -170,6 +214,7 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         path = Path(reads[0]["local_reel"])
         speech.assert_called_once_with(path, reel_deadline=ANY)
         self.assertFalse(path.exists())
+        self.client.op.assert_called_once()
         self.assertTrue(reads[2]["kept_previous"])
         self.assertEqual([r["reel_transcript"] for r in reads], ["नीली पतंग"] * 4)
         self.assertEqual({r["local_reel"] for r in reads}, {str(path)})
@@ -189,6 +234,7 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.assertNotIn("reel_transcript", failed)
         self.assertEqual(failed["automatic_repair"], "instagram_audio")
         self.assertNotIn("automatic_repair", silent)
+        self.client.op.assert_not_called()
         self.assertTrue(unclear["speech_unclear"])
         self.assertNotIn("automatic_repair", unclear)
         self.assertEqual(speech.call_count, 2)

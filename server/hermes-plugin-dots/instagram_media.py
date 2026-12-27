@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from http.client import HTTPException
 from itertools import islice
 from urllib import request
@@ -528,6 +529,20 @@ def _run(directory, *command, timeout=10, stdin=None):
     env = {"HOME": str(directory), "PATH": os.environ.get("PATH", os.defpath)}
     return subprocess.run(command, cwd=directory, env=env, timeout=timeout, capture_output=True,
                           check=True, text=True, input=stdin).stdout.strip()
+
+
+def replace_if_audible(root, cdn):
+    # The signed URL goes to the same credential-free CDN reader, never argv or the model.
+    if not photo_url(cdn):
+        return False
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        candidate = Path(directory) / "reel.mp4"
+        _run(candidate.parent, sys.executable, "-I", "-B", Path(__file__).resolve(), "--cdn",
+             stdin=cdn, timeout=20)
+        if _reel_audio(candidate) != "present":
+            return False
+        candidate.replace(root / "reel.mp4")
+        return True
 
 
 def _reel_fallback(root, canonical):

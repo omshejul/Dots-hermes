@@ -34,6 +34,16 @@ class InstagramMedia(TestCase):
         self.assertEqual(media.resolve_share(self.url), self.url)
         self.open.assert_not_called()
 
+    def test_signed_copy_must_improve_the_public_download(self):
+        original = self.root / "reel.mp4"
+        original.write_bytes(b"working picture")
+        def fetch(folder, *args, **kwargs):
+            (folder / "reel.mp4").write_bytes(b"unverified")
+        self.run.side_effect = fetch
+        self.assertFalse(media.replace_if_audible(self.root, "https://media.fbcdn.net/video"))
+        self.assertEqual(original.read_bytes(), b"working picture")
+        self.assertEqual(list(self.root.iterdir()), [original])
+
     def test_primary_success_and_nonreel_skip_actor(self):
         (self.root / "reel.mp4").write_bytes(b"video")
         self.run.return_value = "primary"

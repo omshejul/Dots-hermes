@@ -307,7 +307,25 @@ def video_evidence(media):
     return result
 
 
-async def fetch_media(folder, url, preview):
+async def recover_reel(client, code, folder):
+    # Only after a public download verified a video with no audio track.
+    # The live DM client owns the session. Never send its cookies to a downloader.
+    try:
+        data = await asyncio.wait_for(asyncio.to_thread(
+            client.op, "PolarisPostRootQuery", {"shortcode": code}), timeout=12)
+        item, = data["xdt_api__v1__media__shortcode__web_info"]["items"]
+        clips = item["clips_metadata"]
+        if (item["code"] != code or item["product_type"] != "clips" or item["user"]["is_private"] is not False
+                or item["has_audio"] is not True or clips["audio_type"] != "original_sounds"
+                or clips.get("music_info") or clips["original_sound_info"]["should_mute_audio"] is not False):
+            return False
+        return await asyncio.to_thread(instagram_media.replace_if_audible, folder, item["video_versions"][0]["url"])
+    except Exception as exc:
+        log.warning("Instagram audio retry unavailable: %s", type(exc).__name__)
+        return False
+
+
+async def fetch_media(folder, url, preview, client=None):
     try:
         extra = {"preview": preview} if preview else {}
         caption = await asyncio.to_thread(instagram_media.download, folder, url, **extra)
@@ -319,8 +337,11 @@ async def fetch_media(folder, url, preview):
     if not post and not instagram_media.SHARE.fullmatch(url):
         return caption, media  # Do not forward private attachments for automatic transcription.
     failure = "instagram_download" if not media or media.get("preview_only") else None
+    deadline = monotonic() + 55  # Share one budget across recovery and speech.
+    if (client is not None and post and media.get("reel_audio") == "absent"
+            and await recover_reel(client, post[2], folder)):
+        media = instagram_media.files(folder)
     clips = video_tracks(media)
-    deadline = monotonic() + 55  # One budget across the whole carousel.
     for path, audio in clips.items():
         if audio in ("absent", "unknown"):
             failure = "instagram_audio"
@@ -346,7 +367,7 @@ async def fetch_media(folder, url, preview):
     return caption, media
 
 
-async def prepare(db, event, root, cache=None):
+async def prepare(db, event, root, cache=None, client=None):
     url, preview = event.get("url", ""), event.get("preview")
     post = instagram_media.POST.fullmatch(url)
     short = instagram_media.SHARE.fullmatch(url)
@@ -357,7 +378,7 @@ async def prepare(db, event, root, cache=None):
             event = dict(event, url=url, kind="post" if post[1] == "p" else "reel",
                          text=event.get("text", "").replace(short[0], url))
     source = preview or post or short or instagram_media.STORY.fullmatch(url)
-    caption, media = await fetch_media(root, url, preview) if source else ("", {})
+    caption, media = await fetch_media(root, url, preview, client) if source else ("", {})
     evidence = incoming_evidence(db, event, caption)
     evidence.update(media)
     if cache is not None:
@@ -377,7 +398,8 @@ def media_status(media):
     return "ready" if any(key.startswith("local_") for key in media) else "unavailable"
 
 
-async def dm_action(db, role, root, queued, args, preview_for, cache):
+async def dm_action(channel, role, root, queued, args, cache):
+    db = channel.db
     mid = args.get("message_id")
     if not isinstance(mid, str) or mid.startswith("reaction-"):
         return {"status": "invalid"}
@@ -392,14 +414,14 @@ async def dm_action(db, role, root, queued, args, preview_for, cache):
     if not row:
         return {"status": "unavailable"}
     if tool == "instagram_get_media":
-        preview = preview_for(role, mid)
+        preview = channel.preview_for(role, mid)
         media = cache.get(mid, {})
         if media_status(media) == "unavailable" or args.get("refresh") is True:
             if not row[0] and not preview:
                 return {"status": "unavailable"}
             folder = Path(tempfile.mkdtemp(dir=root))
             url = await asyncio.to_thread(instagram_media.resolve_share, row[0])
-            _, fresh = await fetch_media(folder, url, preview)
+            _, fresh = await fetch_media(folder, url, preview, channel.client)
             updated = video_evidence(fresh)
             if any(updated.get(name, ()) < quality for name, quality in video_evidence(media).items()):
                 media = dict(media, kept_previous=True)
@@ -450,17 +472,18 @@ def save_incoming(db, role, evidence):
                    (role, evidence["message_id"], saved, evidence["url"], evidence.get("media_message_id")))
 
 
-async def reply(db, event, hermes_reply, root, mark_seen, preview_for, prepared, cache):
+async def reply(channel, event, root, mark_seen, prepared, cache):
+    db = channel.db
     role, mid = event["role"], event["id"]
-    evidence = prepared or await prepare(db, event, root, cache)
+    evidence = prepared or await prepare(db, event, root, cache, channel.client)
     save_incoming(db, role, evidence)
     evidence["image_output"] = str(root / "reply.png")
     try:
         queued = {}
-        with instagram_turn(role, lambda args: dm_action(db, role, root, queued, args, preview_for, cache)) as token:
+        with instagram_turn(role, lambda args: dm_action(channel, role, root, queued, args, cache)) as token:
             evidence["owner_turn"] = token
             mark_seen()
-            result = await hermes_reply(role, mid, json.dumps(evidence, ensure_ascii=False))
+            result = await channel.hermes_reply(role, mid, json.dumps(evidence, ensure_ascii=False))
         # Intentional silence has response fields. A missing final response has none.
         record_stage("instagram_reply", result or queued)
         for field, (target, value) in queued.items():
@@ -635,7 +658,7 @@ class Channel:
                             tasks.create_task(self.receipt(thread, mid))
 
                     self.remember_preview(payload)
-                    result = await reply(self.db, payload, self.hermes_reply, root, mark_seen, self.preview_for, prepared, cache)
+                    result = await reply(self, payload, root, mark_seen, prepared, cache)
                 if any(result.get(k) for k in ("text", "reaction", "image")):
                     try:
                         await self.deliver(thread, payload, result, root)
@@ -697,7 +720,7 @@ class Channel:
                     if payload.get("url") or payload.get("preview"):
                         directory = tempfile.TemporaryDirectory(dir=HOME, prefix="menaka-ig-")
                         incoming_cache = {}
-                        prepared = await prepare(self.db, payload, Path(directory.name), incoming_cache)
+                        prepared = await prepare(self.db, payload, Path(directory.name), incoming_cache, self.client)
                     evidence = prepared or incoming_evidence(self.db, payload)
                     try:
                         accepted = not active.done() and await steer(role, opener, evidence, active)
