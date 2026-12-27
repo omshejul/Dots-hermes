@@ -124,6 +124,8 @@ internal class TimestampReveal(private val scope: CoroutineScope, private val wi
     }
 }
 
+internal val ChatRow.Bubble.topSpacing get() = if (groupedWithPrev && !showSpeaker) 4.dp else 12.dp
+
 @Composable
 internal fun MessageRow(
     headerHeightPx: Int,
@@ -258,7 +260,7 @@ internal fun MessageRow(
                         translationX = displacement() - (timeReveal.offset - rightGap).coerceAtLeast(0f)
                     }
                 }
-            }.padding(top = if (row.groupedWithPrev && speakerLook == null) 4.dp else 12.dp),
+            }.padding(top = row.topSpacing),
             horizontalAlignment = if (fromUser) Alignment.End else Alignment.Start,
         ) {
             speakerLook?.let { SpeakerHeader(it) }

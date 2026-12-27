@@ -58,6 +58,62 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ZenRenderTest {
     @get:Rule val rule = createComposeRule()
+
+    @Test @Config(qualifiers="w360dp-h800dp-mdpi")
+    fun multiSelectInDarkChat() = multiSelect(dark = true)
+
+    @Test @Config(qualifiers="w320dp-h700dp-mdpi")
+    fun multiSelectInCompactLightChat() = multiSelect(dark = false)
+
+    private fun multiSelect(dark: Boolean) {
+        val app = RuntimeEnvironment.getApplication()
+        AppContainer.init(app)
+        val agent = "selection-test"
+        AppContainer.agents.store.upsert(AgentLink(agent, BuildConfig.DEFAULT_GATEWAY_URL, "test"))
+        AppContainer.agents.select(agent)
+        val now = Instant.parse("2026-12-20T08:30:00Z")
+        fun note(i: Long, text: String, from: Sender = Sender.Agent) =
+            ChatMessage("m$i", from, MessageContent.Text(text), now.plusSeconds(i * 120), seq = i)
+        val messages = listOf(
+            note(1, "The garden opens at nine. The pond is a short walk from the gate."),
+            note(2, "What should I bring?", Sender.User),
+            note(3, "A sketchbook and a soft pencil."),
+            note(4, "I’ll take my watercolours too.", Sender.User),
+            note(5, "Pack the brushes").copy(reminderKind = ReminderKind.Reminder),
+            note(6, "The benches by the fountain are in the shade."),
+            note(7, "Perfect", Sender.User)
+        )
+        val rows = buildChatRows(messages, AgentActivity.Idle)
+        val look = DotAppearance(palette = requireNotNull(DotPalettes.custom("#AA00E8")))
+        lateinit var view: android.view.View
+        rule.setContent {
+            view = LocalView.current
+            DotsTheme(look.palette, dark) {
+                ChatScreen(ChatUiState(rows = rows), ConnectionState.Connected("test", 31), look,
+                    { error("Selecting cannot send") }, {_,_->}, {_,_->}, {_,_->}, {},
+                    VoiceControls(mutableStateOf(null), Playback(), {true}, {}, {}, {}, {_,_->}))
+            }
+        }
+        rule.onNodeWithText("Pack the brushes").performTouchInput { longClick() }
+        rule.onNodeWithContentDescription("Select messages").performClick()
+        rule.mainClock.advanceTimeBy(600)
+        val card = rule.onNodeWithContentDescription("Pack the brushes").assertIsOn()
+        val mine = rule.onNodeWithContentDescription("Perfect").assertIsOff()
+        mine.performTouchInput { click() }
+        mine.assertIsOn()
+        rule.onNodeWithText("2").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Delete selected").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Jump to latest").assertDoesNotExist()
+        rule.mainClock.advanceTimeBy(500)
+        captureView(view, "multi-select-" + if (dark) "dark" else "light")
+        card.performTouchInput { click() }
+        card.assertIsOff()
+        rule.onNodeWithContentDescription("Cancel selection").performClick()
+        rule.onNodeWithText("Pack the brushes").assertIsDisplayed()
+        Assert.assertNull(shadowOf(app).nextStartedActivity)
+        AppContainer.agents.remove(agent)
+    }
+
     @Test fun reminderCardReopensTheOriginalCheckinOnlyOnTap() {
         val app = RuntimeEnvironment.getApplication()
         AppContainer.init(app)

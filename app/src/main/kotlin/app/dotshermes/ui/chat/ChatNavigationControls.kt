@@ -4,11 +4,12 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PushPin
@@ -22,14 +23,16 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import app.dotshermes.data.model.ChatMessage
 import app.dotshermes.data.model.Delivery
-import app.dotshermes.data.model.Sender
 import app.dotshermes.ui.components.CircleIconButton
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
+import app.dotshermes.ui.theme.onAccent
 import kotlinx.coroutines.delay
 
 @Composable
@@ -65,19 +68,27 @@ internal fun MarkButtons(nav: ChatNavigation, messages: List<ChatMessage>, done:
     }
 }
 
+internal val SelectionGutter = 32.dp
+
 @Composable
-internal fun BoxScope.SelectionOverlay(message: ChatMessage, nav: ChatNavigation) {
+internal fun BoxScope.SelectionOverlay(row: ChatRow.Bubble, nav: ChatNavigation) {
+    val message = row.message
     val tick = rememberChatTick()
     val checked = message.id in nav.selected
     val palette = LocalDotPalette.current
-    Box(Modifier.matchParentSize().selectable(checked, role = Role.Checkbox, onClick = {
-        nav.select(message.id)
-        tick()
-    }),
-        contentAlignment = if (message.sender == Sender.User) Alignment.CenterStart else Alignment.CenterEnd) {
-        Icon(if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-            message.quote(), Modifier.background(Ink.Surface, CircleShape),
-            tint = if (checked) palette.deep else Ink.Secondary)
+    // Keep the entire row tappable, including the gap above a grouped bubble.
+    Box(Modifier.matchParentSize()
+        .toggleable(checked, role = Role.Checkbox) { nav.select(message.id); tick() }
+        .semantics { contentDescription = message.quote() }
+        .padding(top = row.topSpacing), contentAlignment = Alignment.CenterStart) {
+        val circle = Modifier.size(20.dp)
+        if (checked) {
+            Box(circle.background(palette.deep, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Check, null, Modifier.size(16.dp), tint = palette.deep.onAccent())
+            }
+        } else {
+            Spacer(circle.background(Ink.Surface, CircleShape).border(1.5.dp, Ink.Secondary, CircleShape))
+        }
     }
 }
 
@@ -89,24 +100,31 @@ internal fun SelectionBar(nav: ChatNavigation, messages: List<ChatMessage>, dele
     fun finish() { nav.selected = emptySet() }
     fun export() = messages.asReversed().mapNotNull { it.summary() }.joinToString("\n\n")
     BackHandler { finish() }
-    Row(modifier.fillMaxWidth().statusBarsPadding().padding(8.dp)
-        .shadow(3.dp, CircleShape).background(Ink.Raised).horizontalScroll(rememberScrollState()),
+    val palette = LocalDotPalette.current
+    Row(modifier.fillMaxWidth().background(Ink.Raised).statusBarsPadding().heightIn(min = 56.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(::finish) { Icon(Icons.Rounded.Close, "Cancel selection", tint = Ink.Primary) }
-        Text(messages.size.toString(), style = MaterialTheme.typography.titleMedium, color = Ink.Primary,
-            modifier = Modifier.padding(horizontal = 6.dp))
-        IconButton({
-            clipboard.setText(AnnotatedString(export()))
-            finish()
-        }) { Icon(Icons.Rounded.ContentCopy, "Copy selected", tint = Ink.Primary) }
-        IconButton({
-            val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, export())
-            context.startActivity(Intent.createChooser(intent, null))
-            finish()
-        }) { Icon(Icons.Rounded.Share, "Share selected text", tint = Ink.Primary) }
-        MarkButtons(nav, messages) { action -> action(); finish() }
-        if (delete != null && messages.all { it.seq != null }) {
-            IconButton({ confirming = true }) { Icon(Icons.Rounded.DeleteOutline, "Delete selected", tint = Ink.Danger) }
+        Box(Modifier.sizeIn(minWidth = 28.dp, minHeight = 28.dp).background(palette.light, CircleShape)
+            .padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
+            Text(messages.size.toString(), style = MaterialTheme.typography.titleSmall, color = palette.deep)
+        }
+        // Keep the count and cancel button fixed if the actions need to scroll on a narrow phone.
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                IconButton({
+                    clipboard.setText(AnnotatedString(export()))
+                    finish()
+                }) { Icon(Icons.Rounded.ContentCopy, "Copy selected", tint = Ink.Primary) }
+                IconButton({
+                    val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, export())
+                    context.startActivity(Intent.createChooser(intent, null))
+                    finish()
+                }) { Icon(Icons.Rounded.Share, "Share selected text", tint = Ink.Primary) }
+                MarkButtons(nav, messages) { action -> action(); finish() }
+                if (delete != null && messages.all { it.seq != null }) {
+                    IconButton({ confirming = true }) { Icon(Icons.Rounded.DeleteOutline, "Delete selected", tint = Ink.Danger) }
+                }
+            }
         }
     }
     if (confirming && delete != null) DeleteDialog(messages.size, delete, dismiss = { confirming = false }) { action ->

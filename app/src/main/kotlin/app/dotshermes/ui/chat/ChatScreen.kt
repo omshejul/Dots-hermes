@@ -361,7 +361,7 @@ fun ChatScreen(
     val atLatest by remember(listState, threshold) {
         derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= threshold }
     }
-    val showJump = !atLatest && menu == null && !attachmentsOpen && nav.destination == null
+    val showJump = !selecting && !atLatest && menu == null && !attachmentsOpen && nav.destination == null
     fun jumpToLatest() {
         unread.resumeReading()
         scope.launch { listState.animateScrollToItem(0) }
@@ -603,8 +603,12 @@ fun ChatScreen(
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
-                modifier = Modifier.fillMaxSize().underChatHeader(portraitTop, headerHeight, headerGlass),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = headerHeight, bottom = composerHeight + 4.dp),
+                modifier = Modifier.fillMaxSize().then(
+                    if (selecting) Modifier.padding(top = headerHeight)
+                    else Modifier.underChatHeader(portraitTop, headerHeight, headerGlass)
+                ),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp,
+                    top = if (selecting) 0.dp else headerHeight, bottom = composerHeight + 4.dp),
             ) {
                 items(timeline.rows, key = { it.key }, contentType = { it::class }) { row ->
                     val lifted = menu?.takeIf { row is ChatRow.Bubble && row.message.id == it.message.id }
@@ -617,10 +621,9 @@ fun ChatScreen(
                         else -> Modifier.animateItem()
                     }
                     val bubble = (row as? ChatRow.Bubble)?.message
-                    val highlighted = bubble != null && bubble.reference == nav.highlight
-                    val chosen = bubble != null && bubble.id in nav.selected
-                    val selectable = selecting && bubble != null && bubble.reference in byReference
-                    val tint = if (highlighted || chosen) palette.deep.copy(alpha = .26f) else Color.Transparent
+                    val highlighted = !selecting && bubble != null && bubble.reference == nav.highlight
+                    val selectable = selecting && row is ChatRow.Bubble && row.message.reference in byReference
+                    val tint = if (highlighted) palette.deep.copy(alpha = .26f) else Color.Transparent
                     Box(movement.fillMaxWidth().then(fade).background(tint, RoundedCornerShape(18.dp))
                         .then(if (highlighted) Modifier.semantics { stateDescription = "Highlighted message" } else Modifier)) {
                         when (row) {
@@ -629,7 +632,8 @@ fun ChatScreen(
                                 agent?.let { app.dotshermes.device.changeProgress(context, it, id) }
                             }
                             is ChatRow.Day -> DaySeparator(dayLabel(row.date, today))
-                            is ChatRow.Bubble -> Box(if (selectable) Modifier.clearAndSetSemantics {} else Modifier) {
+                            is ChatRow.Bubble -> Box(if (selectable) Modifier.padding(start = SelectionGutter)
+                                .clearAndSetSemantics {} else Modifier) {
                                 MessageRow(
                                     headerHeightPx = headerHeightPx,
                                     row = row,
@@ -671,7 +675,7 @@ fun ChatScreen(
                             is ChatRow.Typing -> TypingBubble()
                             is ChatRow.Older -> OlderMessages(cursor, onLoadOlder)
                         }
-                        if (selectable) SelectionOverlay(requireNotNull(bubble), nav)
+                        if (selectable) SelectionOverlay(row, nav)
                     }
                 }
             }
