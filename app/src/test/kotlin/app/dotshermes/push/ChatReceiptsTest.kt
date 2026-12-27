@@ -22,6 +22,30 @@ class ChatReceiptsTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val manager get() = app.getSystemService(NotificationManager::class.java)
     private fun open() = ChatReceipts(app, AgentStore.PRIMARY_ID, CoroutineScope(Dispatchers.Main))
+
+    @Test fun manualRangeSurvivesRestartWithoutReplayingAlertsOrRewindingReadState() {
+        val inbox = open()
+        inbox.readThrough(MAIN_CHAT, 41)
+        inbox.deleteForMe(MAIN_CHAT, 39)
+        inbox.markUnread(MAIN_CHAT, setOf(37, 39, 40, 41))
+        val restored = open()
+        assertEquals(setOf(37L, 40L, 41L), restored.unread.value[MAIN_CHAT])
+        assertEquals(mapOf(MAIN_CHAT to 3), restored.counts.value)
+        restored.readThrough(MAIN_CHAT, 37)
+        restored.deleteForMe(MAIN_CHAT, 40)
+        restored.incoming(MAIN_CHAT, 41, "duplicate")
+        assertTrue(manager.activeNotifications.isEmpty())
+        assertEquals(setOf(41L), open().unread.value[MAIN_CHAT])
+        restored.incoming(MAIN_CHAT, 45, "New reply")
+        assertEquals(1, manager.activeNotifications.single().notification.number)
+        assertEquals(2, restored.counts.value[MAIN_CHAT])
+        restored.readThrough(MAIN_CHAT, 45)
+        assertTrue(open().unread.value.isEmpty())
+        restored.forget()
+        restored.markUnread(MAIN_CHAT, setOf(37))
+        assertTrue(open().unread.value.isEmpty())
+    }
+
     @Test fun deletionSurvivesReplayAndStaysInOneChat() {
         open().deleteForMe(MAIN_CHAT, 41)
         val reopened = open()

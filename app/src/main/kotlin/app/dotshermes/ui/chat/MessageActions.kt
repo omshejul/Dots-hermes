@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -71,6 +72,7 @@ private val quickReactions = listOf("❤️", "👍", "👎", "😂", "😮", "�
 internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismiss: () -> Unit, onReact: (String) -> Unit,
                    onExport: ExportAttachment? = null,
                    onDelete: DeleteChoice? = null, onReport: (() -> Unit)? = null,
+                   onMarkUnread: (() -> Unit)? = null,
                    onFollowUp: ((FollowUp) -> Unit)? = null, onReply: () -> Unit) {
     var confirming by remember(target) { mutableStateOf(false) }
     val tick = rememberChatTick()
@@ -206,6 +208,8 @@ internal fun MessageActions(target: MessageTarget, nav: ChatNavigation, onDismis
                                 Action(stringResource(R.string.copy_link), Icons.Rounded.Link) { copy(url) }
                             }
                             if (!target.message.historicalRoom) Action("Reply", Icons.AutoMirrored.Rounded.Reply) { close(onReply) }
+                            if (onMarkUnread != null) Action(stringResource(R.string.chat_mark_unread),
+                                Icons.Rounded.MarkEmailUnread) { close(onMarkUnread) }
                             target.expandCard?.let { expand ->
                                 Action(stringResource(R.string.html_fullscreen), Icons.Rounded.Fullscreen) { close(expand) }
                             }

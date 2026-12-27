@@ -20,13 +20,43 @@ internal class ChatReceipts(
     private fun pending(chat: String) = prefs.getStringSet("pending:$chat", emptySet()).orEmpty()
     private val sequences = MutableStateFlow(prefs.all.keys.filter { it.startsWith("pending:") }
         .map { it.removePrefix("pending:") }.associateWith { pending(it).map(String::toLong).toSet() }.filterValues { it.isNotEmpty() })
-    val unread = sequences.asStateFlow()
-    val counts = MutableStateFlow(sequences.value.mapValues { it.value.size })
+    // Manual marks belong only to the chat UI. Keep delivery, alerts and replay deduplication
+    // on the original sequence stream, even after a restart.
+    private fun combined(chat: String) = sequences.value[chat].orEmpty() + marks(chat, "manual").map(String::toLong)
+    private val displayed = MutableStateFlow((sequences.value.keys + prefs.all.keys
+        .filter { it.startsWith("manual:") }.map { it.removePrefix("manual:") })
+        .associateWith(::combined).filterValues { it.isNotEmpty() })
+    val unread = displayed.asStateFlow()
+    val counts = MutableStateFlow(displayed.value.mapValues { it.value.size })
 
     private fun publish(chat: String, ids: Set<String>) {
         sequences.value = if (ids.isEmpty()) sequences.value - chat
             else sequences.value + (chat to ids.map(String::toLong).toSet())
-        counts.value = sequences.value.mapValues { it.value.size }
+        refresh(chat)
+    }
+
+    private fun refresh(chat: String) {
+        val ids = combined(chat)
+        displayed.value = if (ids.isEmpty()) displayed.value - chat else displayed.value + (chat to ids)
+        counts.value = displayed.value.mapValues { it.value.size }
+    }
+
+    @Synchronized fun markUnread(chat: String, ids: Set<Long>) {
+        if (removed) return
+        val visible = ids.filter { it > 0 && "$chat:$it" !in hidden.value }
+        if (visible.isEmpty()) return
+        saveMarks(chat, "manual", visible.mapTo(mutableSetOf(), Long::toString))
+        refresh(chat)
+    }
+
+    @Synchronized fun clearManual(chat: String, through: Long = Long.MAX_VALUE, exact: Boolean = false) {
+        val ids = marks(chat, "manual")
+        if (ids.isEmpty()) return
+        val rest = if (exact) ids - through.toString() else ids.filterTo(mutableSetOf()) { it.toLong() > through }
+        if (rest.size != ids.size) {
+            saveMarks(chat, "manual", rest)
+            refresh(chat)
+        }
     }
 
     // Store only IDs in the agent's existing private preferences, cleared on unpair.
@@ -44,6 +74,7 @@ internal class ChatReceipts(
         val next = hidden.value + key
         prefs.edit().putStringSet("hidden", next).apply()
         hidden.value = next
+        clearManual(chat, seq, exact = true)
         val previous = pending(chat)
         if (seq.toString() in previous) {
             val remaining = previous - seq.toString()
@@ -112,6 +143,8 @@ internal class ChatReceipts(
     }
 
     @Synchronized fun readThrough(chat: String, seq: Long) {
+        if (removed) return
+        clearManual(chat, seq)
         if (seq <= prefs.getLong("read:$chat", 0)) return
         val previous = pending(chat)
         val remaining = previous.filterTo(mutableSetOf()) { it.toLong() > seq }
@@ -127,6 +160,7 @@ internal class ChatReceipts(
         counts.value.keys.forEach { Notifications.readThrough(context, agent, it, Long.MAX_VALUE, 0) }
         prefs.edit().clear().apply()
         sequences.value = emptyMap()
+        displayed.value = emptyMap()
         counts.value = emptyMap()
     }
 }

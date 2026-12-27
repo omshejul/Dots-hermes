@@ -299,6 +299,11 @@ fun ChatScreen(
     val today = rememberToday()
     val marker = timeline.divider
     val dragging by listState.interactionSource.collectIsDraggedAsState()
+    // Closing the menu leaves the selected messages visible. Don't consume the new
+    // marker until the reader scrolls, replies, or returns for another visit.
+    LaunchedEffect(dragging, unread) {
+        if (dragging) unread.resumeReading()
+    }
     LaunchedEffect(timeline.loadBefore, cursor, connection?.online, started) {
         if (started && timeline.loadBefore != null) onLoadOlder()
     }
@@ -358,10 +363,13 @@ fun ChatScreen(
     }
     val showJump = !atLatest && menu == null && !attachmentsOpen && nav.destination == null
     fun jumpToLatest() {
+        unread.resumeReading()
         scope.launch { listState.animateScrollToItem(0) }
     }
     fun sentReply() {
         unread.dismiss(ids)
+        // A saved reply can move the entire marked range offscreen before the next visibility check.
+        receipts?.clearManual(activeChat)
         jumpToLatest()
     }
     // Capture the old viewport before the reverse list anchors to a new first row.
@@ -552,8 +560,8 @@ fun ChatScreen(
             message?.sentAt?.atZone(ZoneId.systemDefault())?.toLocalDate()
         }
     }
-    LaunchedEffect(ready, unread, listState, marker, needsPosition, timeline.loadBefore, ids) {
-        if (!ready || receipts == null || needsPosition || timeline.loadBefore != null) return@LaunchedEffect
+    LaunchedEffect(ready, unread, listState, marker, needsPosition, timeline.loadBefore, ids, unread.paused) {
+        if (!ready || receipts == null || unread.paused || needsPosition || timeline.loadBefore != null) return@LaunchedEffect
         androidx.compose.runtime.snapshotFlow {
             val layout = listState.layoutInfo
             // Reverse layout measures from the composer upwards. Ignore both floating overlays.
@@ -566,7 +574,7 @@ fun ChatScreen(
                 val bubble = currentTimeline.rows.getOrNull(item.index) as? ChatRow.Bubble
                 val shown = minOf(item.offset + item.size, top) - maxOf(item.offset, 0)
                 bubble?.message?.seq?.takeIf {
-                    item.key == bubble.key && bubble.message.sender == app.dotshermes.data.model.Sender.Agent &&
+                    item.key == bubble.key && (bubble.message.sender == Sender.Agent || it in ids) &&
                         shown >= minOf(item.size, threshold, top / 2) && shown > 0
                 }
             }
@@ -828,6 +836,13 @@ fun ChatScreen(
             val owner = agent
             val seq = target.message.seq
             MessageActions(target, nav, onExport = export,
+                onMarkUnread = if (receipts == null || seq == null || seq <= 0) null else ({
+                    val range = state.rows.unreadFrom(target.message.id)
+                    if (range.isNotEmpty()) {
+                        unread.markHere()
+                        receipts.markUnread(activeChat, range)
+                    }
+                }),
                 onFollowUp = if (committing || uploading) null
                     else ({ followUp = target.message to it }),
                 onReport = if (onReport == null || target.message.historicalRoom) null else ({ onReport(target.message) }),

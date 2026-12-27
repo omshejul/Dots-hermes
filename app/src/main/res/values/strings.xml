@@ -415,6 +415,7 @@
     <string name="draft_send_hint">You’ll review this in the other app and tap Send yourself.</string>
     <string name="draft_open">Open draft</string>
     <string name="chat_jump_unread">Jump to unread</string>
+    <string name="chat_mark_unread">Mark unread from here</string>
     <string name="chat_jump_latest">Jump to latest</string>
     <plurals name="chat_unread_messages">
         <item quantity="one">%1$d unread message</item>

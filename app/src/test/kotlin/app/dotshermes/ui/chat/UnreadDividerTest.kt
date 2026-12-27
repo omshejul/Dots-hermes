@@ -279,6 +279,39 @@ class UnreadDividerTest {
         assertTrue(inbox.counts.value.getValue(MAIN_CHAT) > 0)
     }
 
+    @Test fun longPressMarksBothSidesAndClosingMenuDoesNotReadThemAgain() {
+        messages = listOf(note(1), note(4, "Sketch", Sender.User), note(6), note(9, "Finished", Sender.User))
+        open(IntRange.EMPTY)
+        ui.mainClock.advanceTimeBy(800)
+        fun mark(text: String) {
+            ui.onNodeWithText(text).performTouchInput { longClick() }
+            ui.onNodeWithText("Mark unread from here").performClick()
+            ui.mainClock.advanceTimeBy(1200)
+            ui.waitForIdle()
+        }
+        mark("Sketch")
+        ui.onNodeWithText("3 unread messages").assertIsDisplayed()
+        assertEquals(setOf(4L, 6L, 9L), inbox.unread.value[MAIN_CHAT])
+        mark("Reply 6")
+        ui.onNodeWithText("2 unread messages").assertIsDisplayed()
+        mark("Finished")
+        ui.onNodeWithText("1 unread message").assertIsDisplayed()
+        assertEquals(setOf(9L), inbox.unread.value[MAIN_CHAT])
+        ui.onNode(hasSetTextAction()).performTextInput("Okay")
+        ui.onNodeWithContentDescription("Send").performClick()
+        ui.mainClock.advanceTimeBy(1000)
+        ui.onNodeWithText("1 unread message").assertDoesNotExist()
+        assertTrue(inbox.counts.value.isEmpty())
+    }
+
+    @Test fun selectedRangeSkipsActionPillsAndUnsentMessages() {
+        val rows = buildChatRows(listOf(note(1), note(5),
+            note(6).copy(content = MessageContent.Action("Recorded", "Example")),
+            note(7, "Sketch", Sender.User), note(8).copy(seq = null)), AgentActivity.Idle)
+        assertEquals(setOf(5L, 7L), rows.unreadFrom("msg5"))
+        assertTrue(rows.unreadFrom("missing").isEmpty())
+    }
+
     @Test fun pageInOldestMatchBeforeClearingNewerOnes() {
         val end = (61..90).map { note(it) }
         val raw = buildChatRows(end,AgentActivity.Idle,hasOlder=true)

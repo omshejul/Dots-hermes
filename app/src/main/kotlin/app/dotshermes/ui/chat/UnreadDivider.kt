@@ -21,7 +21,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dotshermes.R
-import app.dotshermes.data.model.Sender
 import app.dotshermes.ui.theme.Ink
 import app.dotshermes.ui.theme.LocalDotPalette
 
@@ -32,6 +31,20 @@ internal class UnreadSession {
     var positioned by mutableLongStateOf(0)
     var leaving by mutableStateOf(false)
         private set
+    var paused by mutableStateOf(false)
+        private set
+
+    fun markHere() {
+        retained = emptySet()
+        dismissedThrough = 0
+        positioned = 0
+        leaving = false
+        paused = true
+    }
+
+    fun resumeReading() {
+        paused = false
+    }
 
     fun targets(pending: Set<Long>): Set<Long> {
         if (leaving || pending.isEmpty()) return retained
@@ -66,8 +79,14 @@ internal data class UnreadRows(
     val loadBefore: Long? = null,
 )
 
-// The list is reversed. Use the gateway sequence, never the number of rows from the end:
-// timestamps, tools, the user's own messages and hidden rows aren't unread replies.
+// The list is reversed. Select by position so gaps, dates and action pills don't count.
+internal fun List<ChatRow>.unreadFrom(id: String): Set<Long> {
+    val index = indexOfFirst { it is ChatRow.Bubble && it.message.id == id }
+    if (index < 0) return emptySet()
+    return subList(0, index + 1).mapNotNullTo(mutableSetOf()) { (it as? ChatRow.Bubble)?.message?.seq }
+}
+
+// Automatic receipts include replies only. A manual selection can also include sent messages.
 internal fun List<ChatRow>.withUnread(ids: Set<Long>): UnreadRows {
     val first = ids.minOrNull() ?: return UnreadRows(this)
     val oldest = lastOrNull { it is ChatRow.Bubble && it.message.seq != null } as? ChatRow.Bubble
@@ -75,10 +94,10 @@ internal fun List<ChatRow>.withUnread(ids: Set<Long>): UnreadRows {
     if (before != null && first < before && lastOrNull() is ChatRow.Older)
         return UnreadRows(this, loadBefore = before)
 
-    val index = indexOfLast { it is ChatRow.Bubble && it.message.sender == Sender.Agent && it.message.seq in ids }
+    val index = indexOfLast { it is ChatRow.Bubble && it.message.seq in ids }
     if (index < 0) return UnreadRows(this)
     val start = this[index] as ChatRow.Bubble
-    val count = count { it is ChatRow.Bubble && it.message.sender == Sender.Agent && it.message.seq in ids }
+    val count = count { it is ChatRow.Bubble && it.message.seq in ids }
     val marker = ChatRow.Unread(requireNotNull(start.message.seq), count)
     val rows = toMutableList()
     rows[index] = start.copy(groupedWithPrev = false)
