@@ -506,6 +506,24 @@ class TechnicalRepairs(unittest.TestCase):
             broker.handle(CONSULT)
         self.run.assert_not_called()
 
+    def test_instagram_media_reports_reopen_only_an_idle_repair_thread(self):
+        self.info["settled"] = True
+        folder = self.root / ".hermes/messaging-diagnostics"
+        folder.mkdir(parents=True)
+        for code in ("instagram_download", "instagram_audio"):
+            report = dict(action="report", code=code)
+            event = dict(code=code, timestamp=int(time.time()), event_id="c" * 32)
+            (folder / (code + ".json")).write_text(json.dumps(event))
+            for state in (dict(status="running", activeRunId="run"), dict(pendingRequestCount=1)):
+                with patch.dict(self.info, state):
+                    self.assertEqual(broker.handle(report), {"status": "busy"})
+            with patch.dict(self.info, archived=True), self.assertRaises(ValueError):
+                broker.handle(report)
+            self.assertEqual(broker.handle(report)["status"], "pending")
+            self.assertIn("Keep this private", self.sent[-1])
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(set(self.limits), {0})
+
     def test_report_private_code_only_with_hourly_limit_and_escaped_pin(self):
         self.info["threadId"] = "thread:example_id:%3F%2f"
         self.pin.write_text(json.dumps(dict(thread_id=self.info["threadId"])))

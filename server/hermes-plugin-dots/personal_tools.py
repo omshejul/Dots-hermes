@@ -420,7 +420,7 @@ def instagram_react(owner_turn: str, message_id: str, emoji: str) -> dict:
 @app.tool()
 def instagram_get_media(owner_turn: str, message_id: str, refresh: bool = False) -> dict:
     """Read shared media in this Instagram DM. Use media_message_id or the incoming share ID. Linked replies also resolve.
-    Returns temporary local files, sometimes only a preview. Set refresh=true to fetch again
+    Returns temporary files, reel speech when available, or a preview. kept_previous means refresh degraded. Fetch again with refresh=true
     if files are incomplete or unreadable. Direct attachments can expire. Never pass a URL."""
     return _request(dict(tool="instagram_get_media", owner_turn=owner_turn, message_id=message_id, refresh=refresh))
 
@@ -466,8 +466,8 @@ def _request(args, data=b""):
     media = args.get("tool") == "instagram_get_media"
     try:
         with socket.socket(socket.AF_UNIX) as client:
-            # A reel can need the extractor, a fallback video and then a preview.
-            timeout = 125 if media else 85 if device else 50
+            # A reel can need the extractor, a fallback video and speech transcription.
+            timeout = 175 if media else 85 if device else 50
             if args.get("tool") in ("prepare_message", "request_secret"):
                 timeout = 97
             client.settimeout(222 if args.get("file") else timeout)

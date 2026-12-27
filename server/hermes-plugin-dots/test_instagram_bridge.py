@@ -20,6 +20,7 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.enterContext(patch.object(bridge, "HOME", self.home))
         db = bridge.open_db(self.home)
         self.addCleanup(db.close)
+        self.report = self.enterContext(patch.object(bridge, "report"))
         self.client = Mock()
         self.client.send_text.return_value = {"message_id": "2"}
         self.owner = AsyncMock(return_value={"text": "owner answer", "reaction": "😂"})
@@ -148,6 +149,51 @@ class InstagramBridge(IsolatedAsyncioTestCase):
             await self.channel.respond("b", dict(role="friend", kind="reel", id="1", url="https://www.instagram.com/reel/ABC123/"))
         self.client.send_text.assert_called_once_with("b", "reel.mp4", "1")
 
+    async def test_reel_speech_survives_a_worse_refresh_only_within_this_turn(self):
+        from .place_bridge import PlaceBridge
+        tools = object.__new__(PlaceBridge)
+        reads = []
+        async def answer(role, mid, payload):
+            data = json.loads(payload)
+            reads.append(data)
+            args = dict(tool="instagram_get_media", owner_turn=data["owner_turn"], message_id=mid)
+            for refresh in (False, True, False):
+                reads.append(await tools.call(dict(args, refresh=refresh)))
+            return {"text": "OK"}
+
+        self.channel.hermes_reply = answer
+        with patch.object(bridge.instagram_media, "download", side_effect=fake_reel), patch.object(
+                bridge.instagram_media, "_reel_audio", side_effect=["present", "absent"]), patch.object(
+                bridge, "transcribe", return_value="नीली पतंग") as speech:
+            await self.channel.respond("b", dict(role="friend", kind="reel", id="1",
+                                       url="https://www.instagram.com/reel/ABC123/"))
+        path = Path(reads[0]["local_reel"])
+        speech.assert_called_once_with(path, sarvam_only=True)
+        self.assertFalse(path.exists())
+        self.assertTrue(reads[2]["kept_previous"])
+        self.assertEqual([r["reel_transcript"] for r in reads], ["नीली पतंग"] * 4)
+        self.assertEqual({r["local_reel"] for r in reads}, {str(path)})
+        self.assertNotIn("पतंग", str(search(self.home)))
+        self.report.assert_called_once_with("instagram_audio")
+
+    async def test_failed_speech_keeps_video_and_reports_while_silence_stays_local(self):
+        with patch.object(bridge.instagram_media, "download", side_effect=fake_reel), patch.object(
+                bridge.instagram_media, "_reel_audio", side_effect=["present", "silent", "present"]), patch.object(
+                bridge, "transcribe", side_effect=[TimeoutError, bridge.NoSpeech]) as speech:
+            for mid in ("one", "two", "three"):
+                await self.channel.respond("b", dict(role="friend", kind="reel", id=mid,
+                                           url="https://www.instagram.com/reel/ABC123/"))
+        failed, silent, unclear = [json.loads(call.args[2]) for call in self.owner.await_args_list]
+        self.assertEqual(failed["media_status"], "partial")
+        self.assertEqual(failed["reel_audio"], "present")
+        self.assertNotIn("reel_transcript", failed)
+        self.assertEqual(failed["automatic_repair"], "instagram_audio")
+        self.assertNotIn("automatic_repair", silent)
+        self.assertTrue(unclear["speech_unclear"])
+        self.assertNotIn("automatic_repair", unclear)
+        self.assertEqual(speech.call_count, 2)
+        self.report.assert_called_once_with("instagram_audio")
+
     async def test_reel_starts_immediately_and_followups_steer_until_turn_closes(self):
         adapter = object.__new__(bridge.InstagramAdapter)
         adapter.pending = {}
@@ -239,7 +285,8 @@ class InstagramBridge(IsolatedAsyncioTestCase):
             data = json.loads(payload)
             self.assertEqual(data["media_status"], "unavailable")
             args = dict(tool="instagram_get_media", owner_turn=data["owner_turn"], message_id=mid)
-            self.assertEqual(await tools.call(args), {"status": "unavailable"})
+            self.assertEqual(await tools.call(args), {"status": "unavailable", "media_status": "unavailable",
+                                                      "automatic_repair": "instagram_download"})
             first = await tools.call(args)
             self.assertEqual(first["status"], "ready")
             self.assertEqual(first, await tools.call(args))

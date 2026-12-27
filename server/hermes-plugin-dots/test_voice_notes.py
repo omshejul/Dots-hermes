@@ -38,6 +38,16 @@ class VoiceNotes(TestCase):
                 self.parts.append(part.getnframes())
             return SimpleNamespace(stdout=f"part{len(self.parts)}\n")
 
+    def test_reel_speech_uses_sarvam_with_one_deadline(self):
+        self.duration = 31
+        self.assertEqual(notes.transcribe(self.source, sarvam_only=True), "part1 part2")
+        self.astra.assert_not_called()
+        with patch.object(notes.time, "monotonic", side_effect=[0, 1, 36]):
+            with self.assertRaises(TimeoutError):
+                notes.transcribe(self.source, sarvam_only=True)
+        self.assertEqual(len(self.parts), 3)
+        self.assertFalse(self.clip.parent.exists())
+
     def test_astra_medium_only_on_success(self):
         self.astra.return_value = '{"transcript":"सव्वा नऊला site visit आहे."}'
         self.assertEqual(notes.transcribe(self.source), "सव्वा नऊला site visit आहे.")

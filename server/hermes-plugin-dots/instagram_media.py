@@ -153,6 +153,22 @@ def _complete_mp4(part):
     return True
 
 
+def _signal_state(part):
+    # An apparently valid AAC stream can consist entirely of digital silence.
+    try:
+        decoded = subprocess.run([
+            "/usr/bin/ffmpeg", "-nostdin", "-nostats", "-v", "info", "-xerror",
+            "-protocol_whitelist", "file", "-f", "mov", "-i", str(part),
+            "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-",
+        ], capture_output=True, check=True, timeout=5)
+        peaks = re.findall(rb"max_volume: (-?[0-9.]+) dB", decoded.stderr)
+        if peaks:
+            return "silent" if float(peaks[-1]) <= -90 else "present"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return "unknown"
+
+
 def _stream_info(part, kind):
     # The CDN can return an error page or a different media type. Check local bytes only.
     try:
@@ -184,25 +200,27 @@ def _stream_info(part, kind):
             return None, "unknown"
         suffix = {"mov": "mp4" if kind == "video" else "m4a", "matroska": "webm",
                   "ogg": "ogg", "mp3": "mp3", "aac": "aac", "wav": "wav"}.get(fmt)
-        return suffix, "present" if "audio" in streams else audio
+        if "audio" in streams:
+            audio = _signal_state(part) if suffix == "mp4" else "present"
+        return suffix, audio
     except (OSError, ValueError, subprocess.SubprocessError):
         return None, "unknown"
 
 
-def _save_reel(part, audio):
+def _save_reel(part, audio, target="reel.mp4"):
     # Store only the probe result on the temporary inode. It moves atomically with
     # the clip and disappears with it. Never run ffprobe on the bridge event loop.
     try:
         os.setxattr(part, "user.reel_audio", audio.encode("ascii"))
     except (AttributeError, OSError):
         pass
-    part.replace("reel.mp4")
+    part.replace(target)
 
 
 def _reel_audio(path):
     try:
         value = os.getxattr(path, "user.reel_audio", follow_symlinks=False)
-        if value in (b"present", b"absent", b"unknown"):
+        if value in (b"present", b"absent", b"silent", b"unknown"):
             return value.decode("ascii")
     except (AttributeError, OSError):
         pass
@@ -233,8 +251,8 @@ def _stream(url, kind, index, budget):
         suffix, audio = _stream_info(part, kind)
         if not suffix or (index is None and suffix != "mp4"):
             return 0
-        if index is None:
-            _save_reel(part, audio)
+        if kind == "video":
+            _save_reel(part, audio, "reel.mp4" if index is None else f"video-{index:02}.{suffix}")
         else:
             part.replace(f"{kind}-{index:02}.{suffix}")
         return size
@@ -269,6 +287,8 @@ def files(root):
                        and path.suffix in (".mp4", ".m4a", ".webm", ".ogg", ".mp3", ".aac", ".wav"))
         if paths:
             result[key] = paths
+            if key == "local_videos":
+                result["video_audio"] = {path: _reel_audio(path) or "unknown" for path in paths}
     if (root / "reel.mp4").is_file():
         result["local_reel"] = str(root / "reel.mp4")
         result["reel_audio"] = _reel_audio(root / "reel.mp4") or "unknown"
@@ -299,37 +319,44 @@ def _clear_pending(root):
         path.unlink(missing_ok=True)
 
 
-def _audio_alternative(result):
+def _audio_alternative(result, *, combined_only=False):
     # yt-dlp returns formats in ascending preference. Instagram's progressive
     # MP4s can omit acodec even when a separate DASH audio track is available.
     used = {f.get("url") for f in result.get("requested_formats") or [result] if isinstance(f, dict)}
     candidates = [f for f in result.get("formats") or []
                   if isinstance(f, dict) and f.get("protocol") == "https" and f.get("ext") in ("m4a", "mp4")
-                  and f.get("acodec") != "none" and not f.get("has_drm")
+                  and f.get("acodec") not in ("none", "mp4a.40.42") and not f.get("has_drm")
+                  and (not combined_only or (f["ext"] == "mp4" and f.get("vcodec") != "none"))
                   and photo_url(f.get("url")) and f["url"] not in used]
     return max(reversed(candidates), key=lambda f: (f.get("vcodec") == "none", bool(f.get("acodec"))),
                default=None)
 
 
-def _recover_audio(result):
+def _recover_audio(result, target, budget):
     # One alternative from this same extraction, inside the original deadline.
     # Keep the verified picture even when the other rendition is lower resolution.
-    alternative = _audio_alternative(result)
+    have_video = target.is_file()
+    alternative = _audio_alternative(result, combined_only=not have_video)
     if not alternative:
         return
     source = Path("pending.track")
     merged = Path("pending.merged.mp4")
-    limit = LIMIT - Path("reel.mp4").stat().st_size
+    limit = budget - target.stat().st_size if have_video else budget
     if limit <= 0 or not _fetch_part(alternative["url"], source, limit) or not _complete_mp4(source):
+        return
+    if not have_video:
+        suffix, audio = _stream_info(source, "video")
+        if suffix == "mp4":
+            _save_reel(source, audio, target)
         return
     subprocess.run([
         "/usr/bin/ffmpeg", "-nostdin", "-v", "error", "-xerror",
-        "-protocol_whitelist", "file", "-f", "mov", "-i", "reel.mp4",
+        "-protocol_whitelist", "file", "-f", "mov", "-i", str(target),
         "-protocol_whitelist", "file", "-f", "mov", "-i", str(source),
         "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-map_metadata", "-1", str(merged),
     ], capture_output=True, check=True, timeout=8)
-    if merged.stat().st_size <= LIMIT and _stream_info(merged, "video") == ("mp4", "present"):
-        _save_reel(merged, "present")
+    if merged.stat().st_size <= budget and _stream_info(merged, "video") == ("mp4", "present"):
+        _save_reel(merged, "present", target)
 
 
 def _download(url):
@@ -340,14 +367,24 @@ def _download(url):
     resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, LIMIT))
     sys.addaudithook(_network_guard)
     post = is_post(url)
+
+    def remember_selection(info, *, incomplete):
+        # A failed download raises before returning its selected URLs. Keep them
+        # so the recovery attempt cannot simply request the same broken MP4.
+        nonlocal result
+        if not incomplete:
+            result = info
+
     with YoutubeDL({
         "ignore_no_formats_error": post,
         "quiet": True, "noprogress": True, "cachedir": False, "proxy": "",
         "noplaylist": True, "retries": 0, "socket_timeout": 8, "max_filesize": LIMIT,
         "outtmpl": "pending.%(ext)s", "merge_output_format": "mp4",
-        # Prefer separate streams or a confirmed audio codec over an unlabelled MP4.
-        "format": ("bv[protocol=https]+ba[protocol=https]/b[protocol=https][ext=mp4][acodec!=none]/"
-                   "b[protocol=https][ext=mp4]/bv[protocol=https][ext=mp4]"),
+        "match_filter": remember_selection,
+        # Prefer separate streams. The installed ffmpeg cannot decode xHE-AAC.
+        "format": ("bv[protocol=https]+ba[protocol=https][acodec!=?mp4a.40.42]/"
+                   "b[protocol=https][ext=mp4][acodec!=none][acodec!=mp4a.40.42]/"
+                   "b[protocol=https][ext=mp4][acodec!=?mp4a.40.42]/bv[protocol=https][ext=mp4]"),
     }) as client:
         info = client.extract_info(url, ie_key="Instagram", process=False)
         caption = info["description"][:1800] if isinstance(info.get("description"), str) else ""
@@ -362,25 +399,27 @@ def _download(url):
             if not isinstance(item, dict) or not _has_video(item):
                 continue
             client.params["max_filesize"] = budget
+            target = Path("reel.mp4" if len(entries) == 1 else f"video-{i:02}.mp4")
+            result = item
             try:
                 result = client.process_ie_result(item)
                 size = pending.stat().st_size
-                if not 0 < size <= budget:
-                    continue
-                suffix, audio = _stream_info(pending, "video")
-                if suffix != "mp4":
-                    continue
-                budget -= size
-                if len(entries) == 1:
-                    _save_reel(pending, audio)
-                    if audio != "present" and isinstance(result, dict):
-                        _recover_audio(result)
-                else:
-                    pending.replace(f"video-{i:02}.mp4")
+                if 0 < size <= budget:
+                    suffix, audio = _stream_info(pending, "video")
+                    if suffix == "mp4":
+                        _save_reel(pending, audio, target)
             except (DownloadError, ExtractorError, OSError, ValueError, HTTPException, subprocess.SubprocessError):
-                continue
+                pass  # A failed pair can still have a playable progressive MP4.
+            try:
+                if isinstance(result, dict) and _reel_audio(target) != "present":
+                    _clear_pending(Path.cwd())
+                    _recover_audio(result, target, budget)
+            except (OSError, ValueError, HTTPException, subprocess.SubprocessError):
+                pass
             finally:
                 _clear_pending(Path.cwd())
+            if target.is_file():
+                budget -= target.stat().st_size
 
 
 def _opener():

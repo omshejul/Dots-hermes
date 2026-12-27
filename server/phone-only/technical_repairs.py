@@ -25,7 +25,8 @@ REPORTS = {
                                 "to another channel.",
     "review_protocol_mismatch": "Menaka got an unexpected reply from the app while a message was being approved.",
     "instagram_stream": "Menaka's live Instagram connection keeps failing.",
-    "instagram_download": "Menaka keeps failing to download Instagram reels. Private or unavailable reels can fail normally.",
+    "instagram_download": "Menaka could not retrieve a complete Instagram share. Check the downloader. Private shares can fail normally.",
+    "instagram_audio": "Check Instagram audio recovery and speech transcription. A local copy lacked usable audio or transcription failed. Silent originals are possible.",
     "instagram_reply": "Menaka's Instagram replies keep failing.",
     "instagram_delivery": "Menaka's Instagram messages keep failing to deliver.",
 }
@@ -138,13 +139,13 @@ def t3(*args, body=b""):
     return json.loads(result.stdout)
 
 
-def ready(thread, limit=8, *, reading=False, support=False):
+def ready(thread, limit=8, *, reading=False, support=False, reopen=False):
     data = t3("show", thread, "--messages", str(limit))
     info = data["thread"]
-    # A paired user's explicit request reopens a settled thread on send. Background
-    # diagnostics still respect settlement. Never send into a pending question.
+    # Instagram media reports may reopen a completed thread. Only paired
+    # support requests can also queue behind an active run.
     if (info["threadId"] != thread or info["runtimeMode"] != "full-access" or info["archived"] is not False
-            or type(info["settled"]) is not bool or (info["settled"] and not support) or info.get("readOnly")):
+            or type(info["settled"]) is not bool or (info["settled"] and not (support or reopen)) or info.get("readOnly")):
         raise ValueError
     # A status read may inspect an earlier run without permitting a new consultation.
     active = info.get("activeRunId")
@@ -197,8 +198,8 @@ def answer(db, thread, row):
     return dict(status="pending", id=uid)
 
 
-def unavailable(thread, *, support=False):
-    if ready(thread, 0 if support else 8, support=support) is None:
+def unavailable(thread, *, support=False, reopen=False):
+    if ready(thread, 0 if support or reopen else 8, support=support, reopen=reopen) is None:
         return dict(status="busy")
 
 
@@ -308,7 +309,8 @@ def process(db, thread, request):
             return dict(status="invalid")
         return answer(db, thread, previous[:3])
 
-    blocked = unavailable(thread)
+    media_report = action == "report" and request["code"] in ("instagram_download", "instagram_audio")
+    blocked = unavailable(thread, reopen=media_report)
     if blocked:
         return blocked
 
@@ -325,6 +327,8 @@ def process(db, thread, request):
                 or not re.fullmatch("[0-9a-f]{32}", event.get("event_id", ""))):
             return dict(status="invalid")
         opening = REPORTS[request["code"]]
+        if media_report:
+            opening += " Keep this private. No user-facing messages."
         details = f'Event: {request["code"]} {event["event_id"]} at {event["timestamp"]}'
     # Autocommit the reservation before dispatch, including when the CLI receipt gets lost.
     uid = uuid.uuid4().hex

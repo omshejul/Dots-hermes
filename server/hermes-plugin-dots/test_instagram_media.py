@@ -50,7 +50,8 @@ class InstagramMedia(TestCase):
         for count, state in (("0", "absent"), ("N/A", "unknown"), ("1", "present")):
             audio = dict(codec_type="audio", codec_name="aac", nb_read_packets=count)
             info = dict(format=dict(format_name="mov"), streams=[video, audio])
-            with patch.object(media.subprocess, "run") as probe, patch.object(media, "_complete_mp4", return_value=True):
+            with (patch.object(media.subprocess, "run") as probe, patch.object(media, "_complete_mp4", return_value=True),
+                  patch.object(media, "_signal_state", return_value="present")):
                 probe.return_value = subprocess.CompletedProcess([], 0, json.dumps(info), b"")
                 self.assertEqual(media._stream_info(Path("example.mp4"), "video"), ("mp4", state))
 
@@ -160,7 +161,36 @@ class InstagramMedia(TestCase):
             media._download(self.url.replace("/reel/", "/p/"))
         self.assertEqual([Path(p).name for p in media.files(self.root)["local_videos"]],
                          ["video-00.mp4", "video-03.mp4"])
+        self.assertEqual(list(media.files(self.root)["video_audio"].values()), ["absent", "absent"])
         self.assertEqual(len(list(self.root.iterdir())), 2)
+
+    def test_failed_pair_recovers_only_the_same_slides_combined_file(self):
+        base = "https://media.fbcdn.net/"
+        track = dict(url=base + "audio", ext="m4a", protocol="https", vcodec="none", acodec="aac")
+        video = dict(url=base + "video", ext="mp4", protocol="https", acodec="none")
+        combined = dict(url=base + "combined", ext="mp4", protocol="https")
+        unsupported = dict(track, url=base + "unsupported", acodec="mp4a.40.42")
+        self.assertIsNone(media._audio_alternative(dict(formats=[unsupported])))
+        module = MagicMock()
+        module.utils.DownloadError = module.utils.ExtractorError = RuntimeError
+        client = module.YoutubeDL.return_value.__enter__.return_value
+        client.extract_info.return_value = dict(entries=[dict(formats=[combined, video, track]),
+                                                         dict(formats=[combined])])
+
+        def fail(item):
+            selected = dict(requested_formats=[video, track]) if video in item["formats"] else combined
+            module.YoutubeDL.call_args.args[0]["match_filter"]({**item, **selected}, incomplete=False)
+            raise RuntimeError("download failed")
+
+        client.process_ie_result.side_effect = fail
+        self.open.return_value = io.BytesIO(b"fixture")
+        with (chdir(self.root), patch.object(media, "_stream_info", return_value=("mp4", "present")),
+              patch.object(media, "_complete_mp4", return_value=True),
+              patch.dict(media.sys.modules, {"yt_dlp": module, "yt_dlp.utils": module.utils}),
+              patch("resource.setrlimit"), patch.object(media.sys, "addaudithook"), patch("builtins.print")):
+            media._download(self.url.replace("/reel/", "/p/"))
+        self.open.assert_called_once_with(combined["url"], timeout=8)
+        self.assertEqual(media.files(self.root)["video_audio"], {str(self.root / "video-00.mp4"): "present"})
 
     def test_bad_actor_result_still_uses_preview_without_losing_primary_caption(self):
         preview = "https://media.fbcdn.net/preview"
@@ -208,15 +238,17 @@ class InstagramMedia(TestCase):
                                                 source, "-t", "0.5", *opts, "-movflags", "frag_keyframe+empty_moov",
                                                 "-f", "mp4", "pipe:1"])
             picture = clip("color=white:s=32x32", "-c:v", "mpeg4")
-            audio = clip("anullsrc=r=16000:cl=mono", "-c:a", "aac")
+            audio = clip("sine=frequency=440", "-c:a", "aac")
+            silent = clip("anullsrc=r=16000:cl=mono", "-c:a", "aac")
 
             def process(entry):
                 Path("pending.mp4").write_bytes(picture)
                 return entry
 
             client.process_ie_result.side_effect = process
-            self.open.side_effect = [io.BytesIO(picture), io.BytesIO(audio[:-1]), TimeoutError(), io.BytesIO(audio)]
-            for expected in ("absent", "absent", "absent", "present"):
+            self.open.side_effect = [io.BytesIO(picture), io.BytesIO(audio[:-1]), TimeoutError(),
+                                     io.BytesIO(silent), io.BytesIO(audio)]
+            for expected in ("absent", "absent", "absent", "absent", "present"):
                 media._download(self.url)
                 self.open.assert_called_once_with(track["url"], timeout=8)
                 self.open.reset_mock()
