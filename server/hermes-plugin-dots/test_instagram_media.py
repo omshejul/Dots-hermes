@@ -27,6 +27,47 @@ class InstagramMedia(TestCase):
         media.download(self.root, self.url.replace("/reel/", "/p/"))
         self.open.assert_not_called()
 
+    def test_only_a_probed_reel_reports_audio_and_repeated_reads_do_not_probe(self):
+        clip = self.root / "reel.mp4"
+        with patch.object(media.subprocess, "run") as probe:
+            self.assertNotIn("reel_audio", media.files(self.root))
+            clip.write_bytes(b"unverified")
+            self.assertEqual(media.files(self.root)["reel_audio"], "unknown")
+            with chdir(self.root):
+                part = Path("pending.mp4")
+                part.write_bytes(b"fixture")
+                media._save_reel(part, "present")
+            for _ in range(3):
+                self.assertEqual(media.files(self.root)["reel_audio"], "present")
+            with patch.object(media.os, "getxattr", side_effect=OSError):
+                self.assertEqual(media.files(self.root)["reel_audio"], "unknown")
+            clip.unlink()
+            self.assertEqual(media.files(self.root), {})
+            probe.assert_not_called()
+
+    def test_audio_metadata_alone_is_not_packet_evidence(self):
+        video = dict(codec_type="video", codec_name="h264", nb_read_packets="3")
+        for count, state in (("0", "absent"), ("N/A", "unknown"), ("1", "present")):
+            audio = dict(codec_type="audio", codec_name="aac", nb_read_packets=count)
+            info = dict(format=dict(format_name="mov"), streams=[video, audio])
+            with patch.object(media.subprocess, "run") as probe, patch.object(media, "_complete_mp4", return_value=True):
+                probe.return_value = subprocess.CompletedProcess([], 0, json.dumps(info), b"")
+                self.assertEqual(media._stream_info(Path("example.mp4"), "video"), ("mp4", state))
+
+    def test_timeout_during_recovery_preserves_verified_clip_without_actor(self):
+        def timeout(root, *command, **kwargs):
+            with chdir(root):
+                part = Path("pending.mp4")
+                part.write_bytes(b"verified picture")
+                media._save_reel(part, "absent")
+                Path("pending.track").write_bytes(b"partial")
+                raise subprocess.TimeoutExpired("fixture", 1, output=b"Studio")
+        self.run.side_effect = timeout
+        self.assertEqual(media.download(self.root, self.url), "Studio")
+        self.assertEqual(media.files(self.root)["reel_audio"], "absent")
+        self.assertEqual([p.name for p in self.root.iterdir()], ["reel.mp4"])
+        self.open.assert_not_called()
+
     def test_one_clean_url_on_failure(self):
         self.run.side_effect = [TimeoutError(), ""]
         cdn = "https://video.cdninstagram.com/abc"
@@ -113,7 +154,7 @@ class InstagramMedia(TestCase):
             if item is entries[2]:
                 raise OSError("interrupted")
         client.process_ie_result.side_effect = process
-        with (chdir(self.root), patch.object(media, "_stream_suffix", return_value="mp4"),
+        with (chdir(self.root), patch.object(media, "_stream_info", return_value=("mp4", "absent")),
               patch.dict(media.sys.modules, {"yt_dlp": module, "yt_dlp.utils": module.utils}),
               patch("resource.setrlimit"), patch.object(media.sys, "addaudithook"), patch("builtins.print")):
             media._download(self.url.replace("/reel/", "/p/"))
@@ -145,6 +186,47 @@ class InstagramMedia(TestCase):
             self.assertEqual(media.files(self.root), {})
             media._cdn_download(cdn)
             self.assertEqual(Path(media.files(self.root)["local_reel"]).read_bytes(), data)
+            self.assertEqual(media.files(self.root)["reel_audio"], "absent")
+
+    def test_recover_one_same_item_track_and_preserve_original_video_on_failure(self):
+        import shutil
+        if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+            self.skipTest("media tools unavailable")
+        base = "https://media.fbcdn.net/"
+        video = dict(url=base + "video", ext="mp4", protocol="https")
+        track = dict(url=base + "audio", ext="m4a", protocol="https", vcodec="none", acodec="aac")
+        alternate = dict(video, url=base + "alternate")
+        item = dict(url=video["url"], formats=[track, alternate, video, dict(track, url="https://invalid.example/a")])
+        module = MagicMock()
+        module.utils.DownloadError = module.utils.ExtractorError = RuntimeError
+        client = module.YoutubeDL.return_value.__enter__.return_value
+        client.extract_info.return_value = item
+        with (chdir(self.root), patch.dict(media.sys.modules, {"yt_dlp": module, "yt_dlp.utils": module.utils}),
+              patch("resource.setrlimit"), patch.object(media.sys, "addaudithook"), patch("builtins.print")):
+            def clip(source, *opts):
+                return subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                                                source, "-t", "0.5", *opts, "-movflags", "frag_keyframe+empty_moov",
+                                                "-f", "mp4", "pipe:1"])
+            picture = clip("color=white:s=32x32", "-c:v", "mpeg4")
+            audio = clip("anullsrc=r=16000:cl=mono", "-c:a", "aac")
+
+            def process(entry):
+                Path("pending.mp4").write_bytes(picture)
+                return entry
+
+            client.process_ie_result.side_effect = process
+            self.open.side_effect = [io.BytesIO(picture), io.BytesIO(audio[:-1]), TimeoutError(), io.BytesIO(audio)]
+            for expected in ("absent", "absent", "absent", "present"):
+                media._download(self.url)
+                self.open.assert_called_once_with(track["url"], timeout=8)
+                self.open.reset_mock()
+                self.assertEqual(media.files(self.root)["reel_audio"], expected)
+                self.assertEqual([p.name for p in self.root.iterdir()], ["reel.mp4"])
+                if expected == "absent":
+                    self.assertEqual(Path("reel.mp4").read_bytes(), picture)
+            self.assertEqual(media._stream_info(Path("reel.mp4"), "video"), ("mp4", "present"))
+            self.assertEqual(media._audio_alternative(dict(item, requested_formats=[video, track])), alternate)
+            self.assertIsNone(media._audio_alternative(dict(item, formats=[video])))
 
     def test_post_photos_use_largest_cdn_images_in_order_and_skip_video_posters(self):
         tiny = "https://scontent.cdninstagram.com/small.jpg"
