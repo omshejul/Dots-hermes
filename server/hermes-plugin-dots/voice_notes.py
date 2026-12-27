@@ -69,10 +69,14 @@ def transcribe(path, *, reel_deadline=None):
         raise ValueError("Expected a recording")
     with tempfile.TemporaryDirectory(prefix="menaka-recording-") as tmp:
         clip = Path(tmp) / "note.wav"
+        mapping = []
+        if reel_deadline is not None:
+            from .instagram_media import reel_track
+            mapping = ["-map", f"0:a:{reel_track(path)}"]
         # Decode once, without network or playlists. Reject overlong files instead of truncating.
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
                         "-format_whitelist", "aac,ogg,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,wav,mp3,flac,amr",
-                        "-i", path.resolve(), "-vn", "-ac", "1", "-ar", "16000", "-t", "601", clip],
+                        "-i", path.resolve(), *mapping, "-vn", "-ac", "1", "-ar", "16000", "-t", "601", clip],
                        capture_output=True, check=True, timeout=_timeout(reel_deadline))
         with wave.open(str(clip), "rb") as wav:
             if not 0 < wav.getnframes() <= 600 * wav.getframerate():

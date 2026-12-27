@@ -153,13 +153,13 @@ def _complete_mp4(part):
     return True
 
 
-def _signal_state(part):
+def _signal_state(part, track):
     # An apparently valid AAC stream can consist entirely of digital silence.
     try:
         decoded = subprocess.run([
             "/usr/bin/ffmpeg", "-nostdin", "-nostats", "-v", "info", "-xerror",
             "-protocol_whitelist", "file", "-f", "mov", "-i", str(part),
-            "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-",
+            "-map", f"0:a:{track}", "-af", "volumedetect", "-f", "null", "-",
         ], capture_output=True, check=True, timeout=5)
         peaks = re.findall(rb"max_volume: (-?[0-9.]+) dB", decoded.stderr)
         if peaks:
@@ -167,6 +167,34 @@ def _signal_state(part):
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return "unknown"
+
+
+def _video_signal(part, tracks):
+    # A default track may be silent or undecodable. Keep the chosen ordinal on
+    # the temporary clip so speech extraction decodes the very same stream.
+    state = "unknown" if len(tracks) > 3 else "silent"
+    for index in tracks[:3]:
+        signal = _signal_state(part, index)
+        if signal == "present":
+            if index:
+                try:
+                    os.setxattr(part, "user.reel_track", str(index).encode("ascii"))
+                except (AttributeError, OSError):
+                    return "unknown"
+            return signal
+        if signal == "unknown":
+            state = "unknown"
+    return state
+
+
+def reel_track(path):
+    try:
+        value = os.getxattr(path, "user.reel_track", follow_symlinks=False)
+        if value.isdigit() and len(value) <= 3:
+            return int(value)
+    except (AttributeError, OSError):
+        pass
+    return 0
 
 
 def _stream_info(part, kind):
@@ -183,16 +211,22 @@ def _stream_info(part, kind):
         info = json.loads(probe.stdout)
         streams = set()
         audio = "absent"
+        tracks = []
+        ordinal = -1
         for stream in info.get("streams", []):
             if stream.get("disposition", {}).get("attached_pic"):
                 continue
             track = stream.get("codec_type")
+            if track == "audio":
+                ordinal += 1
             packets = str(stream.get("nb_read_packets"))
             if not stream.get("codec_name") or not packets.isdecimal():
                 if track == "audio":
                     audio = "unknown"
             elif int(packets) > 0:
                 streams.add(track)
+                if track == "audio":
+                    tracks.append(ordinal)
         if kind not in streams or (kind == "audio" and "video" in streams):
             return None, "unknown"
         fmt = info.get("format", {}).get("format_name", "").split(",")[0]
@@ -201,7 +235,7 @@ def _stream_info(part, kind):
         suffix = {"mov": "mp4" if kind == "video" else "m4a", "matroska": "webm",
                   "ogg": "ogg", "mp3": "mp3", "aac": "aac", "wav": "wav"}.get(fmt)
         if "audio" in streams:
-            audio = _signal_state(part) if suffix == "mp4" else "present"
+            audio = _video_signal(part, tracks) if suffix == "mp4" else "present"
         return suffix, audio
     except (OSError, ValueError, subprocess.SubprocessError):
         return None, "unknown"
@@ -337,8 +371,23 @@ def _recover_audio(result, target, budget):
     # Keep the verified picture even when the other rendition is lower resolution.
     have_video = target.is_file()
     alternative = _audio_alternative(result, combined_only=not have_video)
+    # If there's no combined fallback, yt-dlp may still have finished the
+    # video before the audio failed. Only reuse a verified file from this slide.
+    if not have_video and not alternative and result.get("requested_formats"):
+        alternative = _audio_alternative(result)
+        parts = list(Path.cwd().glob("pending.f*.mp4"))
+        if not alternative or len(parts) != 1 or not 0 < parts[0].stat().st_size <= budget:
+            return
+        suffix, audio = _stream_info(parts[0], "video")
+        if suffix != "mp4":
+            return
+        _save_reel(parts[0], audio, target)
+        if audio == "present":
+            return
+        have_video = True
     if not alternative:
         return
+    _clear_pending(Path.cwd())
     source = Path("pending.track")
     merged = Path("pending.merged.mp4")
     limit = budget - target.stat().st_size if have_video else budget
@@ -353,7 +402,8 @@ def _recover_audio(result, target, budget):
         "/usr/bin/ffmpeg", "-nostdin", "-v", "error", "-xerror",
         "-protocol_whitelist", "file", "-f", "mov", "-i", str(target),
         "-protocol_whitelist", "file", "-f", "mov", "-i", str(source),
-        "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-map_metadata", "-1", str(merged),
+        "-map", "0:v:0", "-map", "1:a:0", "-map", "1:a:1?", "-map", "1:a:2?",
+        "-c", "copy", "-map_metadata", "-1", str(merged),
     ], capture_output=True, check=True, timeout=8)
     if merged.stat().st_size <= budget and _stream_info(merged, "video") == ("mp4", "present"):
         _save_reel(merged, "present", target)
@@ -412,7 +462,6 @@ def _download(url):
                 pass  # A failed pair can still have a playable progressive MP4.
             try:
                 if isinstance(result, dict) and _reel_audio(target) != "present":
-                    _clear_pending(Path.cwd())
                     _recover_audio(result, target, budget)
             except (OSError, ValueError, HTTPException, subprocess.SubprocessError):
                 pass

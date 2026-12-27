@@ -192,6 +192,56 @@ class InstagramMedia(TestCase):
         self.open.assert_called_once_with(combined["url"], timeout=8)
         self.assertEqual(media.files(self.root)["video_audio"], {str(self.root / "video-00.mp4"): "present"})
 
+    def test_completed_video_survives_failed_audio_and_uses_unused_track(self):
+        base = "https://media.fbcdn.net/"
+        video = dict(url=base + "video", ext="mp4", protocol="https", acodec="none")
+        failed = dict(url=base + "expired", ext="m4a", protocol="https", vcodec="none", acodec="aac")
+        spare = dict(failed, url=base + "spare")
+        selected = dict(requested_formats=[video, failed], formats=[video, spare, failed])
+        with chdir(self.root):
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=32x32",
+                            "-t", "0.5", "-c:v", "mpeg4", "pending.fdash.mp4"], check=True)
+            audio = subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                                             "sine=frequency=250", "-t", "0.5", "-c:a", "aac",
+                                             "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"])
+            self.open.return_value = io.BytesIO(audio)
+            media._recover_audio(selected, Path("reel.mp4"), media.LIMIT)
+            self.open.assert_called_once_with(spare["url"], timeout=8)
+            self.assertEqual(media.files(self.root)["reel_audio"], "present")
+
+    def test_partial_or_truncated_video_cannot_back_an_audio_retry(self):
+        track = dict(url="https://media.fbcdn.net/spare", ext="m4a", protocol="https", vcodec="none")
+        selected = dict(requested_formats=[dict(url="https://media.fbcdn.net/expired")], formats=[track])
+        with chdir(self.root):
+            for name in ("pending.fdash.mp4.part", "pending.fdash.mp4"):
+                Path(name).write_bytes(b"partial")
+                media._recover_audio(selected, Path("reel.mp4"), media.LIMIT)
+                self.assertEqual(media.files(self.root), {})
+            self.open.assert_not_called()
+
+    def test_reel_transcribes_audible_track_even_if_default_is_silent(self):
+        import time
+        import wave
+        from . import voice_notes
+        with chdir(self.root):
+            clip = Path("pending.mp4")
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=32x32",
+                            "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-f", "lavfi", "-i",
+                            "sine=frequency=250", "-map", "0:v", "-map", "1:a", "-map", "2:a",
+                            "-t", "0.5", "-c:v", "mpeg4", "-c:a", "aac", str(clip)], check=True)
+            suffix, audio = media._stream_info(clip, "video")
+            self.assertEqual((suffix, audio), ("mp4", "present"))
+            media._save_reel(clip, audio)
+
+            def recognize(wav, deadline):
+                with wave.open(str(wav), "rb") as source:
+                    self.assertTrue(any(source.readframes(source.getnframes())))
+                return "example"
+
+            with patch.object(voice_notes, "_sarvam", side_effect=recognize):
+                self.assertEqual(voice_notes.transcribe(Path("reel.mp4"), reel_deadline=time.monotonic() + 10),
+                                 "example")
+
     def test_bad_actor_result_still_uses_preview_without_losing_primary_caption(self):
         preview = "https://media.fbcdn.net/preview"
         self.run.side_effect = ["Studio", ""]
