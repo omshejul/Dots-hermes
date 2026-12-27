@@ -316,7 +316,7 @@ async def fetch_media(folder, url, preview):
         caption = ""
     media = instagram_media.files(folder)
     post = instagram_media.POST.fullmatch(url)
-    if not post:
+    if not post and not instagram_media.SHARE.fullmatch(url):
         return caption, media  # Do not forward private attachments for automatic transcription.
     failure = "instagram_download" if not media or media.get("preview_only") else None
     clips = video_tracks(media)
@@ -349,7 +349,14 @@ async def fetch_media(folder, url, preview):
 async def prepare(db, event, root, cache=None):
     url, preview = event.get("url", ""), event.get("preview")
     post = instagram_media.POST.fullmatch(url)
-    source = preview or post or instagram_media.STORY.fullmatch(url)
+    short = instagram_media.SHARE.fullmatch(url)
+    if short:
+        url = await asyncio.to_thread(instagram_media.resolve_share, url)
+        post = instagram_media.POST.fullmatch(url)
+        if post:
+            event = dict(event, url=url, kind="post" if post[1] == "p" else "reel",
+                         text=event.get("text", "").replace(short[0], url))
+    source = preview or post or short or instagram_media.STORY.fullmatch(url)
     caption, media = await fetch_media(root, url, preview) if source else ("", {})
     evidence = incoming_evidence(db, event, caption)
     evidence.update(media)
@@ -391,7 +398,8 @@ async def dm_action(db, role, root, queued, args, preview_for, cache):
             if not row[0] and not preview:
                 return {"status": "unavailable"}
             folder = Path(tempfile.mkdtemp(dir=root))
-            _, fresh = await fetch_media(folder, row[0], preview)
+            url = await asyncio.to_thread(instagram_media.resolve_share, row[0])
+            _, fresh = await fetch_media(folder, url, preview)
             updated = video_evidence(fresh)
             if any(updated.get(name, ()) < quality for name, quality in video_evidence(media).items()):
                 media = dict(media, kept_previous=True)
@@ -489,14 +497,16 @@ def incoming(event):
         text = message.get("text") or ""
         url = share.get("url") or ""
         direct = instagram_media.attachments(message) if not share else []
-        if not share and not direct and instagram_media.POST.fullmatch(text.strip()):
+        if not share and not direct and (instagram_media.POST.fullmatch(text.strip()) or
+                                         instagram_media.SHARE.fullmatch(text.strip())):
             url = text.strip()
         clean = url.split("?", 1)[0].split("#", 1)[0]
         post = instagram_media.POST.fullmatch(clean)
+        short = instagram_media.SHARE.fullmatch(clean)
         story = instagram_media.STORY.fullmatch(clean)
         kind = direct[0]["kind"] if direct else message["kind"]
-        if post:
-            kind = "post" if post[1] == "p" else "reel"
+        if post or short:
+            kind = "reel" if post and post[1] != "p" else "post"
         xma = content.get("xma") or (content.get("xmas") or [{}])[0]
         if instagram_media.disappearing(xma) or instagram_media.photo_url(url):
             return None
@@ -507,14 +517,14 @@ def incoming(event):
             preview = ""
         payload = {
             "id": str(message.get("id") or ""), "kind": kind, "text": text,
-            "url": clean if post or story else url,
+            "url": clean if post or short or story else url,
             "caption": share.get("caption") or "",
             "reply_to": str(message.get("replied_to_message_id") or ""),
             "reaction": "",
         }
         if direct:
             payload["preview"] = direct
-        elif preview and (post or story):
+        elif preview and (post or short or story):
             payload["preview"] = preview
         elif preview and (kind in ("post", "story", "reel", "share") or
                           clean.startswith(("https://www.instagram.com/share/", "https://instagram.com/share/"))):

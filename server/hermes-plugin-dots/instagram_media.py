@@ -11,10 +11,12 @@ import sys
 from http.client import HTTPException
 from itertools import islice
 from urllib import request
+from urllib.error import HTTPError
 
 LIMIT = 256 * 1024 * 1024
 PHOTO_LIMIT = 8 * 1024 * 1024
 MAX_PHOTOS = 10
+SHARE = re.compile(r"https://(?:www\.)?instagram\.com/share/(?:(?:reel|p)/)?[a-zA-Z0-9_-]{5,64}/?(?:[?#].*)?")
 POST = re.compile(r"https://(?:www\.)?instagram\.com/(?:[\w.]+/)?(reels?|p)/"
                   r"([a-zA-Z0-9_-]{5,32})/?(?:[?#].*)?")
 
@@ -479,6 +481,27 @@ def _opener():
     return request.build_opener(request.ProxyHandler({}), NoRedirect())
 
 
+def resolve_share(url):
+    # One anonymous request. Read the redirect without following it or forwarding tracking data.
+    if not SHARE.fullmatch(url):
+        return url
+    clean = url.split("?", 1)[0].split("#", 1)[0]
+    try:
+        with _opener().open(request.Request(clean, headers={"User-Agent": "Mozilla/5.0"}), timeout=6):
+            pass
+    except HTTPError as redirect:
+        with redirect:
+            if redirect.code in (301, 302, 303, 307, 308):
+                location = redirect.headers.get("Location", "")
+                target = POST.fullmatch(location)
+                if target and not SHARE.fullmatch(location):
+                    kind = "p" if target[1] == "p" else "reel"
+                    return f"https://www.instagram.com/{kind}/{target[2]}/"
+    except (OSError, ValueError, HTTPException):
+        pass
+    return clean  # Keep the original source available for a later refresh.
+
+
 def _apify(url, token):
     # Only submit a canonical public reel URL. Never forward auth on redirects.
     actor = "https://api.apify.com/v2/acts/apify~instagram-scraper/run-sync-get-dataset-items"
@@ -540,7 +563,7 @@ def _read_attachments(root, mode, payload, timeout):
 
 def download(root, url, preview=""):
     # Direct messages have no durable URL. Neither these nor story previews use an extractor.
-    if isinstance(preview, list) or STORY.fullmatch(url):
+    if isinstance(preview, list) or STORY.fullmatch(url) or SHARE.fullmatch(url):
         if isinstance(preview, list):
             _read_attachments(root, "--direct", preview, 45)
         elif photo_url(preview):

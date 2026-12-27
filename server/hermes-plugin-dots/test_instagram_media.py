@@ -18,6 +18,22 @@ class InstagramMedia(TestCase):
         self.open = self.enterContext(patch.object(media, "_opener")).return_value.open
         self.url = "https://www.instagram.com/reel/ABC123/"
 
+    def test_share_reads_one_redirect_only_to_an_instagram_post(self):
+        short = "https://www.instagram.com/share/Short123"
+        for target, expected in ((self.url + "?igsh=tracking", self.url),
+                                 ("https://instagram.com/p/Poster1/", "https://www.instagram.com/p/Poster1/"),
+                                 ("https://example.org/reel/ABC123/", short), (short, short)):
+            self.open.reset_mock()
+            self.open.side_effect = media.HTTPError(short, 302, "", {"Location": target}, io.BytesIO())
+            self.assertEqual(media.resolve_share(short + "?igsh=secret"), expected)
+            self.open.assert_called_once()
+            self.assertEqual(self.open.call_args.args[0].full_url, short)
+        self.open.side_effect = TimeoutError
+        self.assertEqual(media.resolve_share(short), short)
+        self.open.reset_mock()
+        self.assertEqual(media.resolve_share(self.url), self.url)
+        self.open.assert_not_called()
+
     def test_primary_success_and_nonreel_skip_actor(self):
         (self.root / "reel.mp4").write_bytes(b"video")
         self.run.return_value = "primary"

@@ -618,6 +618,26 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.assertEqual(pasted["text"], post)
         self.assertNotIn("private", str(bridge.incoming_evidence(self.channel.db, data)))
 
+    async def test_short_link_and_inline_share_resolve_before_preparing_media(self):
+        short = "https://www.instagram.com/share/Short123"
+        reel = "https://www.instagram.com/reel/ABC123/"
+        preview = "https://media.fbcdn.net/poster"
+        for content in (dict(kind="text", text=short + "?igsh=secret"),
+                        dict(kind="link", share=dict(url=short + "?igsh=secret", preview_url=preview))):
+            msg = dict(id="1", sender_fbid="22", thread_fbid="b", **content)
+            payload = bridge.incoming(dict(type="message", message=msg))[2]
+            with patch.object(bridge.instagram_media, "resolve_share", return_value=reel) as resolve, patch.object(
+                    bridge.instagram_media, "download", return_value="") as fetch:
+                data = await bridge.prepare(self.channel.db, payload, self.home)
+            resolve.assert_called_once_with(short)
+            self.assertEqual(fetch.call_args.args[1], reel)
+            self.assertEqual(data["kind"], "reel")
+            self.assertEqual(data["url"], reel)
+            self.assertEqual(data["media_message_id"], "1")
+            self.assertNotIn(short, str(data))
+            self.assertNotIn("secret", str(data))
+            self.assertNotIn(preview, str(data))
+
     def test_no_target_preview_stays_out_of_chat(self):
         preview = "https://scontent.cdninstagram.com/frame.jpg?signature=temporary"
         msg = dict(id="p", kind="post", sender_fbid="22", thread_fbid="b", share=dict(preview_url=preview))
