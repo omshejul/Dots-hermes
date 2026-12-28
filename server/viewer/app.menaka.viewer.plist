@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>app.menaka.viewer</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <!-- The viewer stops when its input closes. A pipe opened both ways stays open as long as SSH runs. -->
+    <string>P="$TMPDIR/menaka-viewer.pipe"; rm -f "$P"; mkfifo -m 600 "$P" &amp;&amp; exec ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ExitOnForwardFailure=yes -L 127.0.0.1:8131:localhost:8130 shruti-eu 'python3 -I -B ~/.local/share/menaka-viewer/viewer.py' 0&lt;&gt;"$P"</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>15</integer>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>/dev/null</string>
+</dict>
+</plist>

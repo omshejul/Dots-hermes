@@ -132,6 +132,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 60
     home = site = key = None
+    remote, devices = "", {}
 
     def log_message(self, *_):
         pass
@@ -155,14 +156,21 @@ class Handler(BaseHTTPRequestHandler):
     def known(self, value):
         return hmac.compare_digest(value.encode(), self.key.encode())
 
-    def do_GET(self):
+    def allowed(self):
+        """Localhost, or a listed device. Tailscale sets X-Forwarded-For itself and drops any sent value."""
+        host = self.headers.get("Host") or ""
+        if self.remote and host == self.remote:
+            return self.headers.get_all("X-Forwarded-For", []) in [[ip] for ip in self.devices]
         # Another website could otherwise point its own name at the forwarded port.
-        if not LOCAL.fullmatch(self.headers.get("Host") or ""):
-            return self.answer(403, b"Open this through localhost")
+        return bool(LOCAL.fullmatch(host)) and "X-Forwarded-For" not in self.headers
+
+    def do_GET(self):
+        if not self.allowed():
+            return self.answer(403, b"This device is not allowed")
         url = urlsplit(self.path)
         path = unquote(url.path)
         if path == "/open" and self.known(url.query):
-            return self.answer(303, Location="/", **{"Set-Cookie": f"menaka_viewer={self.key}; Path=/; HttpOnly; SameSite=Strict"})
+            return self.answer(303, Location="/", **{"Set-Cookie": f"menaka_viewer={self.key}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"})
         # Card frames have no origin, so they load this one public script without the cookie.
         frame = path == "/menaka-preview.js"
         if not frame and not any(self.known(part.strip().removeprefix("menaka_viewer=")) for part in (self.headers.get("Cookie") or "").split(";")):
@@ -225,6 +233,11 @@ def main():
         saved.write_text(secrets.token_urlsafe(24))
     Handler.key = saved.read_text()
     print(f"Open http://localhost:{args.port}/open?{Handler.key}\nPress Ctrl+C here to close the viewer.", flush=True)
+
+    settings = HERE / "devices.json"
+    if settings.is_file():
+        settings = json.loads(settings.read_text())
+        Handler.remote, Handler.devices = settings["host"], settings["devices"]
 
     threading.Thread(target=stop_with_ssh, daemon=True).start()
     lock = open(HERE / f"{args.port}.lock", "w")

@@ -54,6 +54,7 @@ class ViewerTest(unittest.TestCase):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
+        (root / "devices.json").write_text(json.dumps(dict(host="mini.example.ts.net:8444", devices={"100.64.0.1": "Phone"})))
         self.before = self.stored()
         self.process = self.start()
         self.key = self.line.strip().partition("?")[2]
@@ -146,7 +147,16 @@ class ViewerTest(unittest.TestCase):
             self.assertEqual(self.get(path, Cookie="menaka_viewer=wrong")[0].status, 403, path)
         opened = self.get("/open?" + self.key, Cookie="")[0]
         self.assertEqual((opened.status, opened.headers["Location"]), (303, "/"))
-        self.assertIn("HttpOnly; SameSite=Strict", opened.headers["Set-Cookie"])
+        self.assertIn("HttpOnly; SameSite=Lax", opened.headers["Set-Cookie"])
+
+    def test_only_listed_devices(self):
+        host = "mini.example.ts.net:8444"
+        for headers, status in ((dict(Host=host, **{"X-Forwarded-For": "100.64.0.1"}), 200),
+                                (dict(Host=host, **{"X-Forwarded-For": "100.64.0.2"}), 403),
+                                (dict(Host=host, **{"X-Forwarded-For": "100.64.0.1, 100.64.0.2"}), 403),
+                                (dict(Host=host), 403), (dict(Host="localhost", **{"X-Forwarded-For": "100.64.0.2"}), 403),
+                                (dict(Host=host, Cookie="", **{"X-Forwarded-For": "100.64.0.1"}), 403)):
+            self.assertEqual(self.get("/", **headers)[0].status, status, headers)
 
     def test_closing_ssh_stops_it_and_hands_over(self):
         second = self.start()
