@@ -5,9 +5,11 @@
 - First remove unnecessary rules or change a few lines of her instructions. If that solves the problem, stop. Don’t build extra software, checks or tests for it.
 - If a capability is missing or a tool is broken, make the smallest useful tool or fix. Keep judgment in the instructions and verify the result.
 
-# Ask before handing off to Menaka
+# Hand off outcomes to Menaka
 
-- Before closing a request, show the user the exact private update you propose for Menaka: what changed, what you verified and any remaining step or blocker. Send it only after they approve that wording. Without a yes, don't send it. Answering a request Menaka made herself needs no approval. A ticket update or T3 completion alone does not reach her. For a combined release, the coordinator makes one handoff.
+- When the user is working with you outside the VPS, such as on a Mac, show them the exact private update you propose for Menaka before closing. Send it only after they approve that wording. Without a yes, don't send it.
+- On the VPS, when Menaka is working herself or a technical or repair thread is handling her request, no approval is needed. Always tell her privately before closing.
+- Cover what changed, what you verified and any remaining step or blocker. A ticket update or T3 completion alone does not reach her. For a combined release, the coordinator makes one handoff.
 - Let Menaka decide whether to notify the user if the outcome is important or affects them directly. Follow [How to reply](CONTEXT.md#how-to-reply) for approvals and delivery. Respect explicit requests for silence.
 - After sending, verify the handoff and record the result here. If Menaka chooses `SKIP`, keep it private. If delivery is uncertain, report that here and never retry.
 
