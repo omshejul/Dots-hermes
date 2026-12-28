@@ -24,7 +24,6 @@ from gateway.platforms.event import MessageEvent
 from hermes_constants import get_hermes_home
 
 from . import instagram_media
-from .instagram_video import send_video
 from .messaging_diagnostics import instagram_failures, report
 from .voice_notes import NoSpeech, transcribe
 from .place_bridge import instagram_turn
@@ -695,7 +694,7 @@ class Channel:
                 sent = await asyncio.to_thread(self.client.send_photo, thread, str(photo), target)
                 self.save_reply(payload["role"], str(sent["message_id"]), "[Photo]", target)
             if result.get("video") == "send":
-                sent = await asyncio.to_thread(send_video, self.client, thread, root / "reply.mp4", target)
+                sent = await asyncio.to_thread(instagram_media.send_video, self.client, thread, root / "reply.mp4", target)
                 self.save_reply(payload["role"], str(sent["message_id"]), "[Video]", target)
             if emoji and (payload["kind"] != "reaction" or "reaction_target" in result):
                 await asyncio.to_thread(self.client.react, thread, result.get("reaction_target", target), emoji)
