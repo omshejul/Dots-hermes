@@ -53,8 +53,9 @@ class WorkBrowserTests(unittest.TestCase):
                 call("GET", "/tabs/v_test/status")
             ])
 
-    def test_search_scroll_and_look(self):
-        self.call(["search", "t", "e3", "beach"], "/tabs/t/action", {"kind": "search", "ref": "e3", "text": "beach"})
+    def test_look_and_control(self):
+        self.call(["press", "t", "Enter"], "/tabs/t/press", {"key": "Enter"})
+        self.call(["click", "t", "40", "9"], "/tabs/t/point", {"x": 40, "y": 9})
         self.call(["scroll", "t", "down"], "/tabs/t/scroll", {"to": "down"})
         with patch.object(Connection, "request") as send, self.assertRaises(SystemExit):
             cli["main"](["scroll", "t", "left"])

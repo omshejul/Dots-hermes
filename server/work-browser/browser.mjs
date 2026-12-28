@@ -204,7 +204,7 @@ export async function dispatch(method, path, body) {
     return {tabs: [...owned.values()].filter(e => e.ready && e.job && e.page.url().startsWith('https://'))
       .map(e => ({id: e.id, job: e.job, work: !e.guest, ...e.live.status()}))}
   }
-  const match = path.match(/^\/tabs\/((?:v_)?[a-f0-9-]{36})\/(snapshot|text|look|scroll|action|close|live|viewport|status)$/)
+  const match = path.match(/^\/tabs\/((?:v_)?[a-f0-9-]{36})\/(snapshot|text|look|scroll|press|point|action|close|live|viewport|status)$/)
   const entry = match && owned.get(match[1])
   requireThat(entry?.ready, 404)
   const op = match[2]
@@ -252,6 +252,19 @@ async function agent(entry, op, method, body) {
     await page.waitForTimeout(1200)
     return {}
   }
+  if (method === 'POST' && op === 'press') {
+    // Named keys and shortcuts only. Text goes through fill, which refuses passwords and codes.
+    requireThat(typeof body.key === 'string' && /^(?:(?:Shift|Control|Alt|Meta)\+)*[A-Z][A-Za-z]+[0-9]*$/.test(body.key))
+    await page.keyboard.press(body.key)
+    await publicSite(page.url())
+    return {}
+  }
+  if (method === 'POST' && op === 'point') {
+    requireThat([body.x, body.y].every(n => Number.isInteger(n) && n >= 0 && n < 10000))
+    await page.mouse.click(body.x, body.y)
+    await publicSite(page.url())
+    return {}
+  }
   requireThat(method === 'POST' && op === 'action' && typeof body.ref === 'string'
     && entry.refs?.has(body.ref))
   const item = page.locator('aria-ref=' + body.ref)
@@ -262,7 +275,7 @@ async function agent(entry, op, method, body) {
 
 export async function performAction(item, body) {
   if (body.kind === 'click') return item.click()
-  requireThat(['fill', 'search', 'select'].includes(body.kind) && typeof body.text === 'string' && body.text.length <= 500)
+  requireThat(['fill', 'select'].includes(body.kind) && typeof body.text === 'string' && body.text.length <= 500)
   requireThat(await item.evaluate((el, kind) => {
     const hint = [el.autocomplete, el.id, el.name, el.placeholder, el.getAttribute('aria-label')].join(' ')
     if (/password|username|one-time-code|cc-|otp\b|cvv|cvc|passcode|verification code|card number/i.test(hint)) return false
@@ -272,7 +285,6 @@ export async function performAction(item, body) {
   }, body.kind))
   if (body.kind === 'select') return item.selectOption({label: body.text})
   await item.fill(body.text)
-  if (body.kind === 'search') await item.press('Enter')
 }
 
 export async function expire() {

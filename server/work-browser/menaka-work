@@ -12,7 +12,7 @@ import time
 from urllib.parse import urlsplit
 
 USAGE = ("Usage: menaka-work open|public-open|vps-open https://... [--job JOB] [--desktop] | snapshot TAB | text TAB | "
-         "click TAB REF | fill TAB REF 'nonsecret text' | search TAB REF 'nonsecret text' | scroll TAB down|up | look TAB | select TAB REF 'option label' | desktop TAB | mobile TAB | close TAB")
+         "click TAB REF | fill TAB REF 'nonsecret text' | press TAB KEY | scroll TAB down|up | look TAB | click TAB X Y | select TAB REF 'option label' | desktop TAB | mobile TAB | close TAB")
 SOCKET = Path.home() / ".config/menaka-work/browser.sock"
 TAB = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 
@@ -100,15 +100,21 @@ def main(args):
     elif cmd == "scroll" and extra in (["down"], ["up"]):
         request(path + "scroll", {"to": extra[0]})
         return "OK"
+    elif cmd == "press" and len(extra) == 1:
+        request(path + "press", {"key": extra[0]})
+        return "OK"
+    elif cmd == "click" and len(extra) == 2 and all(n.isdecimal() for n in extra):
+        request(path + "point", {"x": int(extra[0]), "y": int(extra[1])})
+        return "OK"
     elif cmd in ("desktop", "mobile") and not extra:
         request(path + "viewport", {"desktop": cmd == "desktop"})
         return "OK"
     elif cmd == "close" and not extra:
         request(path + "close", {})
         return "OK"
-    elif len(extra) == {"click": 1, "fill": 2, "search": 2, "select": 2}.get(cmd) and re.fullmatch(r"e[0-9]+", extra[0]):
+    elif len(extra) == {"click": 1, "fill": 2, "select": 2}.get(cmd) and re.fullmatch(r"e[0-9]+", extra[0]):
         payload = {"kind": cmd, "ref": extra[0]}
-        if cmd in ("fill", "search", "select"):
+        if cmd in ("fill", "select"):
             payload["text"] = extra[1]
         request(path + "action", payload)
         return "OK"
