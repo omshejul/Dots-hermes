@@ -1,9 +1,10 @@
 import asyncio
 import json
+import sys
 import tempfile
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import ANY, AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
 
 from . import instagram_bridge as bridge
 from .conversation_search import search
@@ -138,6 +139,24 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.assertEqual((thread, target), ("a", "4"))
         self.assertFalse(Path(path).exists())
         self.assertEqual(search(self.home)["messages"][0]["text"], "[Photo]")
+
+    async def test_video_reply_uploads_then_sends_to_the_same_dm(self):
+        async def film(role, mid, payload):
+            Path(json.loads(payload)["video_output"]).write_bytes(b"fake video")
+            return bridge.response('{"video":"send"}')
+
+        self.owner.side_effect = film
+        self.client.tokens = dict.fromkeys(("fb_dtsg", "hs", "rev", "hsi", "lsd", "spin_b", "spin_t"), "t")
+        self.client.lock = MagicMock()
+        self.client.s.post.return_value.json.return_value = {"media_id": 77}
+        self.client.gql.return_value = {"xig_direct_media_send_with_slide_messaging_response": {"message_id": "9"}}
+        module = MagicMock(IGError=RuntimeError)
+        with patch.dict(sys.modules, {"igdm": MagicMock(), "igdm.client": module}):
+            await self.channel.respond("a", dict(role="owner", kind="text", id="4", text="make it"))
+        self.assertEqual(self.client.s.post.call_args.kwargs["data"], b"fake video")
+        sent = self.client.gql.call_args.args[1]
+        self.assertEqual((sent["thread_id"], sent["attachment_fbid"], sent["reply_to_message_id"]), ("a", "77", "4"))
+        self.assertEqual(search(self.home)["messages"][0]["text"], "[Video]")
 
     async def test_friend_gets_full_mp4(self):
         async def inspect(role, mid, payload):
