@@ -1,6 +1,6 @@
 # Keep Menaka simple
 
-- Read [CONTEXT.md](CONTEXT.md) before starting and refresh it after meaningful changes.
+- Read [CONTEXT.md](CONTEXT.md) before starting and refresh it after meaningful changes. Read [Lessons](docs/lessons.md) too, and add what you learn before closing.
 - Menaka is a Codex thread with tools. Trust her to understand context and decide when and how to use the tools she already has.
 - First remove unnecessary rules or change a few lines of her instructions. If that solves the problem, stop. Don’t build extra software, checks or tests for it.
 - If a capability is missing or a tool is broken, make the smallest useful tool or fix. Keep judgment in the instructions and verify the result.
