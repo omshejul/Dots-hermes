@@ -412,6 +412,14 @@ def instagram_reply(owner_turn: str, message_id: str, text: str) -> dict:
 
 
 @app.tool()
+def instagram_continue_in_app(owner_turn: str, message_id: str, brief: str) -> dict:
+    """Move one long request from Shruti's Instagram DM to your app chat, which does the work and delivers it.
+    Use the incoming message ID of her request. Brief is up to 1500 characters with every detail and link.
+    Only continued means it started. On busy or unconfirmed never claim it did, and don't call it twice."""
+    return _request(dict(tool="instagram_continue_in_app", owner_turn=owner_turn, message_id=message_id, brief=brief))
+
+
+@app.tool()
 def instagram_react(owner_turn: str, message_id: str, emoji: str) -> dict:
     """Queue one emoji reaction on the current sender's DM. Leave final reaction empty if queued."""
     return _request(dict(tool="instagram_react", owner_turn=owner_turn, message_id=message_id, emoji=emoji))

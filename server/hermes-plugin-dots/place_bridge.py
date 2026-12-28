@@ -486,7 +486,7 @@ class PlaceBridge:
                 return await self.edit_my_message(args)
             except Exception:
                 return {"status": "unconfirmed"}
-        if args.get("tool") in ("instagram_reply", "instagram_react", "instagram_get_media"):
+        if args.get("tool") in ("instagram_reply", "instagram_react", "instagram_get_media", "instagram_continue_in_app"):
             token = args.get("owner_turn")
             turn = _instagram_turns.get(token) if isinstance(token, str) else None
             if not turn:

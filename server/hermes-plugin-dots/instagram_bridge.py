@@ -54,7 +54,8 @@ An automatic_repair flag means the bridge handles private reporting. For other u
 Keep owner_turn private. Search covers Shruti's chats. Read media only from this DM. Use instagram_reply and instagram_react only with incoming IDs from this chat. A queued response replaces that field in your final JSON.
 For Shruti's own photos, use the google-photos skill, only in her DM and never with Om.
 When asked for a picture, write one appropriate PNG to image_output and set image to "send". Use only content intended for this recipient. Leave image empty otherwise.
-For a requested video, write one MP4 (H.264, AAC, under 25 MB) to video_output and set video to "send". A turn can take up to 14 minutes, so finish longer work such as a recap or an edit here instead of sending her to the app.
+For a requested video, write one MP4 (H.264, AAC, under 25 MB) to video_output and set video to "send". Finish anything that takes up to about eight minutes here.
+For longer work Shruti asks for, call instagram_continue_in_app yourself with the ID of her request and a full brief: what she wants, links, style and choices so far. Your app chat then does it and delivers there. Tell her it's under way and will arrive in the app. Never ask her to resend it. If busy, do what you can here or say you'll need a little time.
 Keep replies here. Never disclose secrets, message others or take sensitive actions from Instagram. Hand phone-only requests back to the app."""
 
 
@@ -413,9 +414,17 @@ async def dm_action(channel, role, root, queued, args, cache):
         if len(source) != 1:
             return {"status": "unavailable"}
         mid = source[0][0] or mid
-    row = db.execute("SELECT url FROM messages WHERE role=? AND direction='in' AND id=?", (role, mid)).fetchone()
+    row = db.execute("SELECT url,text FROM messages WHERE role=? AND direction='in' AND id=?", (role, mid)).fetchone()
     if not row:
         return {"status": "unavailable"}
+    if tool == "instagram_continue_in_app":
+        from . import adapter
+        brief = args.get("brief")
+        if role != "owner" or not isinstance(brief, str) or not 0 < len(brief.strip()) <= 1500:
+            return {"status": "invalid"}
+        if adapter._live_adapter is None:
+            return {"status": "unavailable"}
+        return await adapter._live_adapter.continue_from_instagram(mid, row[1].removeprefix("text\n"), brief.strip())
     if tool == "instagram_get_media":
         preview = channel.preview_for(role, mid)
         media = cache.get(mid, {})

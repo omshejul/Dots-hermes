@@ -64,6 +64,29 @@ class WorkGateway(IsolatedAsyncioTestCase):
         last = r.hist.page("owner", None, 1)[0][-1]
         self.assertEqual((last["turn"], last["text"]), ("next", "Hello again!"))
 
+    async def test_instagram_request_runs_once_as_an_ordinary_app_request(self):
+        a, r, _ = self._gateway()
+        received = []
+
+        async def model(event):
+            received.append((event, a.places.private_turn(event.message_id)))
+            return "Your recap is ready."
+
+        a.set_message_handler(model)
+        with patch.object(a, "_owner_busy", return_value=True):
+            self.assertEqual((await a.continue_from_instagram("m1", "make it", "2026 recap"))["status"], "busy")
+        self.assertEqual(r.hist.seq, 0)
+        self.assertEqual((await a.continue_from_instagram("m1", "make it", "2026 recap"))["status"], "continued")
+        if task := a._session_tasks.get(KEY):
+            await asyncio.wait_for(task, timeout=5)
+        self.assertEqual((await a.continue_from_instagram("m1", "make it", "2026 recap"))["status"], "already_continued")
+        (event, private), = received
+        self.assertTrue(private)
+        self.assertEqual(event.text, "From Instagram: make it\n\n2026 recap")
+        self.assertIn("no permission to message anyone", event.channel_context)
+        asked, answer = r.hist.page("owner", None, 2)[0]
+        self.assertEqual((asked["role"], answer["text"], answer["turn"]), ("user", "Your recap is ready.", asked["id"]))
+
     async def test_owner_result_and_next_message_share_the_live_gateway_route(self):
         a, r, inspect = self._gateway()
         job, original = "a" * 32, "b" * 32

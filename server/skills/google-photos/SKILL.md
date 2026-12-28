@@ -32,7 +32,7 @@ $G photos picker create --max-items 50
 4. `$G photos picker wait SESSION --timeout 60s`, then `$G photos picker list SESSION`. Download each with `$G photos picker download SESSION ITEM --out DIR/` into a fresh private `mktemp -d` folder.
 5. Open the files and check they are the right ones. Then `$G photos picker delete SESSION -y` and close your tabs.
 
-In app chat attach originals with MEDIA:<absolute path>, one per line. On Instagram convert one picture to PNG for image_output, or write a finished video to video_output, and do the whole job there. Delete the folder once they are delivered.
+In app chat attach originals with MEDIA:<absolute path>, one per line. On Instagram convert one picture to PNG for image_output, or write a finished video to video_output, and do the whole job there. For work over about eight minutes, move it to the app with instagram_continue_in_app. Delete the folder once they are delivered.
 
 ## Care
 

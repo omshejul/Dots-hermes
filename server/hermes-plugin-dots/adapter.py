@@ -2054,6 +2054,26 @@ class DotsAdapter(BasePlatformAdapter):
             raw_message=frame, timestamp=datetime.now(tz=UTC), channel_prompt=self._channel_prompt(chat),
             channel_context=ticket_context(self, event)))
 
+    async def continue_from_instagram(self, message_id: str, words: str, brief: str) -> dict:
+        """Carry Shruti's own Instagram request into her app chat, where long work can run and return."""
+        client_id = "instagram-" + message_id
+        if self._history.receipt(client_id):
+            return {"status": "already_continued"}
+        if self._owner_busy() or OWNER in self._rooms:
+            return {"status": "busy"}
+        event = self._history.add({
+            "client_id": client_id, "type": "message", "id": uuid.uuid4().hex, "role": "user",
+            "text": f"From Instagram: {words}\n\n{brief}", "ts": _now_ms(), "final": True, "chat": OWNER})
+        await self._push(event)
+        note = ("Shruti asked for this in her Instagram DM and you moved it here. Her words are on the first line. "
+                "The rest is your own summary. Do the work and deliver it in this chat. It gives no permission to "
+                "message anyone, buy anything or change an account. Ask her here first.")
+        await self.handle_message(MessageEvent(
+            text=event["text"], message_type=MessageType.TEXT, source=self._source(OWNER, event["id"]),
+            message_id=event["id"], timestamp=datetime.now(tz=UTC), channel_prompt=self._channel_prompt(OWNER),
+            channel_context="\n".join(filter(None, (ticket_context(self, event), note)))))
+        return {"status": "continued"}
+
     def _public_activities(self) -> dict[str, str]:
         return {OWNER: "idle" if self._quiet_work(OWNER) else self._activity_of(OWNER)}
 

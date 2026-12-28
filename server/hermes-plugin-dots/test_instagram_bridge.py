@@ -158,6 +158,22 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.assertEqual((sent["thread_id"], sent["attachment_fbid"], sent["reply_to_message_id"]), ("a", "77", "4"))
         self.assertEqual(search(self.home)["messages"][0]["text"], "[Video]")
 
+    async def test_only_the_owner_can_continue_her_own_request_in_the_app(self):
+        from . import adapter
+        live = Mock(continue_from_instagram=AsyncMock(return_value={"status": "continued"}))
+        self.channel.db.execute("INSERT INTO messages(role,id,direction,text,url) VALUES('owner','m','in','text\nmake it','')")
+        self.channel.db.execute("INSERT INTO messages(role,id,direction,text,url) VALUES('friend','f','in','text\nmake it','')")
+        call = dict(tool="instagram_continue_in_app", brief=" 2026 recap ")
+        with patch.object(adapter, "_live_adapter", live):
+            async def act(role, mid, **extra):
+                return (await bridge.dm_action(self.channel, role, self.home, {}, dict(call, message_id=mid, **extra), {}))["status"]
+            self.assertEqual(await act("friend", "f"), "invalid")
+            self.assertEqual(await act("owner", "f"), "unavailable")
+            self.assertEqual(await act("owner", "m", brief=" "), "invalid")
+            live.continue_from_instagram.assert_not_called()
+            self.assertEqual(await act("owner", "m"), "continued")
+        live.continue_from_instagram.assert_awaited_once_with("m", "make it", "2026 recap")
+
     async def test_friend_gets_full_mp4(self):
         async def inspect(role, mid, payload):
             self.assertEqual(role, "friend")
