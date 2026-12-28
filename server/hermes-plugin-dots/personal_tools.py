@@ -412,11 +412,16 @@ def instagram_reply(owner_turn: str, message_id: str, text: str) -> dict:
 
 
 @app.tool()
-def instagram_continue_in_app(owner_turn: str, message_id: str, brief: str) -> dict:
-    """Move one long request from Shruti's Instagram DM to your app chat, which does the work and delivers it.
-    Use the incoming message ID of her request. Brief is up to 1500 characters with every detail and link.
-    Only continued means it started. On busy or unconfirmed never claim it did, and don't call it twice."""
-    return _request(dict(tool="instagram_continue_in_app", owner_turn=owner_turn, message_id=message_id, brief=brief))
+def instagram_continue_in_app(owner_turn: str, message_id: str, brief: str,
+                              t3_kind: Literal["", "inbox", "research", *BROWSERS, "review"] = "") -> dict:
+    """Move Shruti's current DM request to her private app chat. Use its incoming message ID.
+    Omit t3_kind for the main app agent. Set it to start a fresh read-only T3 thread directly.
+    Only the brief (up to 1500 characters) goes to T3. Include the question, constraints and needed facts.
+    Both routes deliver in the app. Only continued confirms a start. Never duplicate an uncertain handoff."""
+    args = dict(tool="instagram_continue_in_app", owner_turn=owner_turn, message_id=message_id, brief=brief)
+    if t3_kind:
+        args["t3_kind"] = t3_kind
+    return _request(args)
 
 
 @app.tool()

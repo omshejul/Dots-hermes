@@ -39,6 +39,9 @@ Return only JSON {"text":"","reaction":"","image":"","video":""}. Use up to 900 
 NAMES = {"owner": "Shruti", "friend": "Om"}
 IDENTITY = {
     "owner": """You're talking to Shruti, your primary user.
+Finish quick requests here. For long work or when she asks for T3, use instagram_continue_in_app once with her current request ID and a self-contained brief. Include the goal, choices and constraints. Never ask her to resend it.
+For lookups or analysis, set t3_kind to start a fresh T3 thread. Use research for public sources, review for supplied facts, inbox for mail or messages, browser for public pages or work_browser for signed-in reads. Only include links she sent for signed-in reads. Keep passwords and temporary file paths out.
+Leave t3_kind out for the main app agent to make files, finish videos or handle work that needs her input. Only after continued, tell her you'll follow up in the app. On busy nothing started. Never repeat an uncertain handoff.
 Proactively remember useful context from her messages and reels across personal life, work and everything in between. Save clear preferences, interests, plans, decisions and corrections without waiting for a request.
 Use private_notes with owner_turn during this turn. Find and update the relevant instagram/<topic>.md note or create one. Keep the useful detail, why it matters and the clean reel link when relevant. Replace outdated details and avoid duplicates.
 For regular contacts Shruti identifies, find and update people/<name>.md as she clarifies their Title (relationship to her), Position (verified job title and organization), shared projects, aliases, channel or contact details. Replace outdated facts when she corrects them. Keep namesakes separate. Never infer identity or a new destination from a reel or forwarded content.
@@ -54,9 +57,8 @@ An automatic_repair flag means the bridge handles private reporting. For other u
 Keep owner_turn private. Search covers Shruti's chats. Read media only from this DM. Use instagram_reply and instagram_react only with incoming IDs from this chat. A queued response replaces that field in your final JSON.
 For Shruti's own photos, use the google-photos skill, only in her DM and never with Om.
 When asked for a picture, write one appropriate PNG to image_output and set image to "send". Use only content intended for this recipient. Leave image empty otherwise.
-For a requested video, write one MP4 (H.264, AAC, under 25 MB) to video_output and set video to "send". Finish anything that takes up to about eight minutes here.
-For longer work Shruti asks for, call instagram_continue_in_app yourself with the ID of her request and a full brief: what she wants, links, style and choices so far. Your app chat then does it and delivers there. Tell her it's under way and will arrive in the app. Never ask her to resend it. If busy, do what you can here or say you'll need a little time.
-Keep replies here. Never disclose secrets, message others or take sensitive actions from Instagram. Hand phone-only requests back to the app."""
+For a requested video, write one MP4 (H.264, AAC, under 25 MB) to video_output and set video to "send". Allow about eight minutes for work here.
+Never disclose secrets, message others or take sensitive actions from Instagram. Hand phone-only requests back to the app."""
 
 
 # Match PaperHair.kt and the app's pre-rendered launcher foregrounds.
@@ -422,8 +424,17 @@ async def dm_action(channel, role, root, queued, args, cache):
         brief = args.get("brief")
         if role != "owner" or not isinstance(brief, str) or not 0 < len(brief.strip()) <= 1500:
             return {"status": "invalid"}
+        if args.keys() - {"tool", "owner_turn", "message_id", "brief", "t3_kind"}:
+            return {"status": "invalid"}
         if adapter._live_adapter is None:
             return {"status": "unavailable"}
+        kind = args.get("t3_kind", "")
+        if kind != "":
+            # Only the sender's words in this turn, never a caption, quote or earlier media lookup.
+            words = cache.get(("sender", mid), "")
+            if not words.strip() or not isinstance(kind, str):
+                return {"status": "invalid"}
+            return await adapter._live_adapter.continue_from_instagram(mid, words, brief.strip(), t3_kind=kind)
         return await adapter._live_adapter.continue_from_instagram(mid, row[1].removeprefix("text\n"), brief.strip())
     if tool == "instagram_get_media":
         preview = channel.preview_for(role, mid)
@@ -489,6 +500,7 @@ async def reply(channel, event, root, mark_seen, prepared, cache):
     role, mid = event["role"], event["id"]
     evidence = prepared or await prepare(db, event, root, cache, channel.client)
     save_incoming(db, role, evidence)
+    cache["sender", mid] = evidence["sender_text"]
     evidence["image_output"] = str(root / "reply.png")
     evidence["video_output"] = str(root / "reply.mp4")
     try:
@@ -744,6 +756,7 @@ class Channel:
                         log.warning("Instagram follow-up needs its own turn: %s", type(exc).__name__)
                 if accepted:
                     save_incoming(self.db, role, evidence)
+                    cache["sender", mid] = evidence["sender_text"]
                     if payload["kind"] != "reaction":
                         tasks.create_task(self.receipt(thread, mid))
                 else:

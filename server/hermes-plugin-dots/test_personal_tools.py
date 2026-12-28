@@ -83,6 +83,19 @@ class PersonalToolsTest(unittest.TestCase):
             self.assertEqual(tools.search_conversations("CAFE", "instagram")["messages"], result[-1:])
             self.assertEqual(tools.search_conversations("private")["messages"], [])
 
+    def test_instagram_handoff_defaults_to_app_or_names_a_t3_worker(self):
+        import asyncio
+        tool = next(t for t in asyncio.run(tools.app.list_tools()) if t.name == "instagram_continue_in_app")
+        kind = tool.inputSchema["properties"]["t3_kind"]
+        self.assertEqual(kind["default"], "")
+        self.assertEqual(set(kind["enum"]), {"", "inbox", "research", "browser", "work_browser", "review"})
+        args = dict(tool=tool.name, owner_turn="ig-turn", message_id="m", brief="Compare classes")
+        with patch.object(tools, "_request") as request:
+            tools.instagram_continue_in_app("ig-turn", "m", "Compare classes")
+            request.assert_called_with(args)
+            tools.instagram_continue_in_app("ig-turn", "m", "Compare classes", t3_kind="review")
+            request.assert_called_with(dict(args, t3_kind="review"))
+
     def test_delegation_accepts_one_brief_or_one_job(self):
         turn, job = "a" * 32, "c" * 32
         with patch.object(tools, "_request", return_value={"status": "acknowledged", "job": job}) as request:

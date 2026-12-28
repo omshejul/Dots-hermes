@@ -1,11 +1,12 @@
 """Run the real Hermes adapter lifecycle offline with a fictional lookup and model."""
 import asyncio
+import json
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent
@@ -86,6 +87,70 @@ class WorkGateway(IsolatedAsyncioTestCase):
         self.assertIn("no permission to message anyone", event.channel_context)
         asked, answer = r.hist.page("owner", None, 2)[0]
         self.assertEqual((asked["role"], answer["text"], answer["turn"]), ("user", "Your recap is ready.", asked["id"]))
+
+    async def test_instagram_t3_launches_once_and_returns_only_in_the_owner_app(self):
+        from . import instagram_bridge as ig
+        a, r, inspect = self._gateway()
+        db = ig.open_db(r.home)
+        self.addCleanup(db.close)
+        brief = "Compare pottery at noon and painting at 2 pm for an early finish."
+        args = dict(tool="instagram_continue_in_app", message_id="m", brief=brief, t3_kind="review")
+        results = []
+
+        async def dm(role, mid, payload):
+            args["owner_turn"] = json.loads(payload)["owner_turn"]
+            results.append(await a.places.call(args))
+            results.append(await a.places.call(dict(args, t3_kind="")))
+            return {}
+
+        channel = ig.Channel(Mock(), db, dm, "11", "22")
+        model = AsyncMock(return_value="Pottery starts earlier.")
+        a.set_message_handler(model)
+        with patch.object(adapter, "_live_adapter", a), patch.object(ig, "HOME", r.home), patch.object(
+                delegation, "command", return_value=dict(threadId="tid", runId="rid")) as cli:
+            await channel.respond("dm", dict(role="owner", id="m", kind="text", text="Help me choose",
+                                             caption="Unrelated caption"))
+            results.append(await a.places.call(args))
+        self.assertEqual(results, [dict(status=s) for s in ("continued", "already_continued", "stale")])
+        model.assert_not_awaited()
+        cli.assert_called_once()
+        self.assertEqual(cli.call_args.args[:3], ("start", str(delegation.ASSIGNMENTS), "-"))
+        prompt = cli.call_args.kwargs["body"]
+        self.assertIn(brief, prompt)
+        self.assertIn("read-only assignment", prompt)
+        for private in ("Help me choose", "Unrelated caption", args["owner_turn"]):
+            self.assertNotIn(private, prompt)
+        job, turn = r.db.execute("SELECT id,turn FROM work_jobs WHERE state='pending'").fetchone()
+        self.assertEqual(r.hist.get(turn)["text"], f"From Instagram: Help me choose\n\n{brief}")
+        await delegation.return_one(r)
+        if task := a._session_tasks.get(KEY):
+            await asyncio.wait_for(task, timeout=5)
+        await delegation.return_one(r)
+        inspect.assert_called_once_with(job, "tid", "rid", "review")
+        model.assert_awaited_once()
+        self.assertIn("Fictional findings", model.await_args.args[0].text)
+        original, result = r.hist.page("owner", None, 5)[0]
+        self.assertEqual((original["id"], result["reply_to"], result["text"]), (turn, turn, model.return_value))
+        self.assertEqual(r.db.execute("SELECT state,return_session FROM work_jobs").fetchall(), [("answered", None)])
+        channel.client.send_text.assert_not_called()
+
+    async def test_instagram_t3_reserves_only_valid_work_and_never_replays_an_uncertain_start(self):
+        a, r, _ = self._gateway()
+        handoff = a.continue_from_instagram
+        url = "https://example.invalid/classes"
+        with patch.object(delegation, "start", side_effect=TimeoutError) as start:
+            for kind in ("personal", "status", "send", "work_browser"):
+                self.assertEqual((await handoff("m", "Check classes", url, t3_kind=kind))["status"], "invalid")
+            with patch.object(a, "_owner_busy", return_value=True):
+                self.assertEqual(await handoff("m", "Compare", "Details", t3_kind="review"), {"status": "busy"})
+            self.assertEqual(r.hist.seq, 0)
+            start.assert_not_called()
+            result = await handoff("m", f"Check {url}", url, t3_kind="work_browser")
+            self.assertEqual(result["status"], "unconfirmed")
+            self.assertEqual((await handoff("m", "Check", "again"))["status"], "already_continued")
+            self.assertEqual((await handoff("m", "Check", "again", t3_kind="review"))["status"], "already_continued")
+            start.assert_called_once_with(ANY, "work_browser", url, False)
+            self.assertEqual(r.db.execute("SELECT state FROM work_jobs").fetchall(), [("unconfirmed",)])
 
     async def test_owner_result_and_next_message_share_the_live_gateway_route(self):
         a, r, inspect = self._gateway()

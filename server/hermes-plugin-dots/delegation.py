@@ -9,7 +9,7 @@ import secrets
 import subprocess
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -420,9 +420,14 @@ async def work(r, args):
                           browser_action=args.get("browser_action", False))
 
 
-async def dispatch(r, turn, kind, brief, *, sequence=None, update="", continuation=None, browser_action=False):
+async def dispatch(r, turn, kind, brief, *, sequence=None, update="", continuation=None, browser_action=False,
+                   instagram=None):
     from .heartbeat import allowed
     db = r.db
+    if instagram:
+        if kind not in SCOPE or browser_action or sequence is not None or continuation:
+            return {"status": "invalid"}
+        event, words = instagram
     if browser_action and (browser_action is not True or kind not in BROWSERS or sequence is not None or continuation):
         return {"status": "invalid"}
     automatic = sequence is not None and continuation is None
@@ -432,7 +437,9 @@ async def dispatch(r, turn, kind, brief, *, sequence=None, update="", continuati
         return {"status": "invalid"}
     # Her signed-in browser opens only links she supplied, so a page or email cannot steer her accounts.
     if kind == "work_browser" and "://" in brief:
-        if continuation:
+        if instagram:
+            supplied = set(supplied_pages(words))
+        elif continuation:
             supplied = {url for m in continuation[1].values() for url in supplied_pages(m.get("text") or "")}
         else:
             from .clear_main import unquoted
@@ -470,7 +477,13 @@ async def dispatch(r, turn, kind, brief, *, sequence=None, update="", continuati
             return {"status": "stale"}
         session = None
     else:
-        if not r.a.places.private_turn(turn):
+        if instagram:
+            # The DM was verified by the bridge. A phone turn must not be interrupted or impersonated.
+            if r.hist.receipt(event["client_id"]):
+                return {"status": "already_continued"}
+            if _busy(r) or r.a._owner_busy():
+                return {"status": "busy"}
+        elif not r.a.places.private_turn(turn):
             return {"status": "stale"}
         session = r.runner.session_store.peek_session_id(KEY)
         if not session:
@@ -484,16 +497,28 @@ async def dispatch(r, turn, kind, brief, *, sequence=None, update="", continuati
         OR (? AND digest=? AND resumed IS NOT NULL) LIMIT 1""",
                           (turn, digest, now-RETENTION, session, automatic, bool(continuation), digest)).fetchone()
     if existing:
+        if instagram:
+            return work_unconfirmed() if existing[1] == "unconfirmed" else {"status": "already_continued"}
         if automatic or continuation:
             return {"status": "duplicate"}
         if existing[2] != session:
             return {"status": "stale"}
         return {"job": existing[0], "status": existing[1], "instruction": "Use status only. Do not resubmit."}
     job = uuid.uuid4().hex
-    db.execute("""INSERT INTO work_jobs(id,turn,kind,digest,created,state,return_session,resumed)
-                  VALUES (?,?,?,?,?,'unconfirmed',?,?)""", (job, turn, kind, digest, now, session,
-                                                             json.dumps(list(related)) if continuation else None))
-    if not automatic and not continuation:
+    # The DM's reply target and reservation must survive a restart together.
+    with r._transaction() if instagram else nullcontext():
+        if instagram:
+            event = r.hist.add(dict(event, read=True))
+        db.execute("""INSERT INTO work_jobs(id,turn,kind,digest,created,state,return_session,resumed)
+                      VALUES (?,?,?,?,?,'unconfirmed',?,?)""", (job, turn, kind, digest, now, session,
+                                                                 json.dumps(list(related)) if continuation else None))
+    if instagram:
+        await r.a._push(event)
+        if not _current(r, turn, session) or not db.execute(
+                "SELECT 1 FROM work_jobs WHERE id=? AND state='unconfirmed'", (job,)).fetchone():
+            cancel_requested(db, turn)
+            return {"status": "stale"}
+    elif not automatic and not continuation:
         # Reserve before the acknowledgment so overlapping calls cannot start the same work.
         active = False
         try:
@@ -521,6 +546,8 @@ async def dispatch(r, turn, kind, brief, *, sequence=None, update="", continuati
         return {"status": "pending", "job": job}
     if kind in BROWSERS and getattr(r.a, "_live_browser", None):
         r.a._live_browser.start()
+    if instagram:
+        return {"status": "continued"}
     if continuation:
         return {"status": "pending", "job": job}
     r.a._work_handoff = turn

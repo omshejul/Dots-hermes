@@ -25,6 +25,7 @@ Read this before changing Menaka. Each line cost a real failure. Add one when so
 - **Read the chat before sending a backup.** She was already making the recap when ours finished. Sending both would have duplicated it.
 - **A private handoff is not memory.** isolated_reply leaves nothing in her chat. Put what she needs in a skill or guide. Ask the user first when working outside the VPS, as [AGENTS.md](../AGENTS.md#hand-off-outcomes-to-menaka) says.
 - **Moving a request does not widen its permission.** A request carried from Instagram to the app still needs her yes there for messages, spending and account changes. Om’s DM can never start one.
+- **Check where the T3 answer goes.** The project helper reports that a thread finished. For a result in private chat, use the assignment worker with the original request and session. Its return path carries text. Leave file delivery to the app agent. A busy handoff queues nothing.
 
 ## Private data and hosting
 

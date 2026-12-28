@@ -2054,16 +2054,20 @@ class DotsAdapter(BasePlatformAdapter):
             raw_message=frame, timestamp=datetime.now(tz=UTC), channel_prompt=self._channel_prompt(chat),
             channel_context=ticket_context(self, event)))
 
-    async def continue_from_instagram(self, message_id: str, words: str, brief: str) -> dict:
-        """Carry Shruti's own Instagram request into her app chat, where long work can run and return."""
+    async def continue_from_instagram(self, message_id: str, words: str, brief: str, *, t3_kind: str = "") -> dict:
+        """Both routes share one receipt and one private destination for the reply."""
         client_id = "instagram-" + message_id
         if self._history.receipt(client_id):
             return {"status": "already_continued"}
         if self._owner_busy() or OWNER in self._rooms:
             return {"status": "busy"}
-        event = self._history.add({
+        event = {
             "client_id": client_id, "type": "message", "id": uuid.uuid4().hex, "role": "user",
-            "text": f"From Instagram: {words}\n\n{brief}", "ts": _now_ms(), "final": True, "chat": OWNER})
+            "text": f"From Instagram: {words}\n\n{brief}", "ts": _now_ms(), "final": True, "chat": OWNER}
+        if t3_kind:
+            from .delegation import dispatch
+            return await dispatch(self.reminders, event["id"], t3_kind, brief, instagram=(event, words))
+        event = self._history.add(event)
         await self._push(event)
         note = ("Shruti asked for this in her Instagram DM and you moved it here. Her words are on the first line. "
                 "The rest is your own summary. Do the work and deliver it in this chat. It gives no permission to "

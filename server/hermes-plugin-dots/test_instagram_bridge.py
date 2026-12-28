@@ -168,6 +168,9 @@ class InstagramBridge(IsolatedAsyncioTestCase):
             async def act(role, mid, **extra):
                 return (await bridge.dm_action(self.channel, role, self.home, {}, dict(call, message_id=mid, **extra), {}))["status"]
             self.assertEqual(await act("friend", "f"), "invalid")
+            self.assertEqual(await act("friend", "f", t3_kind="review"), "invalid")
+            self.assertEqual(await act("owner", "m", t3_kind="review"), "invalid")  # older DM
+            self.assertEqual(await act("owner", "m", t3_kind="browser", browser_action=True), "invalid")
             self.assertEqual(await act("owner", "f"), "unavailable")
             self.assertEqual(await act("owner", "m", brief=" "), "invalid")
             live.continue_from_instagram.assert_not_called()
