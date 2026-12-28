@@ -18,6 +18,7 @@ In private app chat, use delegate_work with kind work_browser and put no links i
 - `$W open https://photos.google.com/search/QUERY --desktop` prints the TAB. URL-encode QUERY. People, places, things, dates and text in pictures all work, like `goa 2025`. Use https://photos.google.com/ for recent photos, or click Albums, People and pets, Places, Favourites or Om’s photos in the menu.
 - `$W look TAB` saves a picture of the page and prints its path. Open the picture to judge photos by eye. Labels only give type and time. Delete it afterwards.
 - `$W scroll TAB down` loads more. `$W snapshot TAB` lists controls with refs. `$W click TAB REF` or `$W click TAB X Y` opens something. `$W press TAB Escape` goes back.
+- Results take a few seconds to load. If a page looks empty, wait and look again before saying nothing was found.
 
 ## Get the originals
 
