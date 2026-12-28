@@ -3,7 +3,7 @@
 View saved chats in a browser, styled like the Android app (`/`) and Instagram (`/instagram`). It can't send, react or mark anything as read.
 
 ```
-while ! ssh -o ServerAliveInterval=15 -L 8130:localhost:8130 shruti-eu 'python3 -I -B ~/.local/share/menaka-viewer/viewer.py'; do sleep 2 || break; done
+while ! ssh -t -o ServerAliveInterval=15 -L 8130:localhost:8130 shruti-eu 'python3 -I -B ~/.local/share/menaka-viewer/viewer.py'; do sleep 2 || break; done
 ```
 
 Open the link it prints. If the connection drops, it reconnects and the open tab carries on. Ctrl+C closes the viewer. Nothing keeps running on the server and no chats are saved on the computer.

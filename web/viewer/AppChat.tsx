@@ -143,10 +143,12 @@ function Bubble({ row, event, original, jump }: {
 }) {
   const m = row.message;
   const quote = m.replyTo ? quotedText(m) : undefined;
-  const text = quote ? m.text.replace(/^> [^\n]+(?:\n\n|$)/, "") : m.text;
+  const reminder = reminderKind(event);
+  // The quote is already shown above the bubble, and the panel already says Reminder.
+  const text = m.replyTo && original ? m.text.replace(/^(?:> ?[^\n]*\n)+\n/, "") : quote ? m.text.replace(/^> [^\n]+(?:\n\n|$)/, "")
+    : reminder ? m.text.replace(/^Reminder: /, "") : m.text;
   // Without an ID a text bubble has no reaction hint. Files keep theirs for downloads.
   const shown: ChatMessage = { ...m, text, id: m.kind === "text" ? null : m.id };
-  const reminder = reminderKind(event);
   let body;
   if (event.audio_call && m.role === "agent") body = <Call call={event.audio_call} endedAt={m.ts} />;
   else if (reminder) body = (

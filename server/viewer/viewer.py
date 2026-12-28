@@ -213,8 +213,11 @@ def main():
     os.umask(0o077)
 
     def stop_with_ssh():
-        while os.read(0, 4096):
-            pass
+        try:
+            while os.read(0, 4096):
+                pass
+        except OSError:
+            pass  # The terminal went away.
         os._exit(0)
 
     saved = HERE / "key"
