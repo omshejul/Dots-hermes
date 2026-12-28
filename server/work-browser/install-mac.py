@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -53,4 +54,10 @@ with TemporaryDirectory(dir=base) as folder:
 agent.write_bytes(plistlib.dumps(dict(Label=label, RunAtLoad=True, KeepAlive=True,
     WorkingDirectory=str(base), ThrottleInterval=15,
     ProgramArguments=[shutil.which("node"), str(base / "relay.mjs"), host])))
-subprocess.run(["launchctl", "bootstrap", domain, agent], check=True)
+# launchd refuses a new start until the previous helper has fully stopped.
+for attempt in range(10):
+    if subprocess.run(["launchctl", "bootstrap", domain, agent], capture_output=attempt < 9).returncode == 0:
+        break
+    time.sleep(1)
+else:
+    raise SystemExit("The helper did not start. Run launchctl bootstrap again.")
