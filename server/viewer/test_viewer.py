@@ -1,4 +1,5 @@
 import http.client
+import importlib.util
 import json
 from pathlib import Path
 import socket
@@ -6,9 +7,14 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
-VIEWER = Path(__file__).with_name("viewer.py")
+SOURCE = Path(__file__).with_name("viewer.py")
+spec = importlib.util.spec_from_file_location("viewer", SOURCE)
+viewer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(viewer)
 
 
 class ViewerTest(unittest.TestCase):
@@ -16,6 +22,8 @@ class ViewerTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(temp.cleanup)
         self.root = root = Path(temp.name)
+        self.viewer = root / "viewer.py"
+        self.viewer.write_bytes(SOURCE.read_bytes())
         dots = root / "platforms/dots"
         (dots / "files").mkdir(parents=True)
         (dots / "voice").mkdir()
@@ -46,7 +54,6 @@ class ViewerTest(unittest.TestCase):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
-        self.addCleanup(lambda: VIEWER.with_name(f"{self.port}.lock").unlink(missing_ok=True))
         self.before = self.stored()
         self.process = self.start()
         self.key = self.line.strip().partition("?")[2]
@@ -56,7 +63,7 @@ class ViewerTest(unittest.TestCase):
         return {p: p.read_bytes() for p in self.root.rglob("*.db")}
 
     def start(self):
-        process = subprocess.Popen([sys.executable, "-I", "-B", VIEWER, "--home", self.root, "--site", self.root / "site",
+        process = subprocess.Popen([sys.executable, "-I", "-B", self.viewer, "--home", self.root, "--site", self.root / "site",
                                     "--port", str(self.port)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.line = process.stdout.readline()
         return process
@@ -69,6 +76,12 @@ class ViewerTest(unittest.TestCase):
 
     def get(self, path, method="GET", **headers):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        for _ in range(100):  # The link is printed just before the port opens.
+            try:
+                connection.connect()
+                break
+            except OSError:
+                time.sleep(.05)
         connection.request(method, path, headers={"Cookie": "other=1; menaka_viewer=" + self.key, **headers})
         response = connection.getresponse()
         body = response.read()
@@ -100,6 +113,28 @@ class ViewerTest(unittest.TestCase):
         for path in ("/file/four", "/file/old", "/file/none", "/../instagram.db", "/%2e%2e/instagram.db", "/api/instagram/x"):
             self.assertEqual(self.get(path)[0].status, 404, path)
 
+    def test_previews_come_only_from_shared_posts_and_are_kept(self):
+        page = b'<img class="EmbeddedMediaImage" src="https://scontent.cdninstagram.com/a.jpg?x=1&amp;y=2">'
+        db = sqlite3.connect(self.root / "instagram.db")
+        db.executemany("INSERT INTO messages VALUES('owner',?,'in','reel',?,9)", [
+            ("a", "https://www.instagram.com/reel/abcdef/"), ("b", "https://www.instagram.com/p/other1/"),
+            ("c", "https://evil.example/reel/abcdef/")])
+        db.commit()
+        db.close()
+        folder = self.root / "previews"
+        with mock.patch.object(viewer, "fetch", side_effect=[page, b"\xff\xd8\xffpic"]) as fetch:
+            for _ in range(2):
+                self.assertEqual(viewer.preview(self.root, "owner", "a", folder), b"\xff\xd8\xffpic")
+        self.assertEqual([c.args[0] for c in fetch.call_args_list],
+                         ["https://www.instagram.com/reel/abcdef/embed/", "https://scontent.cdninstagram.com/a.jpg?x=1&y=2"])
+        bad = page.replace(b"scontent.cdninstagram.com", b"evil.example")
+        with mock.patch.object(viewer, "fetch", return_value=bad) as fetch:
+            for _ in range(2):
+                self.assertIsNone(viewer.preview(self.root, "owner", "b", folder))
+            self.assertIsNone(viewer.preview(self.root, "owner", "c", folder))
+            self.assertIsNone(viewer.preview(self.root, "friend", "a", folder))
+            self.assertEqual(fetch.call_count, 2)
+
     def test_only_local_reads(self):
         self.assertEqual(self.get("/", Host="evil.example")[0].status, 403)
         self.assertEqual(self.get("/", Host="localhost:8130")[1], b"page")
@@ -116,9 +151,9 @@ class ViewerTest(unittest.TestCase):
     def test_closing_ssh_stops_it_and_hands_over(self):
         second = self.start()
         self.addCleanup(self.close, second)
-        self.assertIn("Already open", self.line)
+        self.assertEqual(self.line.strip().partition("?")[2], self.key)  # An open tab keeps working.
+        self.assertEqual((self.root / "key").stat().st_mode & 0o077, 0)
         self.close(self.process)
-        self.key = second.stdout.readline().strip().partition("?")[2]
         self.assertEqual(self.get("/")[0].status, 200)
 
 

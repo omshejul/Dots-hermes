@@ -248,6 +248,9 @@ h1, h2, p { margin: 0; }
 .from-user:not(.is-last) .ig-bubble { border-bottom-right-radius: 4px; }
 
 .ig-share { width: 280px; max-width: 100%; padding: 12px; border-radius: 18px; background: var(--ink-fill); font-size: 14px; line-height: 19px; }
+.ig-picture { position: relative; display: block; margin: -12px -12px 12px; aspect-ratio: 4 / 5; border-radius: 18px 18px 0 0; overflow: hidden; background: var(--ink-separator); }
+.ig-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ig-picture span { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; filter: drop-shadow(0 1px 6px rgb(0 0 0 / 60%)); }
 .ig-share-title { display: flex; align-items: center; gap: 10px; }
 .ig-share-title > span:last-child { display: grid; min-width: 0; }
 .ig-share-title strong { font-weight: 600; }

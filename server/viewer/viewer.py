@@ -1,14 +1,15 @@
 """Read-only web viewer for saved Menaka chats, reachable only through SSH.
 
 It runs while the SSH command that started it is open, on a localhost port the same command
-forwards. Other accounts on the server can reach that port too, so each start prints a link with a
-new random key and nothing is served without it. See README.md.
+forwards. Other accounts on the server can reach that port too, so nothing is served without the key
+in the printed link. The key is kept so an open tab recovers after a reconnect. See README.md.
 """
 import argparse
 from contextlib import closing
 import fcntl
 import hashlib
 import hmac
+import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -18,6 +19,8 @@ import secrets
 import sqlite3
 import sys
 import threading
+import time
+from urllib import request
 from urllib.parse import parse_qs, unquote, urlsplit
 
 HERE = Path(__file__).resolve().parent
@@ -27,6 +30,11 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
 # Everything else downloads, so a saved HTML or SVG file never runs as this page.
 INLINE = re.compile(r"(?:image/(?:png|jpeg|gif|webp)|audio/[\w.+-]+|video/[\w.+-]+)")
 KINDS = {"text", "reaction", "image", "video", "audio", "reel", "post", "story", "share"}
+POST = re.compile(r"https://(?:www\.)?instagram\.com/(?:[\w.]+/)?(reel|reels|p|tv)/([\w-]{5,64})/?(?:[?#].*)?")
+CDN = re.compile(r"https://(?:[\w-]+\.)+(?:cdninstagram\.com|fbcdn\.net)/[^\s\\]+")
+PREVIEWS = (("embed/", r'class="EmbeddedMediaImage"[^>]+src="([^"]+)"'), ("", r'<meta[^>]+og:image"[^>]+content="([^"]+)"'))
+PREVIEW_LIMIT = 8 * 1024 * 1024
+fetching, missed = threading.Lock(), {}
 CSP = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
        "style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 
@@ -83,6 +91,43 @@ def stored_file(home, ident):
     return None
 
 
+def fetch(url):
+    # A plain client with no cookies or account. Browser names get a page without the preview.
+    with request.urlopen(request.Request(url, headers={"User-Agent": "curl/8.5.0"}), timeout=10) as response:
+        return response.read(PREVIEW_LIMIT + 1)
+
+
+def preview(home, role, ident, folder):
+    """The public preview picture of a post this chat already contains, fetched once and kept."""
+    rows = query(home / "instagram.db", "SELECT url FROM messages WHERE role=? AND id=? AND direction='in'", (role, ident))
+    post = POST.fullmatch(rows[0][0] or "") if rows else None
+    if not post:
+        return None
+    kind, code = post[1].replace("reels", "reel"), post[2]
+    saved = folder / f"{code}.jpg"
+    with fetching:  # One request to Instagram at a time.
+        if saved.is_file():
+            return saved.read_bytes()
+        if time.monotonic() < missed.get(code, 0):
+            return None
+        for suffix, pattern in PREVIEWS:
+            try:
+                page = fetch(f"https://www.instagram.com/{kind}/{code}/{suffix}").decode("utf-8", "replace")
+                found = re.search(pattern, page)
+                url = html.unescape(found[1]) if found else ""
+                picture = fetch(url) if CDN.fullmatch(url) else b""
+            except OSError:
+                continue
+            if picture.startswith(b"\xff\xd8\xff") and len(picture) <= PREVIEW_LIMIT:
+                folder.mkdir(exist_ok=True)
+                part = saved.with_suffix(".part")
+                part.write_bytes(picture)
+                part.replace(saved)
+                return picture
+        missed[code] = time.monotonic() + 600
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 60
@@ -131,6 +176,10 @@ class Handler(BaseHTTPRequestHandler):
                 role = path.removeprefix("/api/instagram/")
                 if role in ("owner", "friend"):
                     return self.json(instagram_page(self.home, role, limit))
+            elif path.startswith("/preview/"):
+                role, _, ident = path.removeprefix("/preview/").partition("/")
+                if picture := preview(self.home, role, ident, HERE / "previews"):
+                    return self.answer(200, picture, "image/jpeg", **{"Cache-Control": "private, max-age=86400"})
             elif path.startswith("/file/"):
                 if found := stored_file(self.home, path.removeprefix("/file/")):
                     file, mime = found
@@ -168,16 +217,21 @@ def main():
             pass
         os._exit(0)
 
+    saved = HERE / "key"
+    if not saved.is_file():
+        saved.write_text(secrets.token_urlsafe(24))
+    Handler.key = saved.read_text()
+    print(f"Open http://localhost:{args.port}/open?{Handler.key}\nPress Ctrl+C here to close the viewer.", flush=True)
+
     threading.Thread(target=stop_with_ssh, daemon=True).start()
     lock = open(HERE / f"{args.port}.lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        print("Already open from another terminal. This one takes over when that closes.", flush=True)
+        print("Already open from another terminal. The link works in both.", flush=True)
         fcntl.flock(lock, fcntl.LOCK_EX)
-    Handler.home, Handler.site, Handler.key = args.home.resolve(), args.site.resolve(), secrets.token_urlsafe(24)
+    Handler.home, Handler.site = args.home.resolve(), args.site.resolve()
     with Server(("127.0.0.1", args.port), Handler) as server:
-        print(f"Open http://localhost:{args.port}/open?{Handler.key}\nPress Ctrl+C here to close the viewer.", flush=True)
         server.serve_forever()
 
 

@@ -37,10 +37,11 @@ export function useSaved<T extends { more: boolean }>(url: string): Saved<T> {
           if (stopped) return;
           seen = response.headers.get("X-Version") ?? "";
           setResult({ data, limit });
-        } else if (response.status !== 204) throw new Error();
-        setError("");
+        }
+        setError(response.ok ? "" : response.status === 403 ? "This tab’s link has expired. Open the link printed by the SSH command."
+          : "Saved chats are unavailable right now. Retrying.");
       } catch {
-        if (!stopped) setError("Can’t reach the server. Check that the SSH command is still running.");
+        if (!stopped) setError("Connection lost. Reconnecting while the SSH command is running.");
       }
       if (!stopped) timer = window.setTimeout(check, REFRESH_MS);
     }

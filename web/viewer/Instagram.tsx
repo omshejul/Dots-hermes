@@ -92,7 +92,7 @@ function Conversation({ person }: { person: typeof PEOPLE[Person] }) {
               ? <div class="ig-reaction" data-id={m.id} tabIndex={-1}>{m.role === "user" ? person.name : "Menaka"} reacted {m.text}</div>
               : <div class={`ig-row from-${m.role}${first ? " is-first" : ""}${last ? " is-last" : ""}`} data-id={m.id} tabIndex={-1} title={formatFull(m.ts)}>
                 {m.role === "agent" && <span class="ig-face">{last && <Portrait size={28} />}</span>}
-                <div class="ig-content"><Share message={m} />{words(m) && <div class="ig-bubble">{linked(words(m))}</div>}</div>
+                <div class="ig-content"><Share message={m} role={person.role} />{words(m) && <div class="ig-bubble">{linked(words(m))}</div>}</div>
               </div>}
           </div>
         ))}
@@ -115,9 +115,10 @@ const web = (url: string) => {
   }
 };
 
-/** Only the link and caption are saved, so a share opens the original instead of showing a missing thumbnail. */
-function Share({ message: { kind, url, caption } }: { message: Message }) {
+/** Media is not saved. The server fetches the post's public preview without an account, and the picture opens the original. */
+function Share({ message: { id, kind, url, caption }, role }: { message: Message; role: string }) {
   const [open, setOpen] = useState(false);
+  const [missing, setMissing] = useState(false);
   if (!url && (kind === "text" || !(kind in LABELS))) return null;
   const link = web(url);
   const instagram = !!link && /(?:^|\.)instagram\.com$/.test(link.hostname);
@@ -125,6 +126,11 @@ function Share({ message: { kind, url, caption } }: { message: Message }) {
   const long = caption.length > 140 || caption.split("\n").length > 3;
   return (
     <div class="ig-share">
+      {link && instagram && !missing && /\/(?:reels?|p|tv)\//.test(link.pathname) &&
+        <a class="ig-picture" href={link.href} target="_blank" rel="noopener noreferrer" aria-label={`Open ${title.toLowerCase()} on Instagram`}>
+          <img src={`/preview/${role}/${encodeURIComponent(id)}`} alt="" loading="lazy" onError={() => setMissing(true)} />
+          {kind !== "post" && <span><Icon name="play" size={26} /></span>}
+        </a>}
       <div class="ig-share-title">
         <span class="ig-share-icon"><Icon name={{ reel: "play", video: "play", audio: "audio", image: "image", post: "image", story: "image" }[kind] ?? "web"} size={18} /></span>
         <span><strong>{title}</strong>{link
