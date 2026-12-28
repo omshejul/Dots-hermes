@@ -19,7 +19,7 @@ type Row = ChatRow | { type: "action"; key: string; event: Event };
 // Bubbles normally act through the live gateway. Here they can only read a saved file.
 const readOnly = {
   async fetchAttachment(id: string) {
-    const response = await fetch("/file/" + encodeURIComponent(id));
+    const response = await fetch("/chats/file/" + encodeURIComponent(id));
     if (!response.ok) throw new Error("Unavailable");
     return response.blob();
   },
@@ -82,7 +82,7 @@ function buildRows(events: Event[]) {
 }
 
 export function AppChat() {
-  const saved = useSaved<{ events: Event[]; more: boolean }>("/api/app");
+  const saved = useSaved<{ events: Event[]; more: boolean }>("/chats/api/app");
   const [theme, setTheme] = useSetting("theme", "device");
   const [color, setColor] = useSetting("color", "sky");
   const dark = useDark(theme);
@@ -172,7 +172,7 @@ function Bubble({ row, event, original, jump }: {
 
 function Photo({ message }: { message: ChatMessage }) {
   const [missing, setMissing] = useState(false);
-  const href = "/file/" + encodeURIComponent(message.id!);
+  const href = "/chats/file/" + encodeURIComponent(message.id!);
   return (
     <div class={`row ${message.role === "user" ? "is-user" : "is-agent"}`}>
       <div class={`attachment is-${message.role}`}>

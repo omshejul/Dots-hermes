@@ -90,28 +90,28 @@ class ViewerTest(unittest.TestCase):
         return response, body
 
     def test_chats_are_separate_paged_and_unchanged(self):
-        page = json.loads(self.get("/api/app?limit=2")[1])
+        page = json.loads(self.get("/chats/api/app?limit=2")[1])
         self.assertEqual(([e["id"] for e in page["events"]], page["more"]), (["three", "four"], True))
-        self.assertEqual([e["id"] for e in json.loads(self.get("/api/app")[1])["events"]], ["one", "two", "three", "four"])
-        owner = json.loads(self.get("/api/instagram/owner")[1])["messages"]
+        self.assertEqual([e["id"] for e in json.loads(self.get("/chats/api/app")[1])["events"]], ["one", "two", "three", "four"])
+        owner = json.loads(self.get("/chats/api/instagram/owner")[1])["messages"]
         self.assertEqual([(m["kind"], m["text"], m["caption"]) for m in owner],
                          [("reel", "look", "A cat\nnaps"), ("text", "reel\nis a word here", ""), ("reaction", "❤️", ""),
                           ("reaction", "😂", "")])
-        self.assertEqual([m["id"] for m in json.loads(self.get("/api/instagram/friend")[1])["messages"]], ["3"])
+        self.assertEqual([m["id"] for m in json.loads(self.get("/chats/api/instagram/friend")[1])["messages"]], ["3"])
         self.assertEqual(self.stored(), self.before)
 
     def test_refresh_only_sends_changes(self):
-        seen = self.get("/api/app")[0].headers["X-Version"]
-        self.assertEqual(self.get("/api/app", **{"X-Seen": seen})[0].status, 204)
+        seen = self.get("/chats/api/app")[0].headers["X-Version"]
+        self.assertEqual(self.get("/chats/api/app", **{"X-Seen": seen})[0].status, 204)
         self.db.execute("""UPDATE events SET data='{"id":"one","text":"edited"}' WHERE seq=1""")
         self.db.commit()
-        self.assertEqual(self.get("/api/app", **{"X-Seen": seen})[0].status, 200)
+        self.assertEqual(self.get("/chats/api/app", **{"X-Seen": seen})[0].status, 200)
 
     def test_files_stay_inside_their_folder(self):
-        response, body = self.get("/file/two")
+        response, body = self.get("/chats/file/two")
         self.assertEqual((response.status, response.headers["Content-Type"], body), (200, "image/png", b"png"))
-        self.assertEqual(self.get("/file/three")[0].headers["Content-Disposition"], "attachment")
-        for path in ("/file/four", "/file/old", "/file/none", "/../instagram.db", "/%2e%2e/instagram.db", "/api/instagram/x"):
+        self.assertEqual(self.get("/chats/file/three")[0].headers["Content-Disposition"], "attachment")
+        for path in ("/chats/file/four", "/chats/file/old", "/chats/file/none", "/../instagram.db", "/%2e%2e/instagram.db", "/chats/api/instagram/x"):
             self.assertEqual(self.get(path)[0].status, 404, path)
 
     def test_previews_come_only_from_shared_posts_and_are_kept(self):
@@ -140,14 +140,16 @@ class ViewerTest(unittest.TestCase):
         self.assertEqual(self.get("/", Host="evil.example")[0].status, 403)
         self.assertEqual(self.get("/", Host="localhost:8130")[1], b"page")
         self.assertEqual(self.get("/instagram", Host="127.0.0.1:8130")[1], b"page")
-        self.assertEqual(self.get("/api/app", "POST")[0].status, 501)
+        self.assertEqual(self.get("/chats/api/app", "POST")[0].status, 501)
 
     def test_needs_the_printed_key(self):
-        for path in ("/", "/api/app", "/file/two", "/open?wrong"):
+        for path in ("/chats/api/app", "/chats/file/two", "/chats/preview/owner/1"):
             self.assertEqual(self.get(path, Cookie="menaka_viewer=wrong")[0].status, 403, path)
+        for path in ("/api/app", "/file/two", "/open?wrong"):  # Never outside the path the cookie covers.
+            self.assertEqual(self.get(path)[0].status, 404, path)
         opened = self.get("/open?" + self.key, Cookie="")[0]
         self.assertEqual((opened.status, opened.headers["Location"]), (303, "/"))
-        self.assertIn("HttpOnly; SameSite=Lax", opened.headers["Set-Cookie"])
+        self.assertIn("Path=/chats/; Max-Age=31536000; HttpOnly; SameSite=Lax", opened.headers["Set-Cookie"])
 
     def test_only_listed_devices(self):
         host = "mini.example.ts.net:8444"
@@ -156,7 +158,24 @@ class ViewerTest(unittest.TestCase):
                                 (dict(Host=host, **{"X-Forwarded-For": "100.64.0.1, 100.64.0.2"}), 403),
                                 (dict(Host=host), 403), (dict(Host="localhost", **{"X-Forwarded-For": "100.64.0.2"}), 403),
                                 (dict(Host=host, Cookie="", **{"X-Forwarded-For": "100.64.0.1"}), 403)):
-            self.assertEqual(self.get("/", **headers)[0].status, status, headers)
+            self.assertEqual(self.get("/chats/api/app", **headers)[0].status, status, headers)
+
+    def test_service_stays_up_quietly_for_listed_devices(self):
+        self.close(self.process)
+        command = [sys.executable, "-I", "-B", self.viewer, "--stay", "--home", self.root, "--site", self.root / "site", "--port", str(self.port)]
+        service = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            phone = {"Host": "mini.example.ts.net:8444", "X-Forwarded-For": "100.64.0.1"}
+            self.assertEqual(self.get("/chats/api/app", **phone)[0].status, 200)
+            self.assertEqual(self.get("/chats/api/app", Host="localhost")[0].status, 403)
+            self.assertIn("; Secure", self.get("/open?" + self.key, **phone)[0].headers["Set-Cookie"])
+            self.assertEqual(subprocess.run(command, capture_output=True, timeout=5).returncode, 1)
+            self.assertIsNone(service.poll())
+        finally:
+            service.terminate()
+            self.assertEqual(service.communicate(timeout=5)[0], b"")
+        (self.root / "devices.json").unlink()
+        self.assertEqual(subprocess.run(command, capture_output=True, timeout=5).returncode, 1)
 
     def test_closing_ssh_stops_it_and_hands_over(self):
         second = self.start()

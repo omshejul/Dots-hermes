@@ -1,0 +1,22 @@
+[Unit]
+Description=Menaka private chat viewer
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/menaka-viewer-eu
+ExecStart=/usr/bin/python3 -I -B %h/.local/share/menaka-viewer-eu/viewer.py --stay --port 8132
+Restart=on-failure
+RestartSec=5
+UMask=0077
+StandardInput=null
+StandardOutput=null
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%h/.local/share/menaka-viewer-eu
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+TasksMax=64
+
+[Install]
+WantedBy=default.target

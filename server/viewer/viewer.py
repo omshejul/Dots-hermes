@@ -1,8 +1,8 @@
 """Read-only web viewer for saved Menaka chats, reachable only through SSH.
 
-It runs while the SSH command that started it is open, on a localhost port the same command
-forwards. Other accounts on the server can reach that port too, so nothing is served without the key
-in the printed link. The key is kept so an open tab recovers after a reconnect. See README.md.
+With --stay it is a service shared by Tailscale with the devices in devices.json. Otherwise it runs
+while the SSH command that started it is open, on a localhost port the same command forwards. Other
+accounts on the server can reach either port, so no chat is served without the key. See README.md.
 """
 import argparse
 from contextlib import closing
@@ -132,7 +132,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 60
     home = site = key = None
-    remote, devices = "", {}
+    remote, devices, stay = "", {}, False
 
     def log_message(self, *_):
         pass
@@ -162,7 +162,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.remote and host == self.remote:
             return self.headers.get_all("X-Forwarded-For", []) in [[ip] for ip in self.devices]
         # Another website could otherwise point its own name at the forwarded port.
-        return bool(LOCAL.fullmatch(host)) and "X-Forwarded-For" not in self.headers
+        return not self.stay and bool(LOCAL.fullmatch(host)) and "X-Forwarded-For" not in self.headers
 
     def do_GET(self):
         if not self.allowed():
@@ -170,13 +170,18 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         path = unquote(url.path)
         if path == "/open" and self.known(url.query):
-            return self.answer(303, Location="/", **{"Set-Cookie": f"menaka_viewer={self.key}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"})
-        # Card frames have no origin, so they load this one public script without the cookie.
+            # Browsers send cookies to every port on a host. This path keeps the key away from the other sites there.
+            secure = "; Secure" if self.stay else ""
+            return self.answer(303, Location="/", **{
+                "Set-Cookie": f"menaka_viewer={self.key}; Path=/chats/; Max-Age=31536000; HttpOnly; SameSite=Lax{secure}"})
+        # Card frames have no origin and load this script. The pages themselves hold no chats.
         frame = path == "/menaka-preview.js"
-        if not frame and not any(self.known(part.strip().removeprefix("menaka_viewer=")) for part in (self.headers.get("Cookie") or "").split(";")):
-            return self.answer(403, b"Open the link printed by the SSH command")
+        private = path.startswith("/chats/")
+        if private and not any(self.known(part.strip().removeprefix("menaka_viewer=")) for part in (self.headers.get("Cookie") or "").split(";")):
+            return self.answer(403, b"Open your private link again")
+        path = path.removeprefix("/chats") if private else path
         try:
-            if path.startswith("/api/"):
+            if private and path.startswith("/api/"):
                 args = parse_qs(url.query)
                 limit = min(max(int(args.get("limit", ["200"])[0]), 1), 1_000_000)
                 if path == "/api/app":
@@ -184,18 +189,18 @@ class Handler(BaseHTTPRequestHandler):
                 role = path.removeprefix("/api/instagram/")
                 if role in ("owner", "friend"):
                     return self.json(instagram_page(self.home, role, limit))
-            elif path.startswith("/preview/"):
+            elif private and path.startswith("/preview/"):
                 role, _, ident = path.removeprefix("/preview/").partition("/")
                 if picture := preview(self.home, role, ident, HERE / "previews"):
                     return self.answer(200, picture, "image/jpeg", **{"Cache-Control": "private, max-age=86400"})
-            elif path.startswith("/file/"):
+            elif private and path.startswith("/file/"):
                 if found := stored_file(self.home, path.removeprefix("/file/")):
                     file, mime = found
                     if INLINE.fullmatch(mime):
                         return self.answer(200, file.read_bytes(), mime)
                     return self.answer(200, file.read_bytes(), "application/octet-stream",
                                        **{"Content-Disposition": "attachment"})
-            else:
+            elif not private and path != "/open":
                 file = self.site / ("index.html" if path in ("/", "/instagram") else path.lstrip("/"))
                 if file.suffix in TYPES and file.is_file() and file.resolve().is_relative_to(self.site):
                     return self.answer(200, file.read_bytes(), TYPES[file.suffix],
@@ -217,6 +222,7 @@ def main():
     parser.add_argument("--home", type=Path, default=Path.home() / ".hermes")
     parser.add_argument("--site", type=Path, default=HERE / "site")
     parser.add_argument("--port", type=int, default=8130)
+    parser.add_argument("--stay", action="store_true", help="run as a service for the devices in devices.json")
     args = parser.parse_args()
     os.umask(0o077)
 
@@ -232,18 +238,25 @@ def main():
     if not saved.is_file():
         saved.write_text(secrets.token_urlsafe(24))
     Handler.key = saved.read_text()
-    print(f"Open http://localhost:{args.port}/open?{Handler.key}\nPress Ctrl+C here to close the viewer.", flush=True)
+    if not args.stay:
+        print(f"Open http://localhost:{args.port}/open?{Handler.key}\nPress Ctrl+C here to close the viewer.", flush=True)
 
     settings = HERE / "devices.json"
     if settings.is_file():
         settings = json.loads(settings.read_text())
         Handler.remote, Handler.devices = settings["host"], settings["devices"]
+    Handler.stay = args.stay
+    if args.stay and not (Handler.remote and Handler.devices):
+        sys.exit("devices.json is missing")
 
-    threading.Thread(target=stop_with_ssh, daemon=True).start()
+    if not args.stay:
+        threading.Thread(target=stop_with_ssh, daemon=True).start()
     lock = open(HERE / f"{args.port}.lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
+        if args.stay:
+            sys.exit("Already running")
         print("Already open from another terminal. The link works in both.", flush=True)
         fcntl.flock(lock, fcntl.LOCK_EX)
     Handler.home, Handler.site = args.home.resolve(), args.site.resolve()

@@ -51,7 +51,7 @@ function summary(m: Message) {
 
 function Preview({ id, current }: { id: Person; current: boolean }) {
   const { name, role } = PEOPLE[id];
-  const { data, error } = useSaved<Page>(`/api/instagram/${role}`);
+  const { data, error } = useSaved<Page>(`/chats/api/instagram/${role}`);
   const last = data?.messages.at(-1);
   return (
     <a class="ig-preview" href={"#" + id} aria-current={current ? "true" : undefined}>
@@ -65,7 +65,7 @@ function Preview({ id, current }: { id: Person; current: boolean }) {
 const HOUR = 3_600_000;
 
 function Conversation({ person }: { person: typeof PEOPLE[Person] }) {
-  const saved = useSaved<Page>(`/api/instagram/${person.role}`);
+  const saved = useSaved<Page>(`/chats/api/instagram/${person.role}`);
   const [searching, setSearching] = useState(false);
   const [target, setTarget] = useState<string | null>(null);
   const messages = saved.data?.messages ?? [];
@@ -128,7 +128,7 @@ function Share({ message: { id, kind, url, caption }, role }: { message: Message
     <div class="ig-share">
       {link && instagram && !missing && /\/(?:reels?|p|tv)\//.test(link.pathname) &&
         <a class="ig-picture" href={link.href} target="_blank" rel="noopener noreferrer" aria-label={`Open ${title.toLowerCase()} on Instagram`}>
-          <img src={`/preview/${role}/${encodeURIComponent(id)}`} alt="" loading="lazy" onError={() => setMissing(true)} />
+          <img src={`/chats/preview/${role}/${encodeURIComponent(id)}`} alt="" loading="lazy" onError={() => setMissing(true)} />
           {kind !== "post" && <span><Icon name="play" size={26} /></span>}
         </a>}
       <div class="ig-share-title">
