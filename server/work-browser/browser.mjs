@@ -204,7 +204,7 @@ export async function dispatch(method, path, body) {
     return {tabs: [...owned.values()].filter(e => e.ready && e.job && e.page.url().startsWith('https://'))
       .map(e => ({id: e.id, job: e.job, work: !e.guest, ...e.live.status()}))}
   }
-  const match = path.match(/^\/tabs\/((?:v_)?[a-f0-9-]{36})\/(snapshot|text|action|close|live|viewport|status)$/)
+  const match = path.match(/^\/tabs\/((?:v_)?[a-f0-9-]{36})\/(snapshot|text|look|scroll|action|close|live|viewport|status)$/)
   const entry = match && owned.get(match[1])
   requireThat(entry?.ready, 404)
   const op = match[2]
@@ -236,6 +236,22 @@ async function agent(entry, op, method, body) {
     entry.refs = new Set(snapshot.nodes.map(n => n.ref))
     return snapshot
   }
+  if (method === 'GET' && op === 'look') {
+    // The reply is one line of at most 256 KB, so lower the quality until it fits.
+    for (const quality of [70, 45, 25, 10]) {
+      const jpeg = (await page.screenshot({ type: 'jpeg', quality, scale: 'css' })).toString('base64')
+      if (jpeg.length < 240_000) return { jpeg }
+    }
+    requireThat(false, 413)
+  }
+  if (method === 'POST' && op === 'scroll') {
+    requireThat(['down', 'up'].includes(body.to))
+    const { width, height } = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+    await page.mouse.move(width / 2, height / 2)
+    await page.mouse.wheel(0, (body.to === 'down' ? 0.8 : -0.8) * height)
+    await page.waitForTimeout(1200)
+    return {}
+  }
   requireThat(method === 'POST' && op === 'action' && typeof body.ref === 'string'
     && entry.refs?.has(body.ref))
   const item = page.locator('aria-ref=' + body.ref)
@@ -246,7 +262,7 @@ async function agent(entry, op, method, body) {
 
 export async function performAction(item, body) {
   if (body.kind === 'click') return item.click()
-  requireThat(['fill', 'select'].includes(body.kind) && typeof body.text === 'string' && body.text.length <= 500)
+  requireThat(['fill', 'search', 'select'].includes(body.kind) && typeof body.text === 'string' && body.text.length <= 500)
   requireThat(await item.evaluate((el, kind) => {
     const hint = [el.autocomplete, el.id, el.name, el.placeholder, el.getAttribute('aria-label')].join(' ')
     if (/password|username|one-time-code|cc-|otp\b|cvv|cvc|passcode|verification code|card number/i.test(hint)) return false
@@ -256,6 +272,7 @@ export async function performAction(item, body) {
   }, body.kind))
   if (body.kind === 'select') return item.selectOption({label: body.text})
   await item.fill(body.text)
+  if (body.kind === 'search') await item.press('Enter')
 }
 
 export async function expire() {

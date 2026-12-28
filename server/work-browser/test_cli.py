@@ -53,6 +53,16 @@ class WorkBrowserTests(unittest.TestCase):
                 call("GET", "/tabs/v_test/status")
             ])
 
+    def test_search_scroll_and_look(self):
+        self.call(["search", "t", "e3", "beach"], "/tabs/t/action", {"kind": "search", "ref": "e3", "text": "beach"})
+        self.call(["scroll", "t", "down"], "/tabs/t/scroll", {"to": "down"})
+        with patch.object(Connection, "request") as send, self.assertRaises(SystemExit):
+            cli["main"](["scroll", "t", "left"])
+        send.assert_not_called()
+        picture = Path(self.call(["look", "t"], "/tabs/t/look", response={"jpeg": "/9j/"}))
+        self.addCleanup(picture.unlink)
+        self.assertEqual((picture.read_bytes(), picture.stat().st_mode & 0o777), (b"\xff\xd8\xff", 0o600))
+
     def test_guest_socket_follows_tab_after_open(self):
         with patch("socket.socket") as socket, patch.object(Connection, "getresponse") as receive:
             receive.return_value.status = 200

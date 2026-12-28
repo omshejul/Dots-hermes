@@ -1,16 +1,18 @@
 #!/usr/bin/python3 -I
 """Operate one page of the Mac or VPS browser without direct browser access."""
+import base64
 from http.client import HTTPConnection, HTTPException
 import json
 from pathlib import Path
 import re
 import socket
 import sys
+import tempfile
 import time
 from urllib.parse import urlsplit
 
 USAGE = ("Usage: menaka-work open|public-open|vps-open https://... [--job JOB] [--desktop] | snapshot TAB | text TAB | "
-         "click TAB REF | fill TAB REF 'nonsecret text' | select TAB REF 'option label' | desktop TAB | mobile TAB | close TAB")
+         "click TAB REF | fill TAB REF 'nonsecret text' | search TAB REF 'nonsecret text' | scroll TAB down|up | look TAB | select TAB REF 'option label' | desktop TAB | mobile TAB | close TAB")
 SOCKET = Path.home() / ".config/menaka-work/browser.sock"
 TAB = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 
@@ -89,15 +91,24 @@ def main(args):
     elif cmd == "text" and not extra:
         data = request(path + "text?mode=raw&maxChars=8000")
         result = data["text"]
+    elif cmd == "look" and not extra:
+        # A private picture of the visible page. The caller deletes it after viewing.
+        data = base64.b64decode(request(path + "look")["jpeg"], validate=True)
+        with tempfile.NamedTemporaryFile(prefix="menaka-look-", suffix=".jpg", delete=False) as out:
+            out.write(data)
+        return out.name
+    elif cmd == "scroll" and extra in (["down"], ["up"]):
+        request(path + "scroll", {"to": extra[0]})
+        return "OK"
     elif cmd in ("desktop", "mobile") and not extra:
         request(path + "viewport", {"desktop": cmd == "desktop"})
         return "OK"
     elif cmd == "close" and not extra:
         request(path + "close", {})
         return "OK"
-    elif len(extra) == {"click": 1, "fill": 2, "select": 2}.get(cmd) and re.fullmatch(r"e[0-9]+", extra[0]):
+    elif len(extra) == {"click": 1, "fill": 2, "search": 2, "select": 2}.get(cmd) and re.fullmatch(r"e[0-9]+", extra[0]):
         payload = {"kind": cmd, "ref": extra[0]}
-        if cmd in ("fill", "select"):
+        if cmd in ("fill", "search", "select"):
             payload["text"] = extra[1]
         request(path + "action", payload)
         return "OK"

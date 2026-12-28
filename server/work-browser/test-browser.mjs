@@ -47,10 +47,12 @@ test('synthetic form: fill, choose, submit once, and refuse sensitive controls',
       await act('Qty', 'fill', '2')
       await act('Color', 'select', 'Blue')
       await act('Save', 'click')
+      await act('Qty', 'search', '3')
       assert.deepEqual(await page.evaluate(() => [window.count, ...Array.from(document.forms[0].elements, el => el.value)]),
-        [1, 'Sample', '2', 'Blue', ''])
+        [2, 'Sample', '3', 'Blue', ''])
       for (const item of await page.locator('body > input').all()) {
         await assert.rejects(performAction(item, {kind:'fill', text:'sample'}), {status:403})
+        await assert.rejects(performAction(item, {kind:'search', text:'sample'}), {status:403})
       }
     } finally { await browser.close() }
   })
