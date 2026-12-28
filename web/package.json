@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "build:viewer": "tsc --noEmit -p viewer && vite build -c vite.viewer.config.ts",
     "typecheck": "tsc --noEmit",
     "sync-dots": "node scripts/sync-dots.mjs",
     "test:rich": "node --test --test-concurrency=1 tests/rich.test.mjs"

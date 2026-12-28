@@ -1,0 +1,188 @@
+"""Read-only web viewer for saved Menaka chats, reachable only through SSH.
+
+It runs while the SSH command that started it is open, on a localhost port the same command
+forwards. Other accounts on the server can reach that port too, so each start prints a link with a
+new random key and nothing is served without it. See README.md.
+"""
+import argparse
+from contextlib import closing
+import fcntl
+import hashlib
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import sys
+import threading
+from urllib.parse import parse_qs, unquote, urlsplit
+
+HERE = Path(__file__).resolve().parent
+LOCAL = re.compile(r"(?:localhost|127\.0\.0\.1)(?::\d{1,5})?")
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".png": "image/png", ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf"}
+# Everything else downloads, so a saved HTML or SVG file never runs as this page.
+INLINE = re.compile(r"(?:image/(?:png|jpeg|gif|webp)|audio/[\w.+-]+|video/[\w.+-]+)")
+KINDS = {"text", "reaction", "image", "video", "audio", "reel", "post", "story", "share"}
+CSP = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
+       "style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+
+
+def query(path, sql, args=()):
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        db.execute("PRAGMA query_only=ON")
+        return db.execute(sql, args).fetchall()
+
+
+def newest(rows, limit):
+    return rows[:limit][::-1], len(rows) > limit
+
+
+def app_page(home, limit):
+    rows, more = newest(query(home / "platforms/dots/history.db",
+                              "SELECT data FROM events WHERE chat='owner' ORDER BY seq DESC LIMIT ?", (limit + 1,)), limit)
+    return {"events": [json.loads(data) for data, in rows], "more": more}
+
+
+def instagram_message(row):
+    """Split what instagram_bridge.save_incoming joined: kind, then words or emoji, then the caption."""
+    ident, direction, text, url, ts = row
+    text = text or ""
+    message = dict(id=ident, role="user" if direction == "in" else "agent", ts=ts * 1000, kind="text", text=text,
+                   caption="", url=url or "")
+    if direction == "in":
+        body, _, message["caption"] = text.partition("\nCaption: ")
+        kind, _, rest = body.partition("\n")
+        if kind in KINDS:
+            message.update(kind=kind, text=rest)
+    elif ident.startswith("reaction-"):
+        message["kind"] = "reaction"
+    return message
+
+
+def instagram_page(home, role, limit):
+    rows, more = newest(query(home / "instagram.db", """SELECT id,direction,text,url,ts FROM messages
+        WHERE role=? AND direction IN ('in','out') ORDER BY ts DESC, rowid DESC LIMIT ?""", (role, limit + 1)), limit)
+    return {"messages": [instagram_message(row) for row in rows], "more": more}
+
+
+def stored_file(home, ident):
+    """The attachment behind one owner message, confined to the plugin's two folders."""
+    rows = query(home / "platforms/dots/history.db",
+                 "SELECT data FROM events WHERE id=? AND chat='owner' ORDER BY seq DESC LIMIT 1", (ident,))
+    event = json.loads(rows[0][0]) if rows else {}
+    for key, name in (("audio", "voice"), ("file", "files")):
+        if event.get(key):
+            folder = home / "platforms/dots" / name
+            path = folder / str(event[key])
+            if path.parent == folder and path.is_file() and not path.is_symlink():
+                return path, str(event.get("mime") or "")
+    return None
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 60
+    home = site = key = None
+
+    def log_message(self, *_):
+        pass
+
+    def answer(self, status, body=b"", kind="text/plain; charset=utf-8", **headers):
+        self.send_response(status)
+        for name, value in {"Content-Type": kind, "Content-Length": str(len(body)), "Content-Security-Policy": CSP,
+                            "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
+                            "Cross-Origin-Resource-Policy": "same-origin", **headers}.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def json(self, value):
+        body = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+        tag = hashlib.sha256(body).hexdigest()[:32]
+        if self.headers.get("X-Seen") == tag:
+            return self.answer(204)
+        self.answer(200, body, "application/json", **{"X-Version": tag})
+
+    def known(self, value):
+        return hmac.compare_digest(value.encode(), self.key.encode())
+
+    def do_GET(self):
+        # Another website could otherwise point its own name at the forwarded port.
+        if not LOCAL.fullmatch(self.headers.get("Host") or ""):
+            return self.answer(403, b"Open this through localhost")
+        url = urlsplit(self.path)
+        path = unquote(url.path)
+        if path == "/open" and self.known(url.query):
+            return self.answer(303, Location="/", **{"Set-Cookie": f"menaka_viewer={self.key}; Path=/; HttpOnly; SameSite=Strict"})
+        # Card frames have no origin, so they load this one public script without the cookie.
+        frame = path == "/menaka-preview.js"
+        if not frame and not any(self.known(part.strip().removeprefix("menaka_viewer=")) for part in (self.headers.get("Cookie") or "").split(";")):
+            return self.answer(403, b"Open the link printed by the SSH command")
+        try:
+            if path.startswith("/api/"):
+                args = parse_qs(url.query)
+                limit = min(max(int(args.get("limit", ["200"])[0]), 1), 1_000_000)
+                if path == "/api/app":
+                    return self.json(app_page(self.home, limit))
+                role = path.removeprefix("/api/instagram/")
+                if role in ("owner", "friend"):
+                    return self.json(instagram_page(self.home, role, limit))
+            elif path.startswith("/file/"):
+                if found := stored_file(self.home, path.removeprefix("/file/")):
+                    file, mime = found
+                    if INLINE.fullmatch(mime):
+                        return self.answer(200, file.read_bytes(), mime)
+                    return self.answer(200, file.read_bytes(), "application/octet-stream",
+                                       **{"Content-Disposition": "attachment"})
+            else:
+                file = self.site / ("index.html" if path in ("/", "/instagram") else path.lstrip("/"))
+                if file.suffix in TYPES and file.is_file() and file.resolve().is_relative_to(self.site):
+                    return self.answer(200, file.read_bytes(), TYPES[file.suffix],
+                                       **{"Cross-Origin-Resource-Policy": "cross-origin" if frame else "same-origin"})
+        except (sqlite3.Error, OSError):
+            return self.answer(503, b"Saved chats are unavailable right now")
+        except ValueError:
+            return self.answer(400, b"Bad request")
+        self.answer(404, b"Not found")
+
+
+class Server(ThreadingHTTPServer):
+    def handle_error(self, *_):
+        pass  # A closed tab drops its connection mid-reply.
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--home", type=Path, default=Path.home() / ".hermes")
+    parser.add_argument("--site", type=Path, default=HERE / "site")
+    parser.add_argument("--port", type=int, default=8130)
+    args = parser.parse_args()
+    os.umask(0o077)
+
+    def stop_with_ssh():
+        while os.read(0, 4096):
+            pass
+        os._exit(0)
+
+    threading.Thread(target=stop_with_ssh, daemon=True).start()
+    lock = open(HERE / f"{args.port}.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("Already open from another terminal. This one takes over when that closes.", flush=True)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    Handler.home, Handler.site, Handler.key = args.home.resolve(), args.site.resolve(), secrets.token_urlsafe(24)
+    with Server(("127.0.0.1", args.port), Handler) as server:
+        print(f"Open http://localhost:{args.port}/open?{Handler.key}\nPress Ctrl+C here to close the viewer.", flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)
