@@ -11,3 +11,5 @@ Use tasks add @default --title ... --notes ... and --due YYYY-MM-DD for requeste
 Before scheduling, check calendar events primary --from ... --to ... --all-pages. Use calendar create primary --summary ... --from ... --to ... --visibility=private --send-updates=none --no-reminders. Default to 30 minutes in IST (+05:30) unless specified. For all-day events use --all-day with exclusive end. Verify with calendar get primary ID.
 
 Check returned IDs, names and times. If a write times out, read back before retrying. Report partial success clearly. Never invite others or delete data without permission. For sending mail, sending files and sharing from Drive follow messaging.md. Download a Drive file with drive download FILE_ID --out PATH.
+
+For anything in her Google Photos, use the google-photos skill at ~/Work/menaka/server/skills/google-photos/SKILL.md.

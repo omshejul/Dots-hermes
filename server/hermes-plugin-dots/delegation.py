@@ -72,7 +72,9 @@ Start mobile. If the page is still loading, wait briefly. If the layout hides co
 (mobile TAB switches back). In either case, take a fresh snapshot and retry the read once.
 Use only that browser CLI and its returned TAB. snapshot TAB lists controls,
 click TAB REF activates a control, text TAB reads visible results, fill TAB REF TEXT enters
-non-sensitive text and select TAB REF LABEL chooses an option. On reads only navigate, search
+non-sensitive text and select TAB REF LABEL chooses an option. look TAB saves a picture of the
+page to view and then delete. press TAB KEY sends keys such as Enter or Escape, scroll TAB down
+loads more and click TAB X Y clicks a point in the picture. On reads only navigate, search
 and filter without saving changes. Never type in a message box or enter secrets or verification codes.
 Refresh refs after navigation. Respect takeover: let the owner finish, then read the page again
 before continuing or closing. Never repeat an interrupted action blindly.
@@ -107,6 +109,8 @@ from live observations. Include useful links and phone numbers.""",
     "work_browser": """For the requested account task use only the Mac mini's existing work session.
 Run ~/.local/bin/menaka-work open https://… --job {job} on the requested service's verified domain.
 """ + LIVE_TAB + """
+For Google Photos, follow ~/Work/menaka/server/skills/google-photos/SKILL.md. It also allows the gog photo
+picker and returning saved file paths.
 Only if the owner explicitly requested a chat lookup, search this site's chats for the requested
 topic and open only matching threads.
 Filter private output locally to the requested section. Keep it off other browsers and external searches.
