@@ -80,6 +80,9 @@ def attachments(message):
         if not isinstance(item, dict):
             continue
         media = kind(item.get("type")) if item.get("type") else fallback
+        # The inbox API labels a sent photo IMAGES but uses the integer 2 on the attachment.
+        if content == "IMAGES" and message.get("kind") == "image" and item.get("type") == 2:
+            media = "image"
         url = item.get("url") if photo_url(item.get("url")) else ""
         preview = item.get("preview_url") if media in ("image", "video") and photo_url(item.get("preview_url")) else ""
         if media and (url or preview):

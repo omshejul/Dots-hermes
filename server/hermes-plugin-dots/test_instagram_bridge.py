@@ -216,6 +216,15 @@ class InstagramBridge(IsolatedAsyncioTestCase):
             fetched = await read()
             self.assertEqual(Path(fetched["local_images"][0]).read_bytes(), b"saved")
             fetch.assert_called_once()
+            # A stored outgoing photo uses a different type from a realtime attachment.
+            fetch.reset_mock()
+            photo = dict(type="IMAGES", kind="image", attachments=[dict(type=2, url="https://media.fbcdn.net/card")])
+            for change in (dict(type="MEDIA"), dict(kind="other"), dict(view_mode="once"), dict(is_from_me=False)):
+                self.assertEqual((await read(**{**photo, **change}))["status"], "unavailable")
+            fetch.assert_not_called()
+            self.assertEqual((await read(**photo))["status"], "ready")
+            fetch.assert_called_once()
+            self.assertEqual(fetch.call_args.args[2][0]["kind"], "image")
 
     async def test_unsupported_later_attachment_prevents_false_caption_and_replay(self):
         from PIL import Image

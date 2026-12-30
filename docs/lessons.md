@@ -22,6 +22,7 @@ Read this before changing Menaka. Each line cost a real failure. Add one when so
 ## Conversations and delivery
 
 - **Test the whole reply route.** A T3 instruction has no Instagram message to quote or mark read. Hermes drops the reply anchor for internal events. Bind the local future with reply_anchor_override and strip the internal ID before sending to Instagram, including delayed results. Exercise the real Hermes handler in test_agent_relay.
+- **Check old photos against the inbox format.** The inbox can return an IMAGES message with numeric attachment type 2. A realtime fixture with type IMAGE missed this. Test retrieval by exact outgoing ID without relying on a cached file.
 
 - **Distinguish a new DM from a pending result.** Fresh requests use the sender’s words from the active turn. The bridge resumes queued app requests and checks running T3 jobs after reconnect. It never replays an uncertain send.
 - **Read the chat before sending a backup.** She was already making the recap when ours finished. Sending both would have duplicated it.
