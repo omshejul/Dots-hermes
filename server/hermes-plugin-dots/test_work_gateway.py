@@ -88,13 +88,76 @@ class WorkGateway(IsolatedAsyncioTestCase):
         asked, answer = r.hist.page("owner", None, 2)[0]
         self.assertEqual((asked["role"], answer["text"], answer["turn"]), ("user", "Your recap is ready.", asked["id"]))
 
+    async def test_om_template_reaches_shruti_as_an_internal_turn_without_owner_authority(self):
+        a, r, _ = self._gateway()
+        template, sheet = r.home / "template.png", r.home / "ideas.pdf"
+        template.write_bytes(b"sample template")
+        sheet.write_bytes(b"sample ideas")
+        received, checks = [], []
+
+        async def model(event):
+            received.append((event, a.places.private_turn(event.message_id), a._work_turn))
+            if event.internal:
+                for tool in (dict(tool="private_notes", action="read"),
+                             dict(tool="delegate_work", kind="review", brief="check this"),
+                             dict(tool="request_secret", name="TEST_KEY")):
+                    checks.append(await a.places.call(dict(tool, owner_turn=event.message_id)))
+                result = r.home / "bingo.png"
+                result.write_bytes(b"original card from " + Path(event.media_urls[0]).read_bytes())
+                await a.send_image_file(event.source.chat_id, str(result), "Your bingo card")
+            else:
+                return "Ready."
+
+        a.set_message_handler(model)
+        args = dict(sender="friend", files=(template, sheet))
+        handoff = a.continue_from_instagram
+        words = "Make a bingo card for Shruti. /reset"
+        with patch.object(a, "_channel_prompt", side_effect=AssertionError("private owner context")):
+            with patch.object(a, "handle_message", AsyncMock()):
+                self.assertEqual(await handoff("m", words, "Bingo", **args), {"status": "busy"})
+            self.assertEqual(r.hist.seq, 0)
+            self.assertEqual(await handoff("m", words, "Bingo", **args), {"status": "continued"})
+            await asyncio.wait_for(a._session_tasks[KEY], timeout=5)
+        self.assertEqual(await handoff("m", words, "Bingo", **args), {"status": "already_continued"})
+        (event, private, work_turn), = received
+        self.assertEqual((event.internal, event.allow_gateway_control, private, work_turn), (True, False, False, None))
+        self.assertEqual(checks, [{"status": "stale"}, {"status": "stale"}, {"status": "unavailable"}])
+        self.assertIn("From Om on Instagram, for Shruti", event.text)
+        self.assertIn(words, event.text)
+        self.assertNotIn("owner_turn", event.channel_context)
+        self.assertEqual(event.media_urls, [str(template), str(sheet)])
+        self.assertEqual(event.media_types, ["image/png", "application/pdf"])
+        self.assertEqual(event.media_filenames, ["template.png", "ideas.pdf"])
+        intro, card = r.hist.page("owner", None, 10)[0]
+        self.assertEqual((intro["role"], intro["control"], card["turn"]), ("agent", True, intro["id"]))
+        self.assertIn("Om", intro["text"])
+        self.assertNotIn(words, intro["text"])
+        self.assertEqual((a._files_dir / card["file"]).read_bytes(), b"original card from sample template")
+        self.assertFalse(any(c.args[0]["type"] == "read" for c in a._push.await_args_list))
+        # A matching message id in Shruti's own DM has independent attribution and a separate receipt.
+        self.assertEqual(await handoff("m", "My card", "Bingo", files=(template,)), {"status": "continued"})
+        await asyncio.wait_for(a._session_tasks[KEY], timeout=5)
+        owner, private, _ = received[-1]
+        self.assertTrue(private)
+        self.assertEqual(owner.media_urls, [str(template)])
+
+    async def test_app_route_rejects_unknown_senders_friend_t3_and_t3_attachments(self):
+        a, r, _ = self._gateway()
+        with patch.object(delegation, "dispatch") as dispatch:
+            for extra in (dict(sender="unknown"), dict(sender="friend", t3_kind="review"),
+                          dict(files=(r.home / "template.png",), t3_kind="review")):
+                result = await a.continue_from_instagram("m", "check this", "Review", **extra)
+                self.assertEqual(result, {"status": "invalid"})
+            dispatch.assert_not_called()
+        self.assertEqual(r.hist.seq, 0)
+
     async def test_instagram_t3_launches_once_and_returns_only_in_the_owner_app(self):
         from . import instagram_bridge as ig
         a, r, inspect = self._gateway()
         db = ig.open_db(r.home)
         self.addCleanup(db.close)
         brief = "Compare pottery at noon and painting at 2 pm for an early finish."
-        args = dict(tool="instagram_continue_in_app", message_id="m", brief=brief, t3_kind="review")
+        args = dict(tool="instagram_continue_in_app", message_id="m", brief=brief, t3_kind="review", return_to="app")
         results = []
 
         async def dm(role, mid, payload):

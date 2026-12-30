@@ -442,3 +442,83 @@ class InstagramMedia(TestCase):
             self.assertFalse(media._stream(cdn, "video", 0, 4))
             probe.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [])
+
+
+class InstagramReplyMedia(TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+
+    def prepare(self, *names):
+        output = Path(self.enterContext(TemporaryDirectory(dir=self.root)))
+        return media.prepare_reply(self.root, dict(files=list(names)), output)
+
+    def test_text_chunks_preserve_unicode_and_breaks(self):
+        text = ("A quick note.\n" + "🧑🏽‍💻" * 70) * 6
+        chunks = list(media.text_parts(text))
+        self.assertEqual("".join(chunks), text)
+        self.assertTrue(all(len(chunk.encode("utf-16-le")) <= 2000 for chunk in chunks))
+        with self.assertRaises(ValueError):
+            list(media.text_parts("x" * (media.TEXT_REPLY_LIMIT + 1)))
+
+    def test_forbid_outside_links_and_nonregular_files(self):
+        (self.root / "note.txt").write_text("file")
+        (self.root / "link.txt").symlink_to(self.root / "note.txt")
+        (self.root / "dir").symlink_to(self.root)
+        (self.root / "copy.txt").hardlink_to(self.root / "note.txt")
+        for name in ("../file", str(self.root / "note.txt"), "dir/note.txt", "link.txt", "copy.txt", "note.txt"):
+            with self.subTest(name=name), self.assertRaises((OSError, ValueError)):
+                self.prepare(name)
+
+    def test_reply_cache_ttl_and_budget_are_per_dm(self):
+        path = self.root / "photo.png"
+        path.write_bytes(b"picture")
+        for role in ("friend", "owner"):
+            media.keep_reply(self.root, role, "p", path)
+        self.assertNotEqual(media.saved_reply(self.root, "owner", "p"), media.saved_reply(self.root, "friend", "p"))
+        old = media.saved_reply(self.root, "friend", "p")
+        media.os.utime(old, (media.time.time() - 60,) * 2)
+        with patch.object(media, "REPLY_BUDGET", 7):
+            media.keep_reply(self.root, "friend", "q", path)
+        self.assertFalse(old.exists())
+        self.assertTrue(media.saved_reply(self.root, "owner", "p").exists())
+        with patch.object(media.time, "time", return_value=media.time.time() + media.REPLY_TTL + 1):
+            self.assertIsNone(media.saved_reply(self.root, "friend", "q"))
+            media.prune_replies(self.root)
+        self.assertIsNone(media.saved_reply(self.root, "owner", "p"))
+
+    def test_local_pdf_and_audio_conversion(self):
+        from PIL import Image
+        import shutil
+        if not all(shutil.which(tool) for tool in ("pdftoppm", "ffmpeg", "ffprobe")):
+            self.skipTest("media tools unavailable")
+        Image.new("RGB", (32, 32), "green").save(self.root / "a.pdf", save_all=True,
+                                               append_images=[Image.new("RGB", (32, 32), "red")])
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=duration=0.5",
+                        self.root / "a.wav"], check=True)
+        first, second, clip = self.prepare("a.pdf", "a.wav")
+        with Image.open(first) as one, Image.open(second) as two:
+            self.assertGreater(one.getpixel((1, 1))[1], two.getpixel((1, 1))[1])
+        self.assertEqual(media._stream_info(clip, "video"), ("mp4", "present"))
+        with patch.object(media, "MAX_PHOTOS", 1), self.assertRaises(ValueError):
+            self.prepare("a.pdf")
+
+    def test_bad_files_never_look_ready(self):
+        for name in ("bad.pdf", "bad.mp4", "bad.png", "bad.wav"):
+            (self.root / name).write_bytes(b"bad")
+            with self.subTest(name=name), self.assertRaises((ValueError, OSError, subprocess.SubprocessError)):
+                self.prepare(name)
+
+    def test_oversized_movie_is_compressed_to_an_uploadable_mp4(self):
+        import shutil
+        if not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")):
+            self.skipTest("media tools unavailable")
+        path = self.root / "large.mp4"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=red:s=32x32:d=0.5",
+                        "-c:v", "mpeg4", path], check=True)
+        # A legal free box pads a tiny movie without a large fixture.
+        with path.open("ab") as movie:
+            movie.write(media.VIDEO_REPLY_LIMIT.to_bytes(4, "big") + b"free")
+            movie.truncate(movie.tell() + media.VIDEO_REPLY_LIMIT - 8)
+        (clip,) = self.prepare("large.mp4")
+        self.assertLess(clip.stat().st_size, media.VIDEO_REPLY_LIMIT)
+        self.assertEqual(media._stream_info(clip, "video"), ("mp4", "absent"))

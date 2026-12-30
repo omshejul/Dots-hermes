@@ -1,4 +1,4 @@
-"""Search Shruti's private app and Instagram exchanges without merging the chats."""
+"""Search the verified sender’s own conversations."""
 from contextlib import closing
 import html
 import json
@@ -59,24 +59,25 @@ def _app_messages(db):
                        role=event["role"], text=text, url="")
 
 
-def _instagram_messages(db):
+def _instagram_messages(db, role):
     rows = db.execute("""SELECT id, ts, direction, text, url FROM messages
-                         WHERE role='owner' AND direction IN ('in','out')
-                         ORDER BY ts DESC, rowid DESC""")
+                         WHERE role=? AND direction IN ('in','out')
+                         ORDER BY ts DESC, rowid DESC""", (role,))
     for mid, ts, direction, text, url in rows:
         yield dict(channel="instagram", id=mid, ts=ts, role="user" if direction == "in" else "agent",
                    text=text or "", url=url or "")
 
 
-def search(home: Path, query="", channel="both", limit=8):
-    """Read recent or matching owner messages from either store, newest first."""
-    if (channel not in ("app", "instagram", "both") or not isinstance(query, str)
+def search(home: Path, query="", channel="both", limit=8, *, role=OWNER):
+    """The gateway resolves role from the live turn, never from the query."""
+    if (role not in (OWNER, "friend") or channel not in ("app", "instagram", "both") or not isinstance(query, str)
             or len(query) > 240 or type(limit) is not int or not 1 <= limit <= 20):
         return {"status": "invalid"}
     needle = query.strip().casefold()
     results = []
-    sources = (("app", home / "platforms/dots/history.db", _app_messages),
-               ("instagram", home / "instagram.db", _instagram_messages))
+    sources = [("instagram", home / "instagram.db", lambda db: _instagram_messages(db, role))]
+    if role == OWNER:
+        sources.insert(0, ("app", home / "platforms/dots/history.db", _app_messages))
     for name, path, read in sources:
         if channel not in ("both", name) or not path.is_file():
             continue

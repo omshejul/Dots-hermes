@@ -1,9 +1,13 @@
-"""Read Instagram media without a login or conversation history."""
+"""Isolated Instagram downloads and media for verified direct replies."""
 
+import hashlib
 import io
 import ipaddress
 import json
 import os
+import shutil
+import stat
+import time
 import uuid
 from pathlib import Path
 import re
@@ -16,8 +20,8 @@ from urllib import request
 from urllib.error import HTTPError
 
 LIMIT = 256 * 1024 * 1024
-PHOTO_LIMIT = 8 * 1024 * 1024
-MAX_PHOTOS = 10
+PHOTO_LIMIT = 16 * 1024 * 1024
+MAX_PHOTOS = 20
 SHARE = re.compile(r"https://(?:www\.)?instagram\.com/share/(?:(?:reel|p)/)?[a-zA-Z0-9_-]{5,64}/?(?:[?#].*)?")
 POST = re.compile(r"https://(?:www\.)?instagram\.com/(?:[\w.]+/)?(reels?|p)/"
                   r"([a-zA-Z0-9_-]{5,32})/?(?:[?#].*)?")
@@ -105,7 +109,7 @@ def _post_photos(entries):
     return photos
 
 
-def _photo(url, name):
+def _photo(url, name, budget=PHOTO_LIMIT):
     from PIL import Image, ImageOps
 
     if not photo_url(url):
@@ -113,8 +117,8 @@ def _photo(url, name):
     try:
         with _opener().open(url, timeout=5) as response:
             expected = getattr(response, "length", None)
-            data = response.read(PHOTO_LIMIT + 1)
-        if len(data) > PHOTO_LIMIT or (expected is not None and len(data) != expected):
+            data = response.read(budget + 1)
+        if len(data) > budget or (expected is not None and len(data) != expected):
             return False
         with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
             if image.width * image.height > 16000000 or getattr(image, "is_animated", False):
@@ -125,14 +129,16 @@ def _photo(url, name):
             part = Path(name).with_name("photo.part")
             rgb.save(part, "JPEG", quality=92)
         os.replace(part, name)
-        return True
+        return len(data)
     except (OSError, ValueError, HTTPException, Image.DecompressionBombError):
         return False
 
 
 def _photos(data):
+    budget = LIMIT
     for i, url in enumerate(data["photos"][:MAX_PHOTOS]):
-        _photo(url, f"photo-{i:02}.jpg")
+        if budget > 0:
+            budget -= _photo(url, f"photo-{i:02}.jpg", min(budget, PHOTO_LIMIT))
     if not files(Path.cwd()):
         _photo(data["preview"], "preview.jpg")
 
@@ -279,11 +285,9 @@ def _fetch_part(url, part, limit):
 
 
 def _stream(url, kind, index, budget):
-    # A standalone reel has no attachment index and uses the full reel budget.
-    limit = budget if index is None else min(budget, (64 if kind == "video" else 24) * 1024 * 1024)
     part = Path("stream.part")
     try:
-        size = _fetch_part(url, part, limit)
+        size = _fetch_part(url, part, budget)
         if not size:
             return 0
         suffix, audio = _stream_info(part, kind)
@@ -309,9 +313,8 @@ def _direct(items):
             fallback = preview
         if not photo_url(url):
             continue
-        if kind == "image" and budget >= PHOTO_LIMIT:
-            if _photo(url, f"photo-{i:02}.jpg"):
-                budget -= PHOTO_LIMIT
+        if kind == "image" and budget > 0:
+            budget -= _photo(url, f"photo-{i:02}.jpg", min(PHOTO_LIMIT, budget))
         elif kind in ("video", "audio") and budget > 0:
             budget -= _stream(url, kind, i, budget)
     if fallback and not files(Path.cwd()):
@@ -640,6 +643,211 @@ if __name__ == "__main__":
         _download(sys.argv[1])
 
 VIDEO_REPLY_LIMIT = 25 * 1024 * 1024
+TEXT_REPLY_LIMIT = 32_000
+REPLY_TTL = 7 * 86400
+REPLY_BUDGET = 1024**3
+IMAGES = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def _replies(home, role):
+    if role not in ("owner", "friend"):
+        raise ValueError("Unknown DM")
+    folder = home / f"instagram-{role}-replies"
+    if folder.is_symlink():
+        raise ValueError("Invalid reply folder")
+    return folder
+
+
+def prune_replies(home):
+    """Only remove files we created. Each DM has a separate storage budget."""
+    for role in ("owner", "friend"):
+        folder = _replies(home, role)
+        history = []
+        for path in folder.glob("*"):
+            if re.fullmatch(r"[0-9a-f]{64}\.(?:png|jpe?g|webp|mp4)", path.name):
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    history.append((info.st_mtime, path, info.st_size))
+        remaining = REPLY_BUDGET
+        for modified, path, size in sorted(history, reverse=True):
+            remaining -= size
+            if remaining < 0 or modified <= time.time() - REPLY_TTL:
+                path.unlink(missing_ok=True)
+
+
+def keep_reply(home, role, mid, path):
+    folder = _replies(home, role)
+    folder.mkdir(mode=0o700, exist_ok=True)
+    dest = folder / (hashlib.sha256(mid.encode()).hexdigest() + path.suffix.lower())
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        staged = Path(tmp) / "sent"
+        shutil.copyfile(path, staged)
+        staged.chmod(0o600)
+        staged.replace(dest)
+    prune_replies(home)
+
+
+def saved_reply(home, role, mid):
+    digest = hashlib.sha256(mid.encode()).hexdigest()
+    for path in _replies(home, role).glob(digest + ".*"):
+        info = path.lstat()
+        if (path.suffix in (*IMAGES, ".mp4") and stat.S_ISREG(info.st_mode)
+                and info.st_nlink == 1 and info.st_mtime > time.time() - REPLY_TTL):
+            return path
+
+
+def reply_media(home, role, mid, root, client, thread):
+    """Retrieve just the selected outgoing media, including replies sent before local retention."""
+    folder = Path(tempfile.mkdtemp(dir=root))
+    if path := saved_reply(home, role, mid):
+        dest = folder / ("sent" + path.suffix)
+        shutil.copyfile(path, dest)
+        if path.suffix == ".mp4":
+            return dict(local_videos=[str(dest)], video_audio={str(dest): _reel_audio(path) or "unknown"})
+        return dict(local_images=[str(dest)])
+    if not thread:
+        return {}
+    page = client.thread(thread)
+    if str(page.get("thread_fbid")) != str(thread) or page.get("is_group") is not False:
+        return {}
+    for index in range(3):
+        for msg in page.get("messages", []):
+            if str(msg.get("id")) != mid or not msg.get("is_from_me"):
+                continue
+            if not disappearing(msg, *(msg.get("attachments") or [])) and (items := attachments(msg)):
+                download(folder, "", items)
+            return files(folder)
+        info = page.get("page_info") or {}
+        cursor = page.get("next_cursor") or (info.get("has_next_page") and info.get("end_cursor"))
+        if not cursor or index == 2:
+            break
+        page = client.older_messages(thread, cursor)
+    return {}
+
+
+def text_parts(text):
+    """Prefer word boundaries and keep each DM within 1,000 UTF-16 code units."""
+    if len(text) > TEXT_REPLY_LIMIT:
+        raise ValueError("Reply too long")
+    while text:
+        chunk = text[:1000].encode("utf-16-le")[:2000].decode("utf-16-le", "ignore")
+        if len(chunk) < len(text):
+            split = max(chunk.rfind(" "), chunk.rfind("\n"))
+            if split > len(chunk) // 2:
+                chunk = chunk[:split + 1]
+        if chunk.strip():
+            yield chunk
+        text = text[len(chunk):]
+
+
+def _reply_video(path):
+    """Fit larger movies to the DM upload and give audio a visible waveform."""
+    movie = path.suffix == ".mp4"
+    if movie and path.stat().st_size <= VIDEO_REPLY_LIMIT:
+        return path
+    common = ("-v", "error", "-protocol_whitelist", "file",
+              "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,ogg,mp3,aac,wav,matroska,webm")
+    if movie:
+        duration = float(_run(path.parent, "ffprobe", *common, "-show_entries", "format=duration",
+                              "-of", "csv=p=0", path))
+        if not duration > 0:
+            raise ValueError("Invalid video duration")
+        rate = min(6_000_000, max(64000, int(VIDEO_REPLY_LIMIT * 7 / duration) - 96000))
+        options = ("-map", "0:v:0", "-map", "0:a:0?", "-b:v", str(rate),
+                   "-vf", "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2")
+    else:
+        options = ("-filter_complex", "[0:a:0]showwaves=s=640x360:mode=cline:colors=0xe3a3ff:rate=12[v]",
+                   "-map", "[v]", "-map", "0:a:0")
+    output = path.with_suffix(".encoded.mp4")
+    _run(path.parent, "ffmpeg", "-nostdin", "-xerror", *common, "-i", path, *options,
+         "-pix_fmt", "yuv420p", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast",
+         "-c:a", "aac", "-b:a", "96k", "-map_metadata", "-1", "-movflags", "+faststart",
+         "-fs", str(VIDEO_REPLY_LIMIT + 1), output, timeout=150)
+    return output
+
+
+def _stage_reply(root, name, folder, index, budget):
+    # Do not follow links in any component, even if the worker is still writing.
+    path = Path(name)
+    if path.is_absolute() or ".." in path.parts or not path.name:
+        raise ValueError("Invalid reply path")
+    dest = folder / f"{index}{path.suffix.lower()}"
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in path.parts[:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        with os.fdopen(os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as src:
+            info = os.fstat(src.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= budget:
+                raise ValueError("Invalid reply file")
+            with dest.open("xb") as out:
+                while data := src.read(1024 * 1024):
+                    if out.tell() + len(data) > info.st_size:
+                        raise ValueError("Reply file changed")
+                    out.write(data)
+                if out.tell() != info.st_size:
+                    raise ValueError("Reply file changed")
+    finally:
+        os.close(fd)
+    return dest
+
+
+def prepare_reply(root, result, folder):
+    """Validate and convert the entire reply before attempting any Instagram write."""
+    from PIL import Image, ImageOps
+
+    names = result.get("files", [])
+    if not isinstance(names, list) or len(names) > MAX_PHOTOS or not all(isinstance(n, str) and n for n in names):
+        raise ValueError("Invalid files")
+    aliases = [name for key, name in (("image", "reply.png"), ("video", "reply.mp4")) if result.get(key) == "send"]
+    text = result.get("text", "")
+    parts = list(text_parts(text))
+    size, length, count = 0, len(text), 0
+    for index, name in enumerate(dict.fromkeys(aliases + names)):
+        path = _stage_reply(root, name, folder, index, LIMIT - size)
+        size += path.stat().st_size
+        if path.suffix in (".txt", ".md", ".csv"):
+            if path.stat().st_size > TEXT_REPLY_LIMIT * 4:
+                raise ValueError("Reply too long")
+            content = path.read_text(encoding="utf-8-sig")
+            length += len(content)
+            if not content.strip() or length > TEXT_REPLY_LIMIT:
+                raise ValueError("Invalid text file")
+            parts.extend(text_parts(content))
+            continue
+        if path.suffix == ".pdf":
+            prefix = folder / f"page{index}"
+            _run(folder, "pdftoppm", "-q", "-scale-to", "1600", "-l", str(MAX_PHOTOS + 1 - count),
+                 "-jpeg", "-jpegopt", "quality=92", path, prefix, timeout=45)
+            items = sorted(folder.glob(prefix.name + "-*.jpg"), key=lambda p: int(p.stem.split("-")[-1]))
+        elif path.suffix in IMAGES:
+            with Image.open(path, formats=("JPEG", "PNG", "WEBP")) as image:
+                if image.width * image.height > 40_000_000 or getattr(image, "is_animated", False):
+                    raise ValueError("Unsupported image")
+                if image.width * image.height > 20_000_000 or path.stat().st_size > 12 * 1024**2:
+                    image.thumbnail((2560, 2560))
+                    path = path.with_suffix(".scaled.jpg")
+                    ImageOps.exif_transpose(image).convert("RGB").save(path, "JPEG", quality=92)
+                else:
+                    image.load()
+            items = [path]
+        elif path.suffix in (".mp4", ".m4a", ".mp3", ".ogg", ".aac", ".wav"):
+            video = _reply_video(path)
+            if video.stat().st_size > VIDEO_REPLY_LIMIT or _stream_info(video, "video")[0] != "mp4":
+                raise ValueError("Invalid video")
+            items = [video]
+        else:
+            raise ValueError("Unsupported attachment")
+        count += len(items)
+        if not items or count > MAX_PHOTOS:
+            raise ValueError("Invalid attachment count")
+        parts.extend(items)
+    return parts
 
 
 def send_video(client, thread, path, reply_to):

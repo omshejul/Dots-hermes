@@ -21,11 +21,11 @@ Read this before changing Menaka. Each line cost a real failure. Add one when so
 
 ## Conversations and delivery
 
-- **Only a new message starts an Instagram turn.** Nothing outside can resume one, and a restart does not replay it. New instructions apply from her next message.
+- **Distinguish a new DM from a pending result.** Fresh requests use the sender’s words from the active turn. The bridge resumes queued app requests and checks running T3 jobs after reconnect. It never replays an uncertain send.
 - **Read the chat before sending a backup.** She was already making the recap when ours finished. Sending both would have duplicated it.
 - **A private handoff is not memory.** isolated_reply leaves nothing in her chat. Put what she needs in a skill or guide. Ask the user first when working outside the VPS, as [AGENTS.md](../AGENTS.md#hand-off-outcomes-to-menaka) says.
-- **Moving a request does not widen its permission.** A request carried from Instagram to the app still needs her yes there for messages, spending and account changes. Om’s DM can never start one.
-- **Check where the T3 answer goes.** The project helper reports that a thread finished. For a result in private chat, use the assignment worker with the original request and session. Its return path carries text. Leave file delivery to the app agent. A busy handoff queues nothing.
+- **Moving a request does not widen its permission.** A request carried from Instagram to the app still needs her yes there for messages, spending and account changes. Attribute Om’s handoffs to him and keep private app tools tied to Shruti’s own turns. Scope search, notes and attachment IDs to the verified sender.
+- **Check where the T3 answer goes.** Use start_dm for public work and creative files. Recheck the private peer before sending the result. Private account work stays in the owner app. Test a previously sent template, a busy app and a restart together. A text-only success misses all three.
 
 ## Private data and hosting
 

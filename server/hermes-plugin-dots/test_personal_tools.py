@@ -59,6 +59,7 @@ class PersonalToolsTest(unittest.TestCase):
 
     def test_private_cross_channel_search_excludes_other_people_and_rooms(self):
         from contextlib import closing
+        from conversation_search import search
         with tempfile.TemporaryDirectory() as tmp, patch.object(tools, "HOME", Path(tmp)):
             home = Path(tmp) / ".hermes"
             folder = home / "platforms/dots"
@@ -71,30 +72,38 @@ class PersonalToolsTest(unittest.TestCase):
                     m.setdefault("text", "private")
                     db.execute("INSERT INTO events(id,chat,data) VALUES(?,'owner',?)", (str(i), json.dumps(m)))
                 db.commit()
-            self.assertEqual(len(tools.search_conversations()["messages"]), 1)
+            self.assertEqual(len(search(home)["messages"]), 1)
             with closing(sqlite3.connect(home / "instagram.db")) as db:
                 db.execute("CREATE TABLE messages(role TEXT,id TEXT,direction TEXT,text TEXT,url TEXT,ts INTEGER)")
                 db.executemany("INSERT INTO messages VALUES(?,?,?,?,?,?)", [
                     ("owner", "A", "in", "Cafe", "url", 1), ("owner", "B", "out", "Yes", "", 4),
                     ("friend", "C", "in", "private", "", 5), ("friend", "D", "out", "private", "", 6)])
                 db.commit()
-            result = tools.search_conversations()["messages"]
+            result = search(home)["messages"]
             self.assertEqual([row["id"] for row in result], ["B", "0", "A"])
-            self.assertEqual(tools.search_conversations("CAFE", "instagram")["messages"], result[-1:])
-            self.assertEqual(tools.search_conversations("private")["messages"], [])
+            self.assertEqual(search(home, "CAFE", "instagram")["messages"], result[-1:])
+            self.assertEqual(search(home, "private")["messages"], [])
+            self.assertEqual([m["id"] for m in search(home, role="friend")["messages"]], ["D", "C"])
+            self.assertEqual(search(home, channel="app", role="friend")["messages"], [])
+            with patch.object(tools, "_request") as request:
+                tools.search_conversations("turn", "CAFE")
+                request.assert_called_once_with(dict(tool="search_conversations", owner_turn="turn",
+                                                     query="CAFE", channel="both", limit=8))
 
     def test_instagram_handoff_defaults_to_app_or_names_a_t3_worker(self):
         import asyncio
         tool = next(t for t in asyncio.run(tools.app.list_tools()) if t.name == "instagram_continue_in_app")
         kind = tool.inputSchema["properties"]["t3_kind"]
         self.assertEqual(kind["default"], "")
-        self.assertEqual(set(kind["enum"]), {"", "inbox", "research", "browser", "work_browser", "review"})
+        self.assertEqual(set(kind["enum"]), {"", "inbox", "research", "browser", "work_browser", "review", "creative"})
         args = dict(tool=tool.name, owner_turn="ig-turn", message_id="m", brief="Compare classes")
         with patch.object(tools, "_request") as request:
             tools.instagram_continue_in_app("ig-turn", "m", "Compare classes")
             request.assert_called_with(args)
             tools.instagram_continue_in_app("ig-turn", "m", "Compare classes", t3_kind="review")
             request.assert_called_with(dict(args, t3_kind="review"))
+            tools.instagram_continue_in_app("ig-turn", "m", "Compare classes", "creative", ["a"], ["b.png"], "instagram")
+            request.assert_called_with(dict(args, t3_kind="creative", media_ids=["a"], files=["b.png"], return_to="instagram"))
 
     def test_delegation_accepts_one_brief_or_one_job(self):
         turn, job = "a" * 32, "c" * 32

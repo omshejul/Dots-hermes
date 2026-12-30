@@ -335,21 +335,24 @@ class PlaceBridge:
         return args
 
     def private_notes(self, owner_turn, action, path="", query="", lines=None, revision="", offset=0):
-        """All memory changes for a live owner turn go through the same lock as morning review."""
+        """Lock each sender's notes independently. Only the owner shares the morning review store."""
         from . import morning, topic_memory
+        friend = False
         if isinstance(owner_turn, str) and owner_turn in _instagram_turns:
-            if _instagram_turns[owner_turn][0] != "owner" and action not in ("read", "find"):
-                return {"status": "owner_required"}
-            if action == "forget":  # Excluding old app reviews requires an app history sequence.
+            friend = _instagram_turns[owner_turn][0] == "friend"
+            if not friend and action == "forget":  # Excluding old app reviews requires an app history sequence.
                 return {"status": "need_app"}
         elif not self.private_turn(owner_turn):
             return {"status": "stale"}
         if not all(isinstance(x, str) for x in (action, path, query, revision)):
             return {"status": "invalid"}
         r = self.adapter.reminders
-        with topic_memory.locked(r.home):
-            core = morning.notes(r.home)
-            notes = {**core, **topic_memory.snapshot(r.home)}
+        home = r.home / "instagram-friend-notes" if friend else r.home
+        if friend:
+            home.mkdir(mode=0o700, exist_ok=True)
+        with topic_memory.locked(home):
+            core = {} if friend else morning.notes(home)
+            notes = {**core, **topic_memory.snapshot(home)}
             if action == "find":
                 if type(offset) is not int or offset < 0 or len(query) > 240:
                     return {"status": "invalid"}
@@ -375,8 +378,9 @@ class PlaceBridge:
                     return {"status": "invalid"}
                 if not path and lines:
                     return {"status": "invalid"}
-                topic_memory.rotate_epoch(r.home)
-                morning.forget_through(r.db, self.adapter._history.get(owner_turn)["seq"])
+                topic_memory.rotate_epoch(home)
+                if not friend:
+                    morning.forget_through(r.db, self.adapter._history.get(owner_turn)["seq"])
                 if not path:
                     return {"status": "excluded"}
             elif not lines:
@@ -387,7 +391,7 @@ class PlaceBridge:
                 if morning.notes(r.home)[path] != [s.strip() for s in lines]:
                     return {"status": "unconfirmed"}
             else:
-                topic_memory.apply(r.home, {path: lines})
+                topic_memory.apply(home, {path: lines})
             return {"status": "forgotten" if action == "forget" else "saved"}
 
     async def request_secret(self, args):
@@ -481,6 +485,15 @@ class PlaceBridge:
         return {"status": "edited", "message_id": mid}
 
     async def call(self, args):
+        if args.get("tool") == "search_conversations":
+            from .conversation_search import search
+            token = args.get("owner_turn")
+            turn = _instagram_turns.get(token) if isinstance(token, str) else None
+            if turn is None and not self.private_turn(token):
+                return {"status": "stale"}
+            return await asyncio.to_thread(search, self.adapter.reminders.home, args.get("query", ""),
+                                           args.get("channel", "both"), args.get("limit", 8),
+                                           role=turn[0] if turn else "owner")
         if args.get("tool") == "edit_my_message":
             try:
                 return await self.edit_my_message(args)

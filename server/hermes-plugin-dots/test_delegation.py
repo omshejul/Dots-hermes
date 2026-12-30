@@ -4,6 +4,7 @@ import sqlite3
 import subprocess
 import time
 from contextlib import nullcontext
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
@@ -76,6 +77,49 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertIn("No external changes, messages, purchases, approvals", prompt)
         self.assertIn("--readonly", prompt)
 
+    def test_dm_worker_handles_attachments_outside_the_shared_project(self):
+        root = d.Path(self.enterContext(TemporaryDirectory())).resolve()
+        (root / "input").mkdir()
+        (root / "input" / "reference.png").write_bytes(b"fictional-reference")
+        (root / "output").mkdir()
+        brief = 'Make a matching "Class Bingo" card.'
+        self.command.return_value = self.receipt
+        for kind in ("review", "browser", "research", "creative"):
+            self.assertEqual(d.start_dm("job", kind, brief, root), ("scratch-thread", "run-one"))
+            call = self.command.call_args
+            self.assertEqual(call.args[:3], ("start", str(d.ASSIGNMENTS), "-"))
+            self.assertNotIn(brief, call.args)
+            body = call.kwargs["body"]
+            self.assertTrue(body.startswith("MENAKA-JOB job\n"))
+            self.assertIn(str(root / "input"), body)
+            self.assertIn(str(root / "output"), body)
+            self.assertIn(json.dumps(brief), body)
+            self.assertIn("No access to personal accounts", body)
+            self.assertNotIn("menaka-work open", body)
+            self.assertNotIn("Do not edit files", body)
+        self.assertIn("Create the requested deliverables", body)
+        self.assertIn(d.ASTRA, call.args)
+        self.assertIn("reasoningEffort=medium", call.args)
+        self.command.return_value = self.response("job", model=d.ASTRA)
+        self.assertEqual(d.inspect("job", "scratch-thread", "run-one", "creative"), ("ready", self.finding))
+
+    async def test_dm_worker_has_no_private_scopes_or_shared_output(self):
+        root = d.Path(self.enterContext(TemporaryDirectory())).resolve()
+        (root / "input").mkdir()
+        output = root / "output"
+        output.mkdir()
+        for kind in ("inbox", "work_browser", "personal", "status"):
+            with self.assertRaises(ValueError):
+                d.start_dm("job", kind, "Compare options", root)
+        # App lookups retain their existing scopes, even when triggered via Instagram.
+        self.assertEqual(await d.dispatch(self.r, "turn", "creative", "Make a card", instagram=({}, "Make it")),
+                         {"status": "invalid"})
+        output.rmdir()
+        output.symlink_to(root / "input", target_is_directory=True)
+        with self.assertRaises(ValueError):
+            d.start_dm("job", "creative", "Make a card", root)
+        self.command.assert_not_called()
+
     async def test_browser_keeps_owner_link_on_quoted_retry(self):
         url = "https://www.instagram.com/stories/example/123456789/"
         self.r.hist.get.return_value["text"] = f"> {url} check my stories\n\ntry again"
@@ -85,7 +129,6 @@ class Delegation(IsolatedAsyncioTestCase):
         self.assertIn(url, self.command.call_args.kwargs["body"])
 
     async def test_private_quote_beyond_excerpt(self):
-        from tempfile import TemporaryDirectory
         from .adapter import _History, ticket_context
         hist = self.r.hist = _History(d.Path(self.enterContext(TemporaryDirectory())) / "events.db")
         self.addCleanup(hist._db.close)
@@ -255,10 +298,11 @@ class Delegation(IsolatedAsyncioTestCase):
 
     def test_findings_are_forwarded_unfiltered_unless_unusable(self):
         data = self.response("job")
-        for text in ("", "a " * 901, "a\x00b"):
+        for text in ("", "a" * (d.MAX_MESSAGE_LENGTH + 1), "a\x00b"):
             data["messages"][-1]["text"] = text
             self.assertEqual(self.inspect(data), ("failed", ""))
-        for text in ("Call 20255 50123", "https://example.invalid", "Booking ID: example", "a@b.invalid"):
+        for text in ("Call 20255 50123", "https://example.invalid", "Booking ID: example", "a@b.invalid",
+                     "日" * d.MAX_MESSAGE_LENGTH):
             data["messages"][-1]["text"] = text
             self.assertEqual(self.inspect(data), ("ready", text))
         data["messages"][-1]["text"] = "SKIP"

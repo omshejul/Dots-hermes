@@ -125,9 +125,11 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.client.mark_seen.assert_not_called()
 
     async def test_photo_scoped_to_turn_even_if_receipt_fails(self):
+        from PIL import Image
+
         async def picture(role, mid, payload):
             path = Path(json.loads(payload)["image_output"])
-            path.write_bytes(b"fake image")
+            Image.new("RGB", (48, 48)).save(path)
             return bridge.response('{"image":"send"}')
 
         self.owner.side_effect = picture
@@ -151,31 +153,201 @@ class InstagramBridge(IsolatedAsyncioTestCase):
         self.client.s.post.return_value.json.return_value = {"media_id": 77}
         self.client.gql.return_value = {"xig_direct_media_send_with_slide_messaging_response": {"message_id": "9"}}
         module = MagicMock(IGError=RuntimeError)
-        with patch.dict(sys.modules, {"igdm": MagicMock(), "igdm.client": module}):
+        with patch.dict(sys.modules, {"igdm": MagicMock(), "igdm.client": module}), \
+                patch.object(bridge.instagram_media, "_stream_info", return_value=("mp4", "absent")):
             await self.channel.respond("a", dict(role="owner", kind="text", id="4", text="make it"))
         self.assertEqual(self.client.s.post.call_args.kwargs["data"], b"fake video")
         sent = self.client.gql.call_args.args[1]
         self.assertEqual((sent["thread_id"], sent["attachment_fbid"], sent["reply_to_message_id"]), ("a", "77", "4"))
         self.assertEqual(search(self.home)["messages"][0]["text"], "[Video]")
 
-    async def test_only_the_owner_can_continue_her_own_request_in_the_app(self):
+    async def test_multi_file_delivery_and_generated_followup_stay_in_verified_dm(self):
+        from PIL import Image
+
+        async def pictures(role, mid, payload):
+            root = Path(json.loads(payload)["image_output"]).parent
+            (root / "art").mkdir()
+            Image.new("RGB", (20, 20), "green").save(root / "art/card.png")
+            Image.new("RGB", (20, 20), "blue").save(root / "b.jpg")
+            (root / "clip.mp4").write_bytes(b"clip")
+            (root / "notes.md").write_text("Done")
+            return bridge.response(json.dumps(dict(text="💓" * 1200, files=["art/card.png", "clip.mp4", "b.jpg", "notes.md"])))
+
+        self.owner.side_effect = pictures
+        self.client.send_text.side_effect = [dict(message_id=str(i)) for i in range(100, 104)]
+        self.client.send_photo.side_effect = [dict(message_id="a"), dict(message_id="b")]
+        with patch.object(bridge.instagram_media, "send_video", return_value=dict(message_id="v")) as send_video, \
+                patch.object(bridge.instagram_media, "_stream_info", return_value=("mp4", "absent")):
+            await self.channel.respond("dm", dict(role="friend", kind="text", id="1", text="make it"))
+        self.assertEqual(send_video.call_args.args, (self.client, "dm", ANY, "1"))
+        self.assertEqual([call.args[1] for call in self.client.send_text.call_args_list],
+                         ["💓" * 500, "💓" * 500, "💓" * 200, "Done"])
+        self.assertEqual([call.args[0::2] for call in self.client.send_photo.call_args_list], [("dm", "1")] * 2)
+        evidence = bridge.incoming_evidence(self.channel.db, dict(role="friend", id="2", reply_to="a", kind="text"))
+        self.assertEqual(evidence["media_message_id"], "a")
+        bridge.save_incoming(self.channel.db, "friend", evidence)
+
+        async def get(role, mid):
+            return await bridge.dm_action(self.channel, role, self.home, {},
+                                          dict(tool="instagram_get_media", message_id=mid), {})
+
+        self.assertEqual((await get("owner", "a"))["status"], "unavailable")
+        with Image.open((await get("friend", "2"))["local_images"][0]) as image:
+            self.assertEqual(image.getpixel((0, 0)), (0, 128, 0))
+        self.assertEqual(Path((await get("friend", "v"))["local_videos"][0]).read_bytes(), b"clip")
+        self.client.thread.assert_not_called()
+
+    async def test_older_outgoing_template_requires_exact_own_message_and_permanent_media(self):
+        self.channel.save_reply("friend", "p", "[Photo]", "old")
+        self.client.thread.return_value = dict(thread_fbid="t", is_group=False, messages=[],
+                                               page_info=dict(has_next_page=True, end_cursor="next"))
+        msg = dict(id="p", type="MEDIA", is_from_me=True,
+                   attachments=[dict(type="IMAGE", url="https://media.fbcdn.net/photo.jpg")])
+
+        async def read(**change):
+            self.client.older_messages.return_value = dict(messages=[dict(msg, **change)])
+            return await bridge.dm_action(self.channel, "friend", self.home, {},
+                dict(tool="instagram_get_media", message_id="p"), {("thread", "friend"): "t"})
+
+        with patch.object(bridge.instagram_media, "download",
+                          side_effect=lambda root, *_: (root / "photo-00.jpg").write_bytes(b"saved")) as fetch:
+            for change in (dict(is_from_me=False), dict(id="other"), dict(view_mode="once")):
+                self.assertEqual((await read(**change))["status"], "unavailable")
+            fetched = await read()
+            self.assertEqual(Path(fetched["local_images"][0]).read_bytes(), b"saved")
+            fetch.assert_called_once()
+
+    async def test_unsupported_later_attachment_prevents_false_caption_and_replay(self):
+        from PIL import Image
+
+        async def failed(role, mid, payload):
+            root = Path(json.loads(payload)["image_output"]).parent
+            Image.new("RGB", (20, 20)).save(root / "ok.png")
+            (root / "bad.xyz").write_bytes(b"bad")
+            return dict(text="Sent both!", files=["ok.png", "bad.xyz"])
+
+        self.owner.side_effect = failed
+        msg = dict(role="friend", kind="text", id="failure")
+        with patch.dict(bridge.instagram_failures, clear=True):
+            with self.assertRaises(ValueError):
+                await self.channel.respond("dm", msg)
+            await self.channel.respond("dm", msg)
+        self.client.send_photo.assert_not_called()
+        self.client.send_text.assert_called_once()
+        self.assertIn("No attachments", self.client.send_text.call_args.args[1])
+
+    async def test_only_live_words_can_authorize_a_handoff_and_private_work_stays_in_app(self):
         from . import adapter
         live = Mock(continue_from_instagram=AsyncMock(return_value={"status": "continued"}))
         self.channel.db.execute("INSERT INTO messages(role,id,direction,text,url) VALUES('owner','m','in','text\nmake it','')")
         self.channel.db.execute("INSERT INTO messages(role,id,direction,text,url) VALUES('friend','f','in','text\nmake it','')")
         call = dict(tool="instagram_continue_in_app", brief=" 2026 recap ")
+        cache = {}
         with patch.object(adapter, "_live_adapter", live):
             async def act(role, mid, **extra):
-                return (await bridge.dm_action(self.channel, role, self.home, {}, dict(call, message_id=mid, **extra), {}))["status"]
+                return (await bridge.dm_action(self.channel, role, self.home, {}, dict(call, message_id=mid, **extra), cache))["status"]
             self.assertEqual(await act("friend", "f"), "invalid")
             self.assertEqual(await act("friend", "f", t3_kind="review"), "invalid")
             self.assertEqual(await act("owner", "m", t3_kind="review"), "invalid")  # older DM
+            cache.update({("sender","m"): "make it", ("sender","f"): "make it", ("thread","friend"): "dm"})
+            for kind in ("inbox", "work_browser"):
+                self.assertEqual(await act("friend", "f", t3_kind=kind), "invalid")
+                self.assertEqual(await act("owner", "m", t3_kind=kind, return_to="instagram"), "invalid")
+            self.assertEqual(await act("friend", "f", media_ids=["m"]), "media_unavailable")
+            self.assertEqual(await act("friend", "f", files=["../secret"]), "invalid_files")
             self.assertEqual(await act("owner", "m", t3_kind="browser", browser_action=True), "invalid")
             self.assertEqual(await act("owner", "f"), "unavailable")
             self.assertEqual(await act("owner", "m", brief=" "), "invalid")
             live.continue_from_instagram.assert_not_called()
             self.assertEqual(await act("owner", "m"), "continued")
-        live.continue_from_instagram.assert_awaited_once_with("m", "make it", "2026 recap")
+        live.continue_from_instagram.assert_awaited_once_with("m", "make it", "2026 recap",
+                                                             sender="owner", t3_kind="", files=())
+
+    async def test_busy_app_handoff_preserves_om_template_and_survives_reconnect_once(self):
+        from PIL import Image
+        from . import adapter
+        from .place_bridge import PlaceBridge
+        live = Mock(continue_from_instagram=AsyncMock(side_effect=[{"status":"busy"}, {"status":"continued"}]))
+        calls, places = [], PlaceBridge(live)
+        self.client.send_photo.return_value = dict(message_id="template")
+
+        async def handle(role, mid, raw):
+            event = json.loads(raw)
+            if mid == "make":
+                Image.new("RGB", (40, 40), "orange").save(event["image_output"])
+                return {"files": ["reply.png"]}
+            self.assertEqual(event["recent_outputs"], [dict(message_id="template", type="[Photo]")])
+            args = dict(tool="instagram_continue_in_app", owner_turn=event["owner_turn"], message_id=mid,
+                        brief="Make a new card", media_ids=["template"])
+            for _ in range(2):
+                calls.append(await places.call(args))
+            return {}
+
+        self.owner.side_effect = handle
+        with patch.object(adapter, "_live_adapter", live):
+            await self.channel.respond("dm", dict(role="friend", id="make", kind="text", text="A card"))
+            msg = dict(role="friend", id="ask", kind="text", text="Send to the main app agent")
+            await self.channel.respond("dm", msg)
+            self.assertEqual(calls, [{"status":"queued"}]*2)
+            db = bridge.open_db(self.home)
+            self.addCleanup(db.close)
+            ch = bridge.Channel(self.client, db, self.owner, "11", "22")
+            with db:
+                db.execute("UPDATE dm_jobs SET due=0")
+            await ch.followup_once()
+            await ch.followup_once()
+            await ch.respond("dm", msg)
+        self.assertEqual(live.continue_from_instagram.await_count, 2)
+        args, kwargs = live.continue_from_instagram.await_args
+        self.assertEqual(args, ("ask", msg["text"], "Make a new card"))
+        self.assertEqual(kwargs["sender"], "friend")
+        with Image.open(kwargs["files"][0]) as image:
+            self.assertEqual(image.size, (40, 40))
+        self.assertEqual(db.execute("SELECT state,words,brief FROM dm_jobs").fetchall(), [("continued", None, None)])
+        self.client.send_text.assert_not_called()
+
+    async def test_worker_result_rechecks_dm_identity_and_never_replays_uncertain_upload(self):
+        from . import delegation
+        from PIL import Image
+        self.client.thread_raw.return_value = dict(is_group=False, users=[dict(interop_messaging_user_fbid="22")])
+        db, role, ch = self.channel.db, "friend", self.channel
+        with patch.object(delegation, "start_dm", return_value=("worker","run")) as start, \
+                patch.object(delegation, "inspect", return_value=("ready","Done")), \
+                patch.object(delegation, "_settle") as settle:
+            for mid in ("ok", "group", "timeout", "uncertain-start"):
+                with self.subTest(mid=mid):
+                    bridge.save_incoming(db, role, dict(message_id=mid, kind="text", sender_text="T3 please",
+                                                        reaction="", caption="", url=""))
+                    args = dict(message_id=mid, tool="instagram_continue_in_app", t3_kind="creative", brief="A grid",
+                                files=["input.png"])
+                    Image.new("RGB", (32,32)).save(self.home / "input.png")
+                    cache = {("sender",mid): "T3 please", ("thread",role): "dm"}
+                    if mid == "uncertain-start":
+                        start.side_effect = TimeoutError
+                    results = [await bridge.dm_action(ch, role, self.home, {}, args, cache) for _ in range(2)]
+                    if mid == "uncertain-start":
+                        self.assertEqual(results, [{"status":"unconfirmed"}]*2)
+                        continue
+                    self.assertEqual(results, [{"status":"continued"}, {"status":"already_continued"}])
+                    folder = start.call_args.args[-1]
+                    self.assertEqual((folder / "input/0.png").read_bytes(), (self.home / "input.png").read_bytes())
+                    Image.new("RGB", (40,40)).save(folder / "output/card.png")
+                    self.client.thread_raw.return_value["is_group"] = mid == "group"
+                    self.client.send_photo.return_value = {"message_id":"result"}
+                    with db:
+                        db.execute("UPDATE dm_jobs SET due=0")
+                    if mid == "timeout":
+                        self.client.send_photo.side_effect = TimeoutError
+                        with self.assertRaises(TimeoutError):
+                            await ch.followup_once()
+                    else:
+                        await ch.followup_once()
+                    await ch.followup_once()
+            self.assertEqual(start.call_count, 4)
+            self.assertEqual([c.args[0::2] for c in self.client.send_photo.call_args_list], [("dm","ok"), ("dm","timeout")])
+            settle.assert_called_once()
+            self.assertEqual(dict(db.execute("SELECT mid,state FROM dm_jobs")),
+                             {"ok":"ready", "group":"wrong_peer", "timeout":"unconfirmed", "uncertain-start":"unconfirmed"})
 
     async def test_friend_gets_full_mp4(self):
         async def inspect(role, mid, payload):

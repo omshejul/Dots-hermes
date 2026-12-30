@@ -167,10 +167,20 @@ class PrivateNotes(IsolatedAsyncioTestCase):
         self.assertEqual(await self.bridge.call(reply), {"status": "stale"})
         self.assertEqual(await self.bridge.call(dict(note, action="read")), {"status": "stale"})
         with instagram_turn("friend", callback) as friend:
-            self.assertEqual((await self.bridge.call(dict(person, owner_turn=friend)))["status"], "owner_required")
             note["owner_turn"] = friend
-            self.assertEqual((await self.bridge.call(dict(note, action="read")))["lines"], ["Cafe Iris at noon"])
-            self.assertEqual((await self.bridge.call(dict(note, action="save")))["status"], "owner_required")
+            self.assertEqual((await self.bridge.call(dict(note, action="read")))["status"], "missing")
+            self.assertEqual((await self.bridge.call(dict(note, action="find")))["paths"], [])
+            self.assertEqual(await self.bridge.call(dict(note, action="save", lines=["Park"])), {"status": "saved"})
+            read = await self.bridge.call(dict(note, action="read"))
+            self.assertEqual(read["lines"], ["Park"])
+            self.assertEqual(await self.bridge.call(dict(note, action="forget", revision=read["revision"], lines=[])),
+                             {"status": "forgotten"})
+            self.assertEqual((await self.call("read", path=self.path))["lines"], ["Cafe Iris at noon"])
+            lookup = dict(tool="search_conversations", owner_turn=friend, role="owner")
+            with patch("dots.conversation_search.search", return_value={"status":"ok"}) as search:
+                await self.bridge.call(lookup)
+                self.assertEqual(search.call_args.kwargs["role"], "friend")
+        self.assertEqual(await self.bridge.call(lookup), {"status":"stale"})
         callback.assert_awaited_once_with(reply)
 
     async def test_update_and_read_after_restart(self):
