@@ -58,6 +58,9 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual([], list(reader.google_outcome(args+cmd,out)))
         self.assertEqual([], list(reader.google_outcome(args+["tasks","done"], '{"task":{"id":"1"}}')))
         self.assertEqual([("Task completed", "Bring keys")], list(reader.google_outcome(args+["tasks","done"],out)))
+        self.assertEqual([], list(reader.google_outcome(args+["--results-only","tasks","done"],out)))
+        empty = json.dumps({"task":dict(task,title="")})
+        self.assertEqual([("Task completed", "Untitled task")], list(reader.google_outcome(args+["tasks","done"],empty)))
         self.assertEqual([("Calendar event created","Meeting\n2030-01-01")], list(reader.google_outcome(
             args+["calendar","create"], '{"event":{"status":"confirmed","summary":"Meeting","id":"evt","start":{"date":"2030-01-01"}}}')))
 

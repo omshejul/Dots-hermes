@@ -32,6 +32,8 @@ SCHEMA = {
                 "enum": ["list", "add", "done", "later", "cancel", "follow_up", "track", "awake"],
             },
             "id": {"type": "string"},
+            "task_list": {"type": "string", "description": "Actual list ID for a linked one-time add or track."},
+            "task_id": {"type": "string", "description": "Matching open task ID from that list."},
             "title": {"type": "string"},
             "at": {"type": "string"},
             "state": {"type": "string", "enum": list(commitments.STATES)},
@@ -409,6 +411,9 @@ def manage(db, args):
             if wake and existing_due == due:
                 saved |= db.execute("""UPDATE tasks SET wake_span=? WHERE id=? AND urgent=1
                                        AND wake_span IS NULL AND batch IS NULL""", (span, ident)).rowcount
+        if saved and (urgent or period):
+            db.execute("DELETE FROM task_links WHERE reminder=?", (ident,))
+            db.execute("UPDATE planned SET task=NULL WHERE task=? AND source LIKE 'task:%'", (ident,))
         if call:
             db.execute("UPDATE tasks SET voice_call=1 WHERE id=? AND urgent=0 AND period=0 AND next IS NOT NULL", (ident,))
         if saved:
@@ -437,6 +442,8 @@ def manage(db, args):
             return {"updated": changed}
     if action in ("done", "cancel"):
         cur = db.execute("DELETE FROM tasks WHERE id=?", (args["id"],))
+        if cur.rowcount and previous and not any(previous[2:4]):
+            commitments.finish(db, args["id"], "completed" if action == "done" else "no_longer_relevant", now)
     elif action == "later":
         if commitments.overlaps_next(db, args["id"], due):
             return {"updated": 0}
@@ -458,8 +465,32 @@ def manage(db, args):
 
 
 def command(args, home):
+    link = None
+    if args.get("task_list") or args.get("task_id"):
+        if __package__:
+            from .heartbeat import google
+        else:
+            from heartbeat import google
+        where = args.get("task_list"), args.get("task_id")
+        if (args["action"] not in ("add", "track") or args.get("urgent")
+                or args.get("repeat", "once") != "once" or args.get("state") in commitments.CLOSED
+                or not all(isinstance(x, str) and x and not x.startswith(("-", "@")) for x in where)):
+            raise ValueError("Use actual list and task IDs for a one-time reminder or open commitment")
+        link = google(home, "tasks", "get", *where)["task"]
+        if (link.get("id") != where[1] or link.get("status") != "needsAction"
+                or link.get("deleted") or not link.get("etag")):
+            raise ValueError("Choose a current open task")
+        link["list"] = where[0]
     with closing(sqlite3.connect(home / "platforms/dots/history.db")) as db, db:
-        return json.dumps(manage(db, args), ensure_ascii=False)
+        result = manage(db, args)
+        if link:
+            if result.get("urgent") or result.get("repeat", "once") != "once":
+                raise ValueError("Keep alarms and recurring reminders separate")
+            commitments.link_task(db, result["id"], link)
+            if not db.execute("SELECT 1 FROM task_links WHERE reminder=? AND list_id=? AND task_id=?",
+                              (result["id"], *where)).fetchone():
+                raise ValueError("That reminder already belongs to another task")
+        return json.dumps(result, ensure_ascii=False)
 
 
 def midnight(now):
@@ -742,6 +773,8 @@ class Reminders:
                 self.db.execute("UPDATE commitments SET title=?,version=? WHERE id=?", (title,uuid.uuid4().hex,old["id"]))
                 if due is not None:
                     commitments.defer(self.db, old["id"], due//1000, int(time.time()))
+            if urgent or period or title != old["title"]:
+                self.db.execute("DELETE FROM task_links WHERE reminder=?", (old["id"],))
             self.db.execute("UPDATE planned SET task=NULL WHERE task=?", (old["id"],))
             if previous == _before(self.db, old["id"]) and desc != old.get("description", ""):
                 record_action(self.db, "Alarm updated" if urgent else "Reminder updated", title + "\nDescription changed")

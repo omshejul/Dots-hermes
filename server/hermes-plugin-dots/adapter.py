@@ -750,6 +750,8 @@ class _History:
             if fresh and self._db.execute("SELECT 1 FROM sqlite_master WHERE name='tasks'").fetchone():
                 self._db.execute("DELETE FROM tasks")
                 self._db.execute("DELETE FROM nudges")
+            if self._db.execute("SELECT 1 FROM sqlite_master WHERE name='task_links'").fetchone():
+                self._db.execute("DELETE FROM task_links WHERE reminder NOT IN (SELECT id FROM tasks)")
             self._db.execute("INSERT OR REPLACE INTO main_reset VALUES (1, ?)", (boundary,))
             self._db.execute("COMMIT")
         except Exception:
@@ -1747,7 +1749,11 @@ class DotsAdapter(BasePlatformAdapter):
                     result["ok"] = True
                 elif kind == "widget_tasks":
                     from .widget_tasks import sync
-                    result["items"] = await asyncio.to_thread(sync, self.reminders.home, frame.get("complete"))
+                    from .heartbeat import apply_task_status
+                    observed = []
+                    result["items"] = await asyncio.to_thread(sync, self.reminders.home, frame.get("complete"),
+                                                              observed=observed)
+                    apply_task_status(self.reminders.db, observed, int(time.time()))
                     result["ok"] = True
                 elif kind == "reminder_edit":
                     result["ok"] = self.reminders.edit(frame)

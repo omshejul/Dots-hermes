@@ -36,3 +36,5 @@ Read this before changing Menaka. Each line cost a real failure. Add one when so
 - **Print named settings, never a filtered config file.** A grep meant to hide secrets still showed an API key. Select the exact lines you need. If a key is exposed, say so and offer to replace it.
 - **Host where the data lives.** The chat viewer first went through the Mac mini although the VPS already had Tailscale. Check what the server has before adding a hop.
 - **Cookies ignore ports.** Sites on one hostname share them. Scope each cookie to its path, and test access from a device that should be refused, including with a forged address header.
+
+- **A missing task proves nothing.** Read completed and hidden items before closing a linked reminder. A stale plan, a stopped alarm and an empty open list all lack proof of completion. Verify the same item after an uncertain write and keep routine syncing out of chat.

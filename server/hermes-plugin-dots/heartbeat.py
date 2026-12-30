@@ -1,4 +1,4 @@
-"""Menaka-only check. Its only outside write closes a stale Google Task, which stays restorable."""
+"""Menaka-only check. Mirror confirmed completions independently of reminder planning."""
 import asyncio
 from contextlib import closing
 from functools import lru_cache
@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
-if __name__ == "__main__":
+if not __package__:
     import unlock
     from reminders import IST, midnight
 else:
@@ -63,64 +63,85 @@ def task_source(row):
 
 
 def close_task(home, row):
-    """Complete one task if it is still exactly what the planner read. Return whether it is closed."""
+    """Verify the exact open revision before writing, then read back even after a timeout."""
     where = row["list"], row["id"]
 
     def live():
         return google(home, "tasks", "get", *where)["task"]
     task = live()
-    if task.get("status") != "needsAction" or task_source(task) != task_source(row):
+    if (task.get("id") != row["id"] or task.get("deleted") or task.get("assignmentInfo")
+            or task.get("status") != "needsAction" or task.get("etag") != row["etag"]):
         return False
     try:
-        # --results-only before the command skips the wrapper's "Task completed" receipt. She didn't do it.
+        # The local action already has a receipt.
         read("gog", "--account", google_account(home), "--json", "--no-input", "--results-only",
              "tasks", "done", *where)
-    except (subprocess.SubprocessError, ValueError):
-        pass  # The outcome is unknown, so only the read below decides. Never write twice.
-    return live().get("status") == "completed"
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    task = live()
+    return task.get("id") == row["id"] and not task.get("deleted") and task.get("status") == "completed"
 
 
-async def clear_stale(r, stale, opened, shown, now, valid):
-    """Apply at most three clear cases per check and five a day. Never close a reopened item again."""
+def finish_linked(db, lid, tid, now):
     from . import commitments
-    from .reminders import record_action
-    db = r.db
-    used = db.execute("SELECT count(*) FROM heartbeat_seen WHERE id LIKE 'removed:%' AND sent>?", (now-86400,)).fetchone()[0]
-    for item in stale[:min(3, max(0, 5-used))]:
-        source, reason = item.get("source"), item.get("reason")
-        if (not isinstance(source, str) or not isinstance(reason, str) or not 0 < len(reason.strip()) <= 160
-                or not reason.isprintable()):
+    db.execute("SAVEPOINT sync_completion")
+    try:
+        for ident, in db.execute("SELECT reminder FROM task_links WHERE list_id=? AND task_id=?", (lid, tid)).fetchall():
+            db.execute("DELETE FROM task_links WHERE reminder=?", (ident,))
+            db.execute("DELETE FROM planned WHERE task=? AND source LIKE 'task:%'", (ident,))
+            commitments.finish(db, ident, "completed", now)
+    except Exception:
+        db.execute("ROLLBACK TO sync_completion")
+        raise
+    finally:
+        db.execute("RELEASE sync_completion")
+
+
+def apply_task_status(db, rows, now):
+    """Only positive evidence closes a reminder. Missing, cancelled and overdue aren't done."""
+    from . import commitments
+    current = {(row["list"], row["id"]): row for row in rows
+               if row.get("list") and row.get("id") and not row.get("deleted")}
+    # Upgrade previously planned reminders only on a unique, exact source fingerprint.
+    sources = {}
+    for row in current.values():
+        source = task_source(row)
+        sources[source] = row if source not in sources else None
+    for source, ident in db.execute("""SELECT source,task FROM planned WHERE source LIKE 'task:%'
+            AND (EXISTS (SELECT 1 FROM tasks WHERE id=planned.task AND urgent=0 AND period=0)
+              OR EXISTS (SELECT 1 FROM commitments WHERE id=planned.task AND state NOT IN ('completed','no_longer_relevant')))"""):
+        if row := sources.get(source):
+            commitments.link_task(db, ident, row)
+    pending = {}
+    parents = {(lid, row.get("parent")) for (lid, _), row in current.items() if row.get("status") == "needsAction"}
+    links = db.execute("SELECT reminder,list_id,task_id,etag,done FROM task_links").fetchall()
+    for ident, lid, tid, etag, done in links:
+        row = current.get((lid, tid))
+        if not row or not row.get("etag"):
             continue
-        if source in shown:
-            title, due = shown[source]
-            ident = source.partition(":")[2]
-            if not valid() or not db.execute("""DELETE FROM tasks WHERE id=? AND title=? AND due=? AND next IS NOT NULL
-                    AND batch IS NULL AND urgent=0 AND period=0""", (ident, title, due)).rowcount:
-                continue
-            commitments.finish(db, ident, "no_longer_relevant", now)
-            receipt, label = source, "Outdated reminder removed"
-        elif source in opened:
-            row = opened[source]
-            receipt, label = "task:" + row["id"], "Outdated task removed"
-            if not valid() or db.execute("SELECT 1 FROM heartbeat_seen WHERE id=?", ("removed:"+receipt,)).fetchone():
-                continue
-            try:
-                if not await asyncio.to_thread(close_task, r.home, row):
-                    continue
-            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-                log.warning("Could not close a stale task")
-                continue
-            linked = db.execute("SELECT task FROM planned WHERE source=?", (source,)).fetchone()
-            if linked and linked[0]:
-                commitments.finish(db, linked[0], "no_longer_relevant", now)
-            db.execute("DELETE FROM planned WHERE source=?", (source,))
-            title = row.get("title") or "Google Tasks"
-            reason = reason.strip() + "\nStill under Completed in Google Tasks."
-        else:
-            continue
-        db.execute("INSERT OR IGNORE INTO heartbeat_seen VALUES (?,?)", ("removed:"+receipt, now))
-        record_action(db, label, title[:120] + "\n" + reason)
-        r.wake.set()
+        if row.get("status") == "completed":
+            finish_linked(db, lid, tid, now)
+        elif row.get("status") == "needsAction":
+            if done is None:
+                if etag != row["etag"]:
+                    db.execute("UPDATE task_links SET etag=? WHERE reminder=? AND done IS NULL", (row["etag"], ident))
+            elif etag != row["etag"]:
+                # A newer edit or explicit reopen wins over a queued Done.
+                db.execute("DELETE FROM task_links WHERE reminder=?", (ident,))
+                db.execute("DELETE FROM planned WHERE task=? AND source LIKE 'task:%'", (ident,))
+            elif not row.get("assignmentInfo") and (lid, tid) not in parents:
+                pending[lid, tid] = row
+    return pending.values()
+
+
+async def sync_tasks(r, rows, now):
+    for row in apply_task_status(r.db, rows, now):
+        try:
+            if await asyncio.to_thread(close_task, r.home, row):
+                row["status"] = "completed"
+                finish_linked(r.db, row["list"], row["id"], now)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            log.warning("Task completion awaiting verification")
 
 
 async def route_minutes(home, route):
@@ -314,26 +335,17 @@ async def plan(r, results, recent, now, seen=(), *, wake=None):
     excluded.update(s.partition(":")[2] for s, in db.execute("SELECT source FROM decisions WHERE closed=1"))
     inbox = {s: text for s, text in results.get("inbox_context", {}).items() if s.partition(":")[2] not in excluded}
     unlisted = results.get("unlisted", {})
-    active, opened = {}, {}
-    if "tasks" in results:
-        parents = {row.get("parent") for row in results["tasks"] if row.get("status") == "needsAction"}
-        completed = set()
-        for row in results["tasks"]:
-            if row.get("deleted") or not row.get("id"):
-                continue
-            source = task_source(row)
-            if row.get("status") == "completed":
-                completed.add(source)
-            if row.get("status") != "needsAction":
-                continue
-            active[source] = [row.get("title","")[:120], (row.get("due") or "")[:10], (row.get("notes") or "")[:600]]
-            # Close only her own tasks, read in full, with no open steps underneath.
-            if row.get("list") and not row.get("assignmentInfo") and row["id"] not in parents and len(row.get("notes") or "") <= 600:
-                opened[source] = row
-        for source, task in db.execute("SELECT source,task FROM planned WHERE source LIKE 'task:%'").fetchall():
-            if source not in active and task:
-                commitments.finish(db, task, "completed" if source in completed else "no_longer_relevant", now)
-                db.execute("DELETE FROM planned WHERE source=?", (source,))
+    active = {}
+    task_rows = {}
+    linked = {(lid, tid): done for lid, tid, done in db.execute(
+        "SELECT list_id,task_id,max(done) FROM task_links GROUP BY list_id,task_id")}
+    for row in results.get("tasks", []):
+        if (row.get("deleted") or not row.get("id") or row.get("status") != "needsAction"
+                or linked.get((row.get("list"), row["id"])) is not None):
+            continue
+        source = task_source(row)
+        task_rows[source] = row if source not in task_rows else None
+        active[source] = [row.get("title","")[:120], (row.get("due") or "")[:10], (row.get("notes") or "")[:600]]
     # Inbox summaries are for urgent alerts and planner failures. Reintroducing them
     # as reminder candidates after the live cursor advances would undo a quiet decision.
     for _, ident, text in results.get("delegated", [])[:8]:
@@ -343,6 +355,9 @@ async def plan(r, results, recent, now, seen=(), *, wake=None):
     db.execute("DELETE FROM commitments WHERE state IN ('completed','no_longer_relevant') AND changed<=?", (now-86400,))
     topics = commitments.snapshot(db, now, closed=True)
     known = dict(db.execute("SELECT source,task FROM planned"))
+    for source, row in task_rows.items():
+        if row and (row.get("list"), row["id"]) in linked:
+            known.setdefault(source, None)
     reviewed = {row[0] for row in db.execute("SELECT source FROM followup_seen")}
     pending = followups.plans(db, now)
     recent_sources = {}
@@ -426,15 +441,8 @@ async def plan(r, results, recent, now, seen=(), *, wake=None):
     state = initiative.planning(db, {**work, **candidates}, active if "tasks" in results else None, now,
                                 context=[*finished, *inbox, *unlisted])
     options = delegation.opportunities(db, candidates, prep_sources)
-    existing, shown = [], {}
-    for ident, title, due, once in db.execute("""SELECT id,title,due,urgent=0 AND period=0 AND batch IS NULL
-            FROM tasks WHERE next IS NOT NULL ORDER BY due LIMIT 80""").fetchall():
-        existing.append([title, due and datetime.fromtimestamp(due, IST).isoformat()])
-        # Alarms, repeats and medicine are hers to stop.
-        if once and not commitments.medicine_check(title):
-            shown["reminder:"+ident] = title, due
-            existing[-1].append("reminder:"+ident)
-    opened = {k: v for k, v in opened.items() if k in candidates or k in work}
+    existing = [[title, due and datetime.fromtimestamp(due, IST).isoformat()]
+                for title, due in db.execute("SELECT title,due FROM tasks WHERE next IS NOT NULL ORDER BY due LIMIT 80")]
     remaining = max(0, min(remaining, 2))
     prompt = Path(__file__).with_name("HEARTBEAT.md").read_text()
 
@@ -591,13 +599,7 @@ async def plan(r, results, recent, now, seen=(), *, wake=None):
         schedule.decide(items.get("next_minutes") if isinstance(items, dict) else None, sleep=hints.get("sleep"))
     saved = None
     note = None
-    stale = []
     if isinstance(items, dict):
-        if isinstance(items.get("remove"), list):
-            stale = [x for x in items["remove"] if isinstance(x, dict)]
-            for item in stale:
-                if isinstance(item.get("source"), str):
-                    candidates.pop(item["source"], None)
         code = items.get("repair")
         if isinstance(code, str) and code in recurring and counts[code] >= 2:
             if messaging_diagnostics.report(code):
@@ -687,6 +689,8 @@ async def plan(r, results, recent, now, seen=(), *, wake=None):
                 continue
             db.execute("INSERT INTO tasks(id,title,due,priority,explicit,next,checkin) VALUES(?,?,?,1,1,?,?)",
                        (ident,title,due,due,checkin(item.get("question"), item.get("options"))))
+            if row := task_rows.get(source):
+                commitments.link_task(db, ident, row)
             if (item.get("voice_call") is True and source.startswith(("task:", "event:"))
                     and 9 <= datetime.fromtimestamp(due, IST).hour < 20 and due <= now + 3600):
                 db.execute("UPDATE tasks SET voice_call=1 WHERE id=?", (ident,))
@@ -698,7 +702,6 @@ async def plan(r, results, recent, now, seen=(), *, wake=None):
         finally:
             db.execute("RELEASE plan_reminder")
         r.wake.set()
-    await clear_stale(r, stale, opened, shown, now, valid)
     if note and not saved and "note_context" in state and valid():
         sent = int(time.time())
         if note_due(sent):
@@ -711,7 +714,8 @@ def tasks(home, now):
     rows = []
     for list_id in [row["id"] for row in lists] or ["@default"]:
         rows.extend({**row, "list": list_id} for row in
-                    google(home, "tasks", "list", list_id, "--show-assigned", "--all")["tasks"] or [])
+                    google(home, "tasks", "list", list_id, "--show-assigned", "--show-completed", "--show-hidden",
+                           "--all", "--max", "100")["tasks"] or [])
     return rows
 
 
@@ -1195,7 +1199,7 @@ async def tick(r):
     now = int(time.time())
     db = r.db
     db.execute("CREATE TABLE IF NOT EXISTS heartbeat_seen(id TEXT PRIMARY KEY, sent INTEGER)")
-    db.execute("DELETE FROM heartbeat_seen WHERE sent < ? AND id NOT LIKE 'removed:%'", (now - 14 * 86400,))
+    db.execute("DELETE FROM heartbeat_seen WHERE sent < ?", (now - 14 * 86400,))
     seen = {row[0] for row in db.execute("SELECT id FROM heartbeat_seen")}
     # Overlap short collection races. Recheck held items against current inbox replies before asking.
     cursors = {k:t-180 for k,t in db.execute("SELECT source,checked FROM inbox_cursor")}
@@ -1207,6 +1211,8 @@ async def tick(r):
     collected = now
     results = await asyncio.to_thread(collect, r.home, datetime.fromtimestamp(now, IST), cursors, seen, held)
     log.info("Menaka heartbeat checked %s", ",".join(results))
+    if "tasks" in results:
+        await sync_tasks(r, results["tasks"], int(time.time()))
     if "inbox_checked" in results:
         log.info("Heartbeat sources fresh=%d partial=%d stale=%d unavailable=%d",
                  *(len(results.get("inbox_"+k, ())) for k in ("checked","partial","stale","unavailable")))
@@ -1429,18 +1435,35 @@ class HeartbeatSchedule:
         log.info("Next Menaka check by %s IST", datetime.fromtimestamp(self.due(now), IST).strftime("%H:%M"))
 
 
+def task_sync_due(db, refresh, now):
+    if db.execute("SELECT 1 FROM task_links WHERE done IS NOT NULL LIMIT 1").fetchone():
+        return True
+    return now >= refresh and db.execute("""SELECT 1 FROM task_links UNION ALL SELECT 1 FROM planned
+        WHERE source LIKE 'task:%' AND task IS NOT NULL LIMIT 1""").fetchone() is not None
+
+
 async def heartbeat(reminders):
     schedule = reminders.a.heartbeat_schedule
+    refresh = retry = 0
     while True:
         try:
             schedule.changed.clear()
             delay = schedule.due(time.time()) - time.time()
             if delay > 0:
                 try:
-                    await asyncio.wait_for(schedule.changed.wait(), delay)
+                    # A Done can arrive via a separate tool process while the planner sleeps.
+                    await asyncio.wait_for(schedule.changed.wait(), min(delay, 30))
                     continue
                 except asyncio.TimeoutError:
-                    pass
+                    if delay > 30:
+                        now = int(time.time())
+                        if now >= retry and task_sync_due(schedule.db, refresh, now):
+                            refresh = retry = now + 300
+                            rows = await asyncio.to_thread(tasks, reminders.home, datetime.now(IST))
+                            await sync_tasks(reminders, rows, int(time.time()))
+                            if not task_sync_due(schedule.db, refresh, now):
+                                retry = 0
+                        continue
             schedule.minutes = None
             started = int(time.time())
             if unlock.triggered(schedule.db, time.time()):
@@ -1448,6 +1471,7 @@ async def heartbeat(reminders):
                 schedule.retry_unlock_after = time.time() + 20
             try:
                 await tick(reminders)
+                refresh = time.time() + 300
             except Exception as exc:
                 log.warning("Heartbeat paused until next tick (%s)", type(exc).__name__)
                 schedule.decide(10)

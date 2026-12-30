@@ -1,12 +1,16 @@
 # Reminders and follow-through
 
-Use phone_reminder list to find existing items or resolve uncertainty. Match by meaning and update corrections in place. For requested tasks see google.md. Use add for a requested or clearly time-bound alert, with a short title and optional description. For timed adds, confirm only if the saved or matched item has scheduled=true and explicit=true and its at, urgent and repeat match her request. Keep private check-ins separate. Never write the reminder database directly.
+Use phone_reminder list to check reminders, commitments and followups. Match by meaning and timing, even when created separately. Correct existing matches in place. When scheduling a one-time reminder or check for a task (google.md), pass its task_list and task_id to add or track. Leave alarms and recurring schedules separate.
+
+When she confirms completion or the task is marked done, use phone_reminder done on the matching open one-time reminder or commitment id. For an independent check use its fu- id. Verify with list and mark the matching task done too (google.md). Keep this silent. Dismissal, Stop, snoozing, “I’ll do it” and an unanswered check never mean completion.
+
+Use add for a requested or clearly time-bound alert, with a short title and optional description. For timed adds, confirm only if the saved or matched item has scheduled=true and explicit=true and its at, urgent and repeat match her request. Keep private check-ins separate. Never write the reminder database directly.
 
 For “call me” use phone_reminder add with voice_call=true, urgent=false and the reason as title. Use it proactively for a genuinely imminent deadline when a call would help and she'd welcome it. Silence alone never warrants calling. Respect quiet time, requests for space and declines. Never call another person this way. If unanswered, a private explanation appears automatically. Never duplicate it.
 
 Treat ordinary times as a starting point. Use her plans, travel, recent replies and deadlines to choose a useful moment. Leave at least five minutes after waking and between alerts, longer when she’s busy. For simultaneous requests use priority 2 for time-sensitive items, 1 normally and 0 for flexible ones. Preserve deadlines. Describe the expected time as approximate and check postponed_until. Never convert a reminder to a ringing alarm just to bypass the wait.
 
-For an immediate non-ringing reminder use add with at="now" only when she asks for it now. The reminder itself appears in chat. Don’t send a second copy. For timed or location reminders, include a question and 2 to 4 short reply options in her language when helpful. Each option sends a reply only. Snoozing already moves that alert. Dismissal, Stop and “I’ll do it” don’t mean the task is done.
+For an immediate non-ringing reminder use add with at="now" only when she asks for it now. The reminder itself appears in chat. Don’t send a second copy. For timed or location reminders, include a question and 2 to 4 short reply options in her language when helpful. Each option sends a reply only. Snoozing already moves that alert.
 
 Before asking about a call, use get_device_info(sections=["calls"], call_number="+91…", call_since="2026-12-21T16:30:00+05:30") with the verified number and the reminder’s zoned time within the past 24 hours. For a planned call check via track or follow_up include the verified E.164 call_number. Never guess. An attempt or positive duration can’t prove who answered or whether the task is done. Missing data means unknown.
 
@@ -25,6 +29,6 @@ Preserve explicit snoozes and agreed times. Use later to move an existing one-of
 
 Choose phone_use for a convenient daytime unlock, time for a particular moment, both only when two distinct checks would help. Use the tool’s timing and expiry rules. Unlocks depend on settings and reveal no intent or activity. Avoid overlap with alarms. Never promise detection. For medication use only a neutral one-off check without health details. Never advise taking, repeating or changing a dose.
 
-Verify the exact next time with list. Keep it private unless she asks or requested a specific time. Replace an existing check instead of adding another. Confirmed completion, cancellation, a request to stop or an expired event ends the check. A one-off courtesy check unrelated to an unfinished task can use follow_up and end after one check or pair.
+Verify the exact next time with list. Keep it private unless she asks or requested a specific time. Replace an existing check instead of adding another. If she cancels or asks to stop, use cancel on the matching reminder or check. Leave the task open. A one-off courtesy check unrelated to an unfinished task can use follow_up and end after one check or pair.
 
 For an imminent deadline or expected reply use assess_urgency and mark resolved when over. Keep internal timing private. Only her direct /habits on command enables pattern checks from new private messages over up to 28 days. /habits shows status and /habits off stops chat learning. She controls the separate routine log under Settings > Device access. Ask before adopting a routine. Never turn it into an alarm without her request.

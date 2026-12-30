@@ -12,6 +12,10 @@ STATES = ("pending", "in_progress", "postponed", "waiting", *CLOSED)
 
 
 def init(db):
+    # A local Done survives deletion of the reminder and a gateway restart.
+    db.execute("""CREATE TABLE IF NOT EXISTS task_links(
+        reminder TEXT PRIMARY KEY, list_id TEXT NOT NULL, task_id TEXT NOT NULL,
+        etag TEXT NOT NULL, done INTEGER)""")
     db.execute("""CREATE TABLE IF NOT EXISTS commitments(
         id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, note TEXT DEFAULT '',
         review_at INTEGER, changed INTEGER, evidence INTEGER DEFAULT 0, last_sent INTEGER DEFAULT 0,
@@ -115,7 +119,18 @@ def public(row):
     return {k:v for k,v in row.items() if k not in ("version","evidence")}
 
 
+def link_task(db, key, row):
+    if row.get("list") and row.get("id") and row.get("etag"):
+        db.execute("INSERT OR IGNORE INTO task_links VALUES(?,?,?,?,NULL)",
+                   (key, row["list"], row["id"], row["etag"]))
+
+
 def finish(db, key, state, now):
+    if state == "completed":
+        db.execute("UPDATE task_links SET done=? WHERE reminder=? AND done IS NULL", (now, key))
+    else:
+        db.execute("DELETE FROM task_links WHERE reminder=? AND done IS NULL", (key,))
+        db.execute("UPDATE planned SET task=NULL WHERE task=? AND source LIKE 'task:%'", (key,))
     db.execute("DELETE FROM followups WHERE commitment=?", (key,))
     db.execute("""UPDATE commitments SET state=?,changed=?,note='',review_at=NULL,retry_until=NULL,version=?
                   WHERE id=? AND state NOT IN ('completed','no_longer_relevant')""",

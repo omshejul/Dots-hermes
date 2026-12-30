@@ -80,7 +80,7 @@ def google_outcome(args, output):
         if op[1] == "undo" and task.get("status") != "needsAction":
             continue
         title = " ".join(str(task.get("title") or "").split()).lstrip("🔵🟢❓️ ")
-        yield labels[op], title or "Google Tasks"
+        yield labels[op], title or "Untitled task"
 
 
 def record_google(args, output):

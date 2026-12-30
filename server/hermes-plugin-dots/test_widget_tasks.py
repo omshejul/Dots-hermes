@@ -2,7 +2,8 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
-from . import widget_tasks
+import sqlite3
+from . import widget_tasks, heartbeat, reminders, commitments
 from .adapter import DotsAdapter
 
 
@@ -18,9 +19,12 @@ class WidgetTasks(IsolatedAsyncioTestCase):
         self.writes = []
         self.enterContext(patch.object(widget_tasks, "google_account", return_value="owner"))
         self.enterContext(patch.object(widget_tasks, "read", side_effect=self.google))
+        self.enterContext(patch.object(heartbeat, "google_account", return_value="owner"))
+        self.enterContext(patch.object(heartbeat, "read", side_effect=self.google))
 
     def google(self, tool, *args):
-        self.assertEqual((tool, *args[:4]), ("gog", "--account", "owner", "--no-input", "--json"))
+        self.assertEqual((tool, *args[:2]), ("gog", "--account", "owner"))
+        self.assertEqual(set(args[2:4]), {"--no-input", "--json"})
         if args[4] == "--readonly":
             self.assertIn("--all", args)
             if args[6] == "lists":
@@ -57,7 +61,10 @@ class WidgetTasks(IsolatedAsyncioTestCase):
 
     async def test_mobile_result_only_to_authenticated_phone(self):
         phone, web = object(), object()
-        a = SimpleNamespace(reminders=SimpleNamespace(home=None), _push=AsyncMock(),
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        reminders.init(db)
+        a = SimpleNamespace(reminders=SimpleNamespace(home=None, db=db), _push=AsyncMock(),
                             _clients={phone: {"web":None}, web: {"web":"other"}})
         req = dict(type="widget_tasks", ref="abc")
         await DotsAdapter._on_frame(a, dict(req, complete=widget_tasks.sync(None)[0]["key"]), web)
@@ -66,6 +73,19 @@ class WidgetTasks(IsolatedAsyncioTestCase):
         await DotsAdapter._on_frame(a, req, phone)
         a._push.assert_awaited_once_with(dict(type="mobile_result", ref="abc", ok=True,
                                               items=widget_tasks.sync(None)), phone)
-        with patch.object(widget_tasks, "read", side_effect=OSError("offline")):
+        for lid in self.rows:
+            db.execute("INSERT INTO tasks(id,title) VALUES(?, 'Apply')", (lid,))
+            commitments.link_task(db, lid, dict(self.rows[lid][0], list=lid))
+        await DotsAdapter._on_frame(a, dict(req, complete=widget_tasks.sync(None)[0]["key"]), phone)
+        self.assertEqual(db.execute("SELECT id FROM tasks").fetchall(), [("b",)])
+        self.assertEqual(db.execute("SELECT * FROM chat_actions").fetchall(), [])
+        with patch.object(heartbeat, "read", side_effect=OSError("offline")):
             await DotsAdapter._on_frame(a, req, phone)
         a._push.assert_awaited_with(dict(type="mobile_result", ref="abc", ok=False), phone)
+
+
+    def test_disappearing_task_does_not_confirm_a_tap(self):
+        token = widget_tasks.sync(None)[0]["key"]
+        with patch.object(widget_tasks, "read", side_effect=lambda *a: self.rows["a"].pop(0)):
+            with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
+                widget_tasks.sync(None, token)

@@ -440,7 +440,7 @@ class Tests(IsolatedAsyncioTestCase):
 
     async def test_planner_links_only_normal_reminders_and_reconciles(self):
         from . import heartbeat as h
-        rows = [dict(id="a",title="Pick up keys",status="needsAction",due="2030-02-01")]
+        rows = [dict(id="a",list="L",etag="v1",title="Pick up keys",status="needsAction",due="2030-02-01")]
         source = "task:"+h.key("a","2030-02-01","Pick up keys",None)
         choices = dict(question="Got them?", options=["Yes", "Not yet"])
         reply = json.dumps([dict(source=source,title="Keys",at="2030-02-01T10:00",urgent=True, **choices)])
@@ -451,7 +451,9 @@ class Tests(IsolatedAsyncioTestCase):
             self.assertEqual(len(items),1)
             self.assertFalse(items[0]["urgent"])
             self.assertEqual(self.db.execute("SELECT checkin FROM tasks").fetchone(), (r.checkin(**choices),))
+            self.assertEqual(self.db.execute("SELECT list_id,task_id,etag FROM task_links").fetchall(), [("L","a","v1")])
             rows[0]["status"]="completed"
+            await h.sync_tasks(self.s, rows, self.now)
             await h.plan(self.s, {"tasks": rows}, [], self.now)
             self.assertFalse(self.s.profile()["items"])
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 
-from . import heartbeat as h, reminder_voice
+from . import heartbeat as h, reminder_voice, reminders, commitments
 from .reminders import init
 
 
@@ -289,110 +289,110 @@ class Check(IsolatedAsyncioTestCase):
                                          ("2030-01-02","needsAction"),("","needsAction")])]}
         self.assertEqual(h.tasks(None,self.now),[{**row,"list":"@default"} for row in google.return_value["tasks"]])
 
-    def stale_setup(self):
-        self.setup_planner()
-        self.db.isolation_level = None
-        self.db.execute("CREATE TABLE heartbeat_seen(id TEXT PRIMARY KEY, sent INTEGER)")
-        patcher = patch.object(h, "google_account", return_value="a")
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    async def stale_plan(self, rows, remove, live=None, write=None):
-        """Run one plan against fictional Google Tasks. Return payload and the writes made."""
-        state = {row["id"]: dict(row) for row in (live or rows)}
-        writes = []
-
-        def read(tool, *args, **kw):
-            ident = args[-1]
-            if "done" in args:
-                self.assertLess(args.index("--results-only"), args.index("tasks"))
-                writes.append(ident)
-                if write != "lost":
-                    state[ident]["status"] = "completed"
-                if write:
-                    raise h.subprocess.TimeoutExpired("gog", 40)
-            else:
-                self.assertIn("--readonly", args)
-            return {"task": state[ident]}
-        with patch.object(h, "read", side_effect=read), patch.object(
-                reminder_voice, "isolated_reply", return_value=h.json.dumps(dict(remove=remove))) as reply:
-            await h.plan(self.r, {"tasks": rows}, [], int(self.now.timestamp()))
-        return h.json.loads(reply.call_args.args[1]), writes
+        self.assertIn("--show-completed", google.call_args.args)
+        self.assertIn("--show-hidden", google.call_args.args)
 
     @staticmethod
     def task(ident="t1", **extra):
-        return {**dict(id=ident, list="L", title="🟢 Pack for "+ident, due="2029-12-30T00:00:00Z",
+        return {**dict(id=ident, list="L", etag="v1", title="🟢 Pack for "+ident, due="2029-12-30T00:00:00Z",
                        notes="Fictional", status="needsAction"), **extra}
 
-    async def test_stale_task_moves_to_completed_with_a_receipt(self):
-        self.stale_setup()
-        row = self.task()
-        src = h.task_source(row)
-        self.db.execute("INSERT INTO planned VALUES(?,'r1',0)", (src,))
-        self.db.execute("INSERT INTO tasks(id,title,due,next) VALUES('r1','Pack',1893500000,1893500000)")
-        payload, writes = await self.stale_plan([row], [dict(source=src, reason="The trip is over.")])
-        self.assertEqual(writes, ["t1"])
-        self.assertIn(["Pack", "2030-01-01T17:43:20+05:30", "reminder:r1"], payload["existing"])
-        self.assertEqual(self.db.execute("SELECT * FROM tasks").fetchall(), [])
-        (label, detail), = self.db.execute("SELECT label,detail FROM chat_actions")
-        self.assertEqual(label, "Outdated task removed")
-        self.assertIn("The trip is over.\nStill under Completed", detail)
-        # She reopened it, so it stays.
-        _, writes = await self.stale_plan([row], [dict(source=src, reason="The trip is over.")])
-        self.assertEqual(writes, [])
+    def linked(self, ident="r1", **extra):
+        row = self.task(**extra)
+        self.db.execute("INSERT INTO tasks(id,title,due,next,batch) VALUES(?,'Pack',1893500000,1893500000,?)",
+                        (ident, "batch-"+ident))
+        commitments.link_task(self.db, ident, row)
+        return row
 
-    async def test_stale_removal_skips_anything_changed_shared_partial_or_unseen(self):
-        self.stale_setup()
-        row = self.task()
-        item = [dict(source=h.task_source(row), reason="Over.")]
-        for live in ({"title": "🟢 New plan"}, {"notes": "User notes: keep"}, {"status": "completed"}):
-            _, writes = await self.stale_plan([row], item, live=[{**row, **live}])
-            self.assertEqual(writes, [])
-        for extra in ({"assignmentInfo": {"surfaceType": "DOCUMENT"}}, {"notes": "n"*601}):
-            changed = self.task(**extra)
-            _, writes = await self.stale_plan([changed], [dict(source=h.task_source(changed), reason="Over.")])
-            self.assertEqual(writes, [])
-        _, writes = await self.stale_plan([row, self.task("child", parent="t1")], item)
-        self.assertEqual(writes, [])
-        for bad in ([dict(source="task:nope", reason="Over.")], [dict(source=item[0]["source"])], ["x"], "x"):
-            _, writes = await self.stale_plan([row], bad)
-            self.assertEqual(writes, [])
+    @patch.object(reminder_voice, "isolated_reply")
+    async def test_stale_suggestions_never_complete_or_remove(self, reply):
+        self.setup_planner()
+        row = self.linked()
+        reply.return_value = h.json.dumps(dict(remove=[dict(source=src, reason="The trip is over.")
+                                    for src in [h.task_source(row), "reminder:r1"]]))
+        with patch.object(h, "read") as read:
+            await h.plan(self.r, {"tasks": [row]}, [], int(self.now.timestamp()))
+            read.assert_not_called()
+        self.assertEqual(self.db.execute("SELECT id FROM tasks").fetchall(), [("r1",)])
         self.assertEqual(self.db.execute("SELECT * FROM chat_actions").fetchall(), [])
 
-    async def test_stale_removal_is_bounded_and_never_writes_twice(self):
-        self.stale_setup()
-        rows = [self.task(f"t{i}") for i in range(8)]
-        remove = [dict(source=h.task_source(row), reason="Over.") for row in rows]
-        _, writes = await self.stale_plan(rows, remove)
-        self.assertEqual(len(writes), 3)
-        _, writes = await self.stale_plan(rows[3:], remove[3:])
-        self.assertEqual(len(writes), 2)
-        _, writes = await self.stale_plan(rows[5:], remove[5:])
-        self.assertEqual(writes, [])
+    async def test_hidden_completion_clears_prior_plan_and_checks_even_while_busy(self):
+        now = int(self.now.timestamp())
+        row = self.task(status="completed", hidden=True)
+        self.db.execute("INSERT INTO planned VALUES(?,'r1',0)", (h.task_source(row),))
+        self.db.execute("INSERT INTO tasks(id,title,due,next) VALUES('r1','Pack',?,?)", (now,now))
+        commitments.handed_off(self.db, "r1", "Pack", now, True)
+        self.r.busy = lambda: True
+        with patch.object(h, "collect", return_value={"tasks": [row]}), patch.object(h, "read") as read:
+            await h.tick(self.r)
+            read.assert_not_called()
+        self.assertEqual(self.db.execute("SELECT state FROM commitments").fetchall(), [("completed",)])
+        for table in ("tasks","planned","followups","task_links","chat_actions"):
+            self.assertFalse(self.db.execute("SELECT * FROM " + table).fetchall(), table)
 
-    async def test_stale_removal_reads_back_an_uncertain_write(self):
-        for write, receipts in (("late", 1), ("lost", 0)):
-            with self.subTest(write):
-                self.setUp()
-                self.stale_setup()
-                row = self.task()
-                _, writes = await self.stale_plan([row], [dict(source=h.task_source(row), reason="Over.")], write=write)
-                self.assertEqual(writes, ["t1"])
-                self.assertEqual(self.db.execute("SELECT count(*) FROM chat_actions").fetchone()[0], receipts)
+    async def test_open_missing_deleted_or_different_list_never_close(self):
+        row = self.linked()
+        for rows in ([], [row], [dict(row,status="completed",deleted=True)], [dict(row,list="B",status="completed")]):
+            await h.sync_tasks(self.r, rows, 10)
+        self.assertEqual(self.db.execute("SELECT id FROM tasks").fetchall(), [("r1",)])
 
-    async def test_stale_reminder_removal_leaves_alarms_repeats_and_medicine(self):
-        self.stale_setup()
-        for ident, title, urgent, period in (("one", "Leave for the fair", 0, 0), ("alarm", "Wake", 1, 0),
-                                             ("daily", "Stretch", 0, 1), ("med", "Take tablets", 0, 0)):
-            self.db.execute("INSERT INTO tasks(id,title,due,next,urgent,period) VALUES(?,?,1893500000,1893500000,?,?)",
-                            (ident, title, urgent, period))
-        payload, _ = await self.stale_plan([], [dict(source="reminder:one", reason="The fair was cancelled.")])
-        self.assertEqual([x[2:] for x in payload["existing"] if x[0] != "Leave for the fair"], [[], [], []])
-        self.assertEqual({x for x, in self.db.execute("SELECT id FROM tasks")}, {"alarm", "daily", "med"})
-        for ident in ("alarm", "daily", "med"):
-            await self.stale_plan([], [dict(source="reminder:"+ident, reason="Over.")])
-        self.assertEqual(self.db.execute("SELECT count(*) FROM tasks").fetchone()[0], 3)
-        self.assertEqual(self.db.execute("SELECT label FROM chat_actions").fetchall(), [("Outdated reminder removed",)])
+    async def test_cancellation_snooze_and_alarm_stop_never_complete(self):
+        row = self.linked()
+        self.assertTrue(reminders.respond(self.db, "batch-r1", "later", 10))
+        with patch.object(h, "close_task") as write:
+            await h.sync_tasks(self.r, [row], 20)
+            reminders.manage(self.db, dict(action="cancel",id="r1"))
+            self.assertTrue(reminders.respond(self.db, "alarm-other-123", "done", 20))
+            await h.sync_tasks(self.r, [row], 30)
+            write.assert_not_called()
+        self.assertFalse(self.db.execute("SELECT * FROM task_links").fetchall())
+
+    async def test_phone_done_and_tool_done_write_once_and_read_back_after_timeout(self):
+        now = int(self.now.timestamp())
+        row = self.linked()
+        self.linked("r2")
+        self.assertTrue(reminders.respond(self.db, "batch-r1", "done", now))
+        self.assertEqual(reminders.manage(self.db, dict(action="done", id="r2")), {"updated":1})
+        writes = []
+        def read(tool, *args):
+            self.assertEqual(args[-2:], ("L", "t1"))
+            if "done" in args:
+                self.assertLess(args.index("--results-only"), args.index("tasks"))
+                writes.append(args[-1])
+                raise h.subprocess.TimeoutExpired("gog", 40)
+            self.assertIn("--readonly", args)
+            return {"task": dict(row, status="completed" if writes else "needsAction")}
+        with patch.object(h, "read", side_effect=read), patch.object(h, "google_account", return_value="a"):
+            await h.sync_tasks(self.r, [row], now)
+            await h.sync_tasks(self.r, [self.task()], now+1)  # reopened
+        self.assertEqual(writes, ["t1"])
+        self.assertEqual(row["status"], "completed")
+        self.assertFalse(self.db.execute("SELECT * FROM task_links").fetchall())
+        self.assertEqual(self.db.execute("SELECT count(*) FROM chat_actions").fetchone()[0], 2)
+
+    async def test_unconfirmed_retries_only_the_same_open_revision(self):
+        row = self.linked()
+        reminders.respond(self.db, "batch-r1", "done", 10)
+        with patch.object(h, "close_task", side_effect=[TimeoutError, False, True]) as write:
+            await h.sync_tasks(self.r, [row], 20)
+            init(self.db)
+            await h.sync_tasks(self.r, [row], 21)
+            self.assertEqual(self.db.execute("SELECT done FROM task_links").fetchone(), (10,))
+            await h.sync_tasks(self.r, [row], 22)
+            self.assertEqual(write.call_count, 3)
+        self.assertFalse(self.db.execute("SELECT * FROM task_links").fetchall())
+
+    async def test_changed_reopened_assigned_or_parent_is_not_completed(self):
+        row = self.linked()
+        reminders.respond(self.db, "batch-r1", "done", 10)
+        with patch.object(h, "read") as write:
+            await h.sync_tasks(self.r, [dict(row, assignmentInfo={"surfaceType":"DOCUMENT"})], 11)
+            await h.sync_tasks(self.r, [row, self.task("child",parent="t1")], 12)
+            with patch.object(h, "google", return_value={"task":dict(row,etag="v2")}):
+                await h.sync_tasks(self.r, [row], 13)
+            await h.sync_tasks(self.r, [dict(row,etag="v3")], 14)
+            write.assert_not_called()
+        self.assertFalse(self.db.execute("SELECT * FROM task_links").fetchall())
 
     @patch.object(h, "read")
     def test_delegated_only(self, read):
@@ -468,6 +468,26 @@ class ScheduleTest(IsolatedAsyncioTestCase):
         self.db = sqlite3.connect(":memory:", isolation_level=None)
         self.addCleanup(self.db.close)
         self.schedule = h.HeartbeatSchedule(self.db)
+
+    async def test_linked_done_syncs_while_planner_sleeps(self):
+        init(self.db)
+        row = Check.task()
+        commitments.link_task(self.db, "r", row)
+        commitments.finish(self.db, "r", "completed", 10)
+        r = SimpleNamespace(a=SimpleNamespace(heartbeat_schedule=self.schedule),db=self.db,home=None)
+        async def timeout(wait, seconds):
+            wait.close()
+            self.assertEqual(seconds, 30)
+            raise h.asyncio.TimeoutError
+        with patch.object(self.schedule, "due", side_effect=[h.time.time()+3600, h.asyncio.CancelledError]), \
+             patch.object(h.asyncio, "wait_for", side_effect=timeout), \
+             patch.object(h, "tasks", return_value=[row]), patch.object(h, "close_task", return_value=True) as close, \
+             patch.object(h.asyncio, "sleep") as sleep, patch.object(h, "tick") as tick, self.assertRaises(h.asyncio.CancelledError):
+            await h.heartbeat(r)
+        close.assert_called_once()
+        sleep.assert_not_called()
+        tick.assert_not_called()
+        self.assertFalse(self.db.execute("SELECT * FROM task_links").fetchall())
 
     async def test_scheduler_recovers(self):
         reminders = SimpleNamespace(a=SimpleNamespace(heartbeat_schedule=self.schedule))

@@ -191,6 +191,36 @@ class PersonalToolsTest(unittest.TestCase):
             self.assertEqual(tools.technical_consult("report"), {"status": "invalid"})
             self.assertEqual(request.call_count, 4)
 
+    def test_linked_add_and_track_persist_completion_across_tool_calls(self):
+        import time
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tools, "HOME", Path(tmp)):
+            folder = Path(tmp) / ".hermes/platforms/dots"
+            folder.mkdir(parents=True)
+            db = sqlite3.connect(folder / "history.db")
+            self.addCleanup(db.close)
+            init(db)
+            db.execute("CREATE TABLE events(seq INTEGER PRIMARY KEY,chat TEXT,data TEXT)")
+            entry = dict(role="user", type="message", text="Packed", ts=int(time.time()*1000))
+            db.execute("INSERT INTO events VALUES(1,'owner',?)", (json.dumps(entry),))
+            db.commit()
+            link = dict(task_list="list1",task_id="pack")
+            task = dict(id="pack",etag="v1",status="needsAction")
+            with patch("heartbeat.google", return_value={"task":task}) as google:
+                one = tools.phone_reminder("add", "Pack", "2099-01-02T12:00", **link)
+                two = tools.phone_reminder("track", "Packing", mode="none", **link)
+                google.assert_called_with(Path(tmp)/".hermes","tasks","get","list1","pack")
+                with self.assertRaises(ValueError):
+                    tools.phone_reminder("add", "Daily", "2099-01-02T12:00", repeat="daily", **link)
+                with self.assertRaises(ValueError):
+                    tools.phone_reminder("add", "Wake", "2099-01-02T12:00", urgent=True, **link)
+                with self.assertRaises(ValueError):
+                    tools.phone_reminder("add", "Wrong", "2099-01-02T12:00", task_list="list1",task_id="other")
+            tools.phone_reminder("done", id=one["id"])
+            tools.phone_reminder("track", id=two["id"],state="completed")
+            self.assertEqual(db.execute("SELECT list_id,task_id,etag FROM task_links WHERE done IS NOT NULL").fetchall(),
+                             [("list1","pack","v1")] * 2)
+            self.assertFalse(tools.phone_reminder("list")["tasks"])
+
     def test_alert(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tools, "HOME", Path(tmp)):
             folder = Path(tmp) / ".hermes/platforms/dots"

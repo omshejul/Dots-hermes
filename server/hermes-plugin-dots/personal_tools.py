@@ -344,8 +344,10 @@ def phone_reminder(action: Literal["list", "add", "later", "done", "cancel", "fo
                    mode: Literal["phone_use", "time", "both", "review", "none"] | None = None,
                    state: Literal["pending", "in_progress", "postponed", "waiting", "completed", "no_longer_relevant"] | None = None,
                    second: str = "", requested_check: bool = False, call_number: str = "",
-                   wake_up: bool = False, sleep_from: str = "", priority: int = 1, voice_call: bool = False) -> dict:
+                   wake_up: bool = False, sleep_from: str = "", priority: int = 1, voice_call: bool = False,
+                   task_list: str = "", task_id: str = "") -> dict:
     """Use add with a short title and optional description. Use ISO datetime in IST for add/later, or at="now" for an immediate non-ringing add. The reminder appears in chat, so don't send it again. Use returned id for changes. Verify scheduled, explicit, at, urgent and repeat. Treat ordinary times as targets. Use priority 2 for time-sensitive adds, 1 normally, 0 for flexible ones. Allow at least five minutes after waking and between reminders. Check postponed_until. List only to find items or resolve uncertainty.
+    For a scheduled one-time add or open track matching a task, pass task_list (actual list ID) and task_id to sync completion privately.
     Set voice_call=true on one-off add to call her in Menaka when requested or when an imminent deadline warrants it and a call would be welcome. Never for third parties, alarms or routine nudges. A missed call leaves one private chat message.
     When useful include a question and 2-4 short reply options in her language. These are ordinary replies. Dismissal, Stop and “I’ll do it” do not establish completion. After an unanswered follow-up the task stays open quietly. A check counts a delivery, not a delay.
     Default to ordinary reminders, including repeats. Use repeat=daily or weekly and the next future IST occurrence. Set urgent=true only for a requested ringing alarm or a truly time-critical event. Include a question and options for after Stop. Snooze or completion affects one occurrence. Cancel removes the series and later shifts the series when given its id.
@@ -364,6 +366,8 @@ def phone_reminder(action: Literal["list", "add", "later", "done", "cancel", "fo
     if action in ("add", "later") and len(at) <= 10:
         raise ValueError("A reminder needs a time")
     args = dict(action=action, title=title, at=at, id=id, explicit=True, urgent=urgent, description=description, question=question, options=options, repeat=repeat, mode=mode, state=state, second=second, requested_check=requested_check, call_number=call_number, wake_up=wake_up, sleep_from=sleep_from, priority=priority, voice_call=voice_call)
+    if task_list or task_id:
+        args.update(task_list=task_list, task_id=task_id)
     return json.loads(command(args, HOME / ".hermes"))
 
 
