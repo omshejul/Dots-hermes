@@ -199,6 +199,115 @@ def phone_hint(key, data):
     return unknown
 
 
+class AgentRelay:
+    """Private operator socket. No chat contents or credentials go back to the caller."""
+    TARGETS = {"app": None, "instagram-om": "friend", "instagram-shruti": "owner"}
+
+    def __init__(self, adapter):
+        self.adapter = adapter
+        self.db = adapter.reminders.db
+        self.workers = {}
+        self.closed = False
+
+    async def start(self, home):
+        self.db.execute("""CREATE TABLE IF NOT EXISTS agent_relays(
+            target TEXT, id TEXT, digest TEXT, instruction TEXT, state TEXT, PRIMARY KEY(target,id))""")
+        # A process may have stopped between a chat write and recording its receipt.
+        self.db.execute("UPDATE agent_relays SET state='unconfirmed',instruction=NULL WHERE state='running'")
+        path = home / "menaka-agents.sock"
+        path.unlink(missing_ok=True)
+        self.server = await asyncio.start_unix_server(self.handle, path=str(path), limit=128*1024,
+                                                       start_serving=False)
+        os.chmod(path, 0o600)
+        await self.server.start_serving()
+        for target, in self.db.execute("SELECT DISTINCT target FROM agent_relays WHERE state='queued'"):
+            self.wake(target)
+
+    def close(self):
+        self.closed = True
+        if hasattr(self, "server"):
+            self.server.close()
+        for worker in self.workers.values():
+            worker.cancel()
+
+    async def handle(self, reader, writer):
+        try:
+            try:
+                line = await asyncio.wait_for(reader.readline(), 3)
+                status = self.request(json.loads(line)) if line.endswith(b"\n") else "invalid"
+            except (ValueError, RecursionError, TimeoutError):
+                status = "invalid"
+            except Exception:
+                status = "unconfirmed"
+            writer.write(json.dumps({"status": status}).encode() + b"\n")
+            await writer.drain()
+        except OSError:
+            pass
+        finally:
+            writer.close()
+
+    def request(self, body):
+        if self.closed:
+            return "unavailable"
+        if not isinstance(body, dict) or body.keys() - {"id", "target", "text"}:
+            return "invalid"
+        target, rid = body.get("target"), body.get("id")
+        if (not isinstance(target, str) or target not in self.TARGETS or
+                not isinstance(rid, str) or not re.fullmatch("[0-9a-f]{32}", rid)):
+            return "invalid"
+        row = self.db.execute("SELECT state,digest FROM agent_relays WHERE target=? AND id=?", (target, rid)).fetchone()
+        if "text" not in body:
+            if row and row[0] == "delegated" and self.TARGETS[target]:
+                from .instagram_bridge import live_channel
+                if live_channel and (result := live_channel.relay_result(self.TARGETS[target], rid)):
+                    self.db.execute("UPDATE agent_relays SET state=? WHERE target=? AND id=?", (result, target, rid))
+                    return result
+            return row[0] if row else "unknown"
+        text = body["text"]
+        if not isinstance(text, str) or not text.strip() or len(text) > 16000:
+            return "invalid"
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        if row:
+            return row[0] if row[1] == digest else "conflict"
+        self.db.execute("INSERT INTO agent_relays VALUES(?,?,?,?,'queued')", (target, rid, digest, text))
+        self.wake(target)
+        return "queued"
+
+    def wake(self, target):
+        if target not in self.workers or self.workers[target].done():
+            self.workers[target] = asyncio.create_task(self.run(target))
+
+    async def run(self, target):
+        # One FIFO per destination. A busy app never holds up either Instagram session.
+        role = self.TARGETS[target]
+        while not self.closed:
+            row = self.db.execute("""SELECT id,instruction FROM agent_relays
+                WHERE target=? AND state='queued' ORDER BY rowid LIMIT 1""", (target,)).fetchone()
+            if not row:
+                return
+            rid, text = row
+            if role:
+                from . import instagram_bridge
+                channel = instagram_bridge.live_channel
+                if channel is None:
+                    await asyncio.sleep(3)
+                    continue
+            self.db.execute("UPDATE agent_relays SET state='running' WHERE target=? AND id=?", (target, rid))
+            try:
+                if role:
+                    outcome = await channel.relay_from_t3(role, rid, text)
+                else:
+                    outcome = await self.adapter.relay_from_t3(rid, text)
+            except Exception:
+                outcome = "unconfirmed"
+            if outcome == "busy":  # Explicit refusal before admission is the only safe retry.
+                self.db.execute("UPDATE agent_relays SET state='queued' WHERE target=? AND id=?", (target, rid))
+                await asyncio.sleep(3)
+            else:
+                self.db.execute("UPDATE agent_relays SET state=?,instruction=NULL WHERE target=? AND id=?",
+                                (outcome, target, rid))
+
+
 class PlaceBridge:
     def __init__(self, adapter):
         self.adapter = adapter
@@ -233,8 +342,13 @@ class PlaceBridge:
         path.unlink(missing_ok=True)
         self.server = await asyncio.start_unix_server(self.handle, path=str(path))
         os.chmod(path, 0o600)
+        if getattr(self.adapter, "_agent_name", "") == "Menaka":
+            self.agents = AgentRelay(self.adapter)
+            await self.agents.start(home)
 
     def close(self):
+        if hasattr(self, "agents"):
+            self.agents.close()
         if self.secret_pending:
             self.secret_cancel(self.secret_pending[0])
         if hasattr(self, "server"):
@@ -339,6 +453,8 @@ class PlaceBridge:
         from . import morning, topic_memory
         friend = False
         if isinstance(owner_turn, str) and owner_turn in _instagram_turns:
+            if _instagram_turns[owner_turn][0] == "relay":
+                return {"status": "owner_required"}
             friend = _instagram_turns[owner_turn][0] == "friend"
             if not friend and action == "forget":  # Excluding old app reviews requires an app history sequence.
                 return {"status": "need_app"}
@@ -491,6 +607,11 @@ class PlaceBridge:
             turn = _instagram_turns.get(token) if isinstance(token, str) else None
             if turn is None and not self.private_turn(token):
                 return {"status": "stale"}
+            if turn and turn[0] == "relay":
+                if args.get("channel") == "app":
+                    return {"status": "owner_required"}
+                return await asyncio.to_thread(search, self.adapter.reminders.home, args.get("query", ""),
+                                               "instagram", args.get("limit", 8), role="owner")
             return await asyncio.to_thread(search, self.adapter.reminders.home, args.get("query", ""),
                                            args.get("channel", "both"), args.get("limit", 8),
                                            role=turn[0] if turn else "owner")

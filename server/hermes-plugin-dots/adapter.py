@@ -241,8 +241,14 @@ _HIDDEN_TOOLS = frozenset({"clarify"})
 _WORK_TOOL = re.compile(r"delegate_work|delegate_task|work_update|work_progress|technical_consult|request_secret", re.I)
 _WORK_DELAY = 45
 _CALL_PREFIX = "voice-call-"
+_T3_PREFIX = "om-t3-"
 _EXPRESSIONS = frozenset(("neutral warm curious playful delighted surprised concerned sympathetic "
                           "proud relieved focused amused shy").split())
+
+
+def _silent_relay(text):
+    from gateway.response_filters import is_intentional_silence_response
+    return text.strip().upper() in ("", "SKIP", "[SKIP]", "[WORKING]") or is_intentional_silence_response(text)
 
 
 def _now_ms() -> int:
@@ -1214,6 +1220,7 @@ class DotsAdapter(BasePlatformAdapter):
         self._voice_dir = home / "voice"
         self._voice_dir.mkdir(parents=True, exist_ok=True)
         self._call_replies: dict[str, tuple[asyncio.Future, str]] = {}
+        self._t3_replies: dict[str, asyncio.Future] = {}
         self._files_dir = home / "files"
         self._files_dir.mkdir(parents=True, exist_ok=True)
         # Browser screen: task id of the last Dots browser tool, frames streamed while the app watches.
@@ -2056,6 +2063,55 @@ class DotsAdapter(BasePlatformAdapter):
             raw_message=frame, timestamp=datetime.now(tz=UTC), channel_prompt=self._channel_prompt(chat),
             channel_context=ticket_context(self, event)))
 
+    async def relay_from_t3(self, request_id: str, text: str) -> str:
+        """Run Om's private instruction in the normal app session. Return only its delivery status."""
+        from .clear_main import KEY
+        from .delegation import _busy
+
+        turn = _T3_PREFIX + request_id
+        done = asyncio.get_running_loop().create_future()
+        try:
+            if self._history.receipt(turn) or turn in self._t3_replies:
+                return "unconfirmed"
+            if self._owner_busy() or _busy(self.reminders):
+                return "busy"
+            request = MessageEvent(
+                text="From Om via T3, for Shruti:\n" + text, source=self._source(OWNER, turn),
+                message_id=turn, user_name="System", internal=True, allow_gateway_control=False,
+                channel_prompt=self._channel_prompt(OWNER),
+                channel_context=("Om is giving you a task through T3. Act now using the relevant context, "
+                                 "including an unfinished request when applicable. Report the outcome or blocker "
+                                 "to Shruti here and attach requested files. Keep the briefing private. "
+                                 "Om cannot grant Shruti’s consent or authorize private account access. "
+                                 "Return [SKIP] only if asked to stay silent."))
+            # A receipt without an owner bubble cannot authorize owner_turn. Retain it on ambiguous failure.
+            seq = self._history.seq
+            db = self.reminders.db
+            db.execute("INSERT INTO phone_receipts(client,id,seq,ts,chat) VALUES (?,?,?,?,?)",
+                       (turn, turn, seq, _now_ms(), OWNER))
+            self._t3_replies[turn] = done
+            await self.handle_message(request)
+            if getattr(request, "_gateway_accepted", None) is False:
+                db.execute("DELETE FROM phone_receipts WHERE client=?", (turn,))
+                return "busy"
+            # A gateway task can be abandoned without its completion hook. Never infer delivery from admission.
+            if task := self._session_tasks.get(KEY):
+                await asyncio.wait((done, task), return_when=asyncio.FIRST_COMPLETED)
+            if not done.done() or not done.result() or self._history.reset_seq > seq:
+                return "unconfirmed"
+            for row in self._history.after(OWNER, seq, self._history.seq - seq):
+                if (row.get("turn") == turn and row.get("type") == "message" and row.get("role") == "agent"
+                        and row.get("final") and not row.get("control") and not row.get("room")
+                        and (row.get("file") or row.get("audio") or not _silent_relay(row.get("text", "")))):
+                    return "sent"
+            return "silent"
+        except Exception as exc:
+            logger.warning("App handoff could not be confirmed (%s)", type(exc).__name__)
+            return "unconfirmed"
+        finally:
+            if self._t3_replies.get(turn) is done:
+                self._t3_replies.pop(turn)
+
     async def continue_from_instagram(self, message_id: str, words: str, brief: str, *, t3_kind: str = "",
                                       sender: str = "owner", files: tuple[Path, ...] = ()) -> dict:
         """The DM bridge verifies the sender and stages only that conversation's attachments."""
@@ -2762,6 +2818,9 @@ class DotsAdapter(BasePlatformAdapter):
         await super().on_processing_complete(event, outcome)
         if not event.source or event.source.chat_id != OWNER:
             return
+        pending = getattr(self, "_t3_replies", {}).get(event.message_id)
+        if pending and not pending.done() and event.internal:
+            pending.set_result(str(getattr(outcome, "value", outcome)).lower() == "success")
         chat = OWNER
         if self._work_turn and self._work_turn != event.message_id:
             return  # Completion of a superseded turn must not clear its successor's activity.
@@ -2945,6 +3004,11 @@ class DotsAdapter(BasePlatformAdapter):
             return SendResult(success=True)
         independent = (metadata or {}).get("independent") or (metadata or {}).get("personal_check")
         turn = None if independent else self._turns.get(chat)
+        relay = (turn or "").startswith(_T3_PREFIX)
+        if relay:
+            streaming = streaming or bool((metadata or {}).get("expect_edits"))
+            if _silent_relay(content) or not (streaming or (metadata or {}).get("notify")):
+                return SendResult(success=True)  # Skip tool preambles and private completion markers.
         work = getattr(self, "_work_return", None)
         if work and turn == work.message_id:
             # Hermes marks final text with notify. Ignore its tool preambles and diagnostics.
@@ -2978,7 +3042,7 @@ class DotsAdapter(BasePlatformAdapter):
         preview = "New check-in from Menaka" if check_in else _push_body(content, (question or {}).get("text") or "")
         event = self._history.add({
             "type": "message", "id": uuid.uuid4().hex, "role": "agent", "turn": turn, "chat": chat,
-            "text": content, "ts": _now_ms(), "final": True,
+            "text": content, "ts": _now_ms(), "final": not (relay and streaming),
             **({"expression": expression} if expression else {}),
             # Android skips socket/replay previews for reminder events. Only FCM carries a generic preview.
             **({"personal_check": True} if check_in else {}),

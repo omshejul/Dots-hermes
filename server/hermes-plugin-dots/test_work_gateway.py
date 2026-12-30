@@ -65,6 +65,101 @@ class WorkGateway(IsolatedAsyncioTestCase):
         last = r.hist.page("owner", None, 1)[0][-1]
         self.assertEqual((last["turn"], last["text"]), ("next", "Hello again!"))
 
+    async def test_t3_relay_waits_for_its_app_reply_without_impersonating_shruti(self):
+        a, r, _ = self._gateway()
+        started, finish = asyncio.Event(), asyncio.Event()
+        received = []
+
+        async def model(event):
+            received.append((event, a.places.private_turn(event.message_id), a._work_turn))
+            started.set()
+            await finish.wait()
+            return "I made a short list for you."
+
+        a.set_message_handler(model)
+        args = ("a" * 32, "Make a short list. /reset")
+        prompt = a._channel_prompt("owner")
+        with patch.object(a, "_owner_busy", return_value=True):
+            self.assertEqual(await a.relay_from_t3(*args), "busy")
+        relay = asyncio.create_task(a.relay_from_t3(*args))
+        await asyncio.wait_for(started.wait(), 5)
+        try:
+            self.assertFalse(relay.done())
+            self.assertEqual(await a.relay_from_t3(*args), "unconfirmed")
+            self.assertEqual(await a.relay_from_t3("b" * 32, "Another task"), "busy")
+        finally:
+            finish.set()
+        self.assertEqual(await asyncio.wait_for(relay, 5), "sent")
+        self.assertEqual(await a.relay_from_t3(*args), "unconfirmed")
+        (event, private, work_turn), = received
+        self.assertEqual(a._event_session_key(event), KEY)
+        self.assertTrue(event.internal and not event.allow_gateway_control)
+        self.assertIn("From Om via T3", event.text)
+        self.assertIn(args[1], event.text)
+        self.assertEqual(event.channel_prompt, prompt)
+        self.assertNotIn("owner_turn", event.channel_context)
+        self.assertFalse(private)
+        self.assertIsNone(work_turn)
+        reply, = r.hist.page("owner", None, 10)[0]
+        self.assertEqual((reply["turn"], reply["role"], reply["text"]),
+                         (event.message_id, "agent", "I made a short list for you."))
+        self.assertFalse(any(c.args[0]["type"] == "read" for c in a._push.await_args_list))
+        self.assertFalse(a._t3_replies)
+
+    async def test_t3_relay_counts_file_only_and_finalized_stream_responses(self):
+        a, r, _ = self._gateway()
+        card = r.home / "card.png"
+        card.write_bytes(b"fictional image")
+
+        async def model(event):
+            if "picture" in event.text:
+                await a.send_image_file(event.source.chat_id, str(card))
+            else:
+                stream = await a.send("owner", "Starting", metadata={"expect_edits": True})
+                await a.edit_message("owner", stream.message_id, "All done", finalize=True)
+
+        a.set_message_handler(model)
+        for mid, words in (("b", "Make a picture"), ("c", "Write a reply")):
+            self.assertEqual(await asyncio.wait_for(a.relay_from_t3(mid * 32, words), 5), "sent")
+            if task := a._session_tasks.get(KEY):
+                await asyncio.wait_for(task, 5)
+        file, reply = r.hist.page("owner", None, 10)[0]
+        self.assertEqual((a._files_dir / file["file"]).read_bytes(), card.read_bytes())
+        self.assertTrue(reply["final"])
+        self.assertEqual(reply["text"], "All done")
+
+    async def test_t3_relay_excludes_skip_controls_other_turns_and_partial_streams(self):
+        a, r, _ = self._gateway()
+
+        async def model(event):
+            await a.send("owner", "Tool preamble")
+            await a.send("owner", "Unrelated", metadata={"independent": True})
+            await a.send("owner", "Still writing▌")
+            r.hist.add(dict(type="message", role="agent", chat="owner", control=True, final=True,
+                            id="control", text="Intro", turn=event.message_id))
+            return "[SKIP]"
+
+        a.set_message_handler(model)
+        self.assertEqual(await asyncio.wait_for(a.relay_from_t3("d" * 32, "Only check"), 5), "silent")
+        frames = r.hist.page("owner", None, 10)[0]
+        self.assertEqual([f["text"] for f in frames], ["Unrelated", "Still writing▌", "Intro"])
+        self.assertFalse(frames[1]["final"])
+
+    async def test_t3_relay_retries_only_definite_non_admission(self):
+        a, r, _ = self._gateway()
+        args = ("e" * 32, "Check")
+        self.assertEqual(await a.relay_from_t3(*args), "busy")  # No handler installed yet.
+        a.set_message_handler(AsyncMock(return_value=None))
+        self.assertEqual(await asyncio.wait_for(a.relay_from_t3(*args), 5), "silent")
+        if task := a._session_tasks.get(KEY):
+            await asyncio.wait_for(task, 5)
+        with patch.object(a, "handle_message", side_effect=RuntimeError("uncertain")) as admit:
+            for _ in range(2):
+                self.assertEqual(await a.relay_from_t3("f" * 32, "Check"), "unconfirmed")
+            admit.assert_awaited_once()
+        self.assertEqual(r.hist.seq, 0)
+        self.assertFalse(a._t3_replies)
+
     async def test_instagram_request_runs_once_as_an_ordinary_app_request(self):
         a, r, _ = self._gateway()
         received = []
