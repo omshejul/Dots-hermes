@@ -21,6 +21,8 @@ Read this before changing Menaka. Each line cost a real failure. Add one when so
 
 ## Conversations and delivery
 
+- **Give the occasion to both prompts.** A kind daily note can miss New Year's Day. Private chat and the heartbeat decide separately. Check the date and recent wishes in both, including a greeting already woven into a reply.
+
 - **Test the whole reply route.** A T3 instruction has no Instagram message to quote or mark read. Hermes drops the reply anchor for internal events. Bind the local future with reply_anchor_override and strip the internal ID before sending to Instagram, including delayed results. Exercise the real Hermes handler in test_agent_relay.
 - **Check old photos against the inbox format.** The inbox can return an IMAGES message with numeric attachment type 2. A realtime fixture with type IMAGE missed this. Test retrieval by exact outgoing ID without relying on a cached file.
 
