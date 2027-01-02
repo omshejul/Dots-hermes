@@ -1171,7 +1171,7 @@ def ticket_context(adapter, event):
                 context["already_announced_for_reference_only"] = dict(facts=row[0], sent=item["text"])
                 break
     return ("Private references. Use owner_turn only with private_notes, search_conversations, edit_my_message, "
-            "present_ticket, request_secret or delegate_work. "
+            "phone_clock, present_ticket, request_secret or delegate_work. "
             "Use chat files only with present_ticket. Never display these references. ") + json.dumps(context)
 
 
@@ -1574,7 +1574,7 @@ class DotsAdapter(BasePlatformAdapter):
         if kind == "draft_question" and hasattr(self, "places"):
             await self.places.question(ws, frame)
             return
-        if kind in ("place_result", "device_result", "draft_result") and hasattr(self, "places"):
+        if kind in ("place_result", "device_result", "clock_result", "draft_result") and hasattr(self, "places"):
             self.places.receive(ws, frame)
             return
         if kind in ("hello", "routine_access"):
@@ -1587,6 +1587,7 @@ class DotsAdapter(BasePlatformAdapter):
         if kind == "hello":
             self._clients[ws]["hello"] = True
             self._clients[ws]["reactions"] = frame.get("reactions") is True
+            client["phone_clock"] = client.get("native") and frame.get("phone_clock") is True
             self._clients[ws]["device_info"] = frame.get("device_info") is True and self._clients[ws].get("web") is None
             self._clients[ws]["secret_input"] = frame.get("secret_input") is True
             self._clients[ws]["chat_consent"] = frame.get("chat_consent") is True and self._clients[ws].get("web") is None

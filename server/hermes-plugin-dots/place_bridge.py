@@ -32,6 +32,7 @@ NOT_SENT = ("Nothing was sent. Tell her briefly. You may offer to try again or a
             "Wait for her yes.")
 UNCERTAIN = ("This may have been sent. Never send it again by any route. You may read the destination chat, sent mail "
              "or Drive permissions to check. Tell her what you found.")
+CLOCK_UNKNOWN = {"status": "unconfirmed", "instruction": "Check Clock. Do not repeat or add a reminder."}
 GUIDANCE = {
     "missing_place": "Offer to save the named place in Menaka before trying a new request.",
     "location_permission": "Ask her to allow precise location all the time for Menaka.",
@@ -315,6 +316,7 @@ class PlaceBridge:
         self.secret_pending = None
         self.review = None
         self.draft_turn = None
+        self.clock_writes = set()
 
     def routine_consent(self):
         return self.phone_consent("routines")
@@ -330,6 +332,7 @@ class PlaceBridge:
     def owner_turn(self, ws, event_id):
         client = self.adapter._clients.get(ws, {})
         self.draft_turn = None
+        self.clock_writes.clear()
         if self.secret_pending:
             self.secret_cancel(self.secret_pending[0])
         if self.review and not self.review.get("answered") and not self.review["future"].done():
@@ -600,7 +603,53 @@ class PlaceBridge:
         await a._push(dict(type="edit", id=mid, **fields))
         return {"status": "edited", "message_id": mid}
 
+    async def phone_clock(self, args):
+        turn = args.get("owner_turn")
+        if not self.draft_turn or not self.private_turn(turn):
+            return {"error": "Ask from the current private Android chat."}
+        ws, source, until = self.draft_turn
+        client = self.adapter._clients.get(ws, {})
+        if (source != turn or time.monotonic() >= until or ws.closed or not client.get("native")
+                or not client.get("foreground") or client.get("web") is not None):
+            return {"error": "Keep the private Android chat open and ask again."}
+        if not client.get("phone_clock"):
+            return {"error": "Update Menaka on the phone for Clock access."}
+
+        action = args.get("action")
+        fields = {k: v for k, v in args.items() if k not in ("tool", "owner_turn", "action", "label")}
+        label = args.get("label", "")
+        valid = (action == "status" and not fields and not label or
+                 action == "set_alarm" and fields.keys() == {"hour", "minute"} and
+                 type(fields["hour"]) is int and 0 <= fields["hour"] <= 23 and
+                 type(fields["minute"]) is int and 0 <= fields["minute"] <= 59 or
+                 action == "set_timer" and fields.keys() == {"seconds"} and
+                 type(fields["seconds"]) is int and 1 <= fields["seconds"] <= 86400)
+        if not valid or not isinstance(label, str) or len(label) > 100:
+            return {"error": "Invalid Clock parameters."}
+        if action != "status":
+            # Reserve before dispatch. A lost response must not start a second timer.
+            key = (action, *sorted(fields.items()))
+            if key in self.clock_writes:
+                return CLOCK_UNKNOWN
+            self.clock_writes.add(key)
+        ref = uuid.uuid4().hex
+        future = asyncio.get_running_loop().create_future()
+        self.pending[ref] = ws, future, "clock_result"
+        try:
+            payload = {k: v for k, v in args.items() if k != "owner_turn"}
+            await self.adapter._push(dict(type="clock_request", ref=ref, turn=turn, args=payload), ws)
+            result = await asyncio.wait_for(future, 10)
+            if result.get("error") not in ("Phone disconnected.", "dispatch_unknown") and self.private_turn(turn):
+                return result
+        except (asyncio.TimeoutError, OSError):
+            pass
+        finally:
+            self.pending.pop(ref, None)
+        return CLOCK_UNKNOWN if action != "status" else {"error": "Clock unavailable."}
+
     async def call(self, args):
+        if args.get("tool") == "phone_clock":
+            return await self.phone_clock(args)
         if args.get("tool") == "search_conversations":
             from .conversation_search import search
             token = args.get("owner_turn")

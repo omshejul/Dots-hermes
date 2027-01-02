@@ -14,7 +14,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 from map_links import read_maps_link
 from messaging_diagnostics import technical_request
-from place_bridge import BROWSERS, SPECIALISTS, UNCERTAIN, call_request, call_status, work_request, work_unconfirmed
+from place_bridge import CLOCK_UNKNOWN, BROWSERS, SPECIALISTS, UNCERTAIN, call_request, call_status, work_request, work_unconfirmed
 from reminders import command, checkin
 from initiative import valid_ticket
 
@@ -338,6 +338,24 @@ def get_device_info(sections: list[DeviceSection] | None = None, call_number: st
 
 
 @app.tool()
+def phone_clock(owner_turn: str, action: Literal["status", "set_alarm", "set_timer"] = "status",
+                hour: int | None = None, minute: int | None = None, seconds: int | None = None,
+                label: str = "") -> dict:
+    """Use the current private Android owner_turn. Status reads phone local time, zone and next system
+    alarm from any app (null if none reported). For a requested native Clock alarm use hour (0-23)
+    and minute (0-59) for the next occurrence in phone time. For a countdown use seconds (1-86400).
+    Optional label up to 100 characters. Dispatched means sent to Clock, saving is unverified.
+    Never retry an uncertain request or duplicate it with phone_reminder."""
+    args = dict(tool="phone_clock", owner_turn=owner_turn, action=action)
+    for key, value in (("hour", hour), ("minute", minute), ("seconds", seconds)):
+        if value is not None:
+            args[key] = value
+    if label.strip():
+        args["label"] = label.strip()
+    return _request(args)
+
+
+@app.tool()
 def phone_reminder(action: Literal["list", "add", "later", "done", "cancel", "follow_up", "track", "awake"],
                    title: str = "", at: str = "", id: str = "", urgent: bool = False, description: str = "",
                    question: str = "", options: list[str] | None = None, repeat: Literal["once","daily","weekly"] = "once",
@@ -507,6 +525,8 @@ def _request(args, data=b""):
                     raise ValueError
                 return result
     except (OSError, ValueError):
+        if args.get("tool") == "phone_clock":
+            return CLOCK_UNKNOWN if args.get("action") != "status" else {"error": "Clock unavailable."}
         if media:
             return {"status": "unavailable"}
         if args.get("tool") == "delegate_work":

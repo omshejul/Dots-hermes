@@ -43,6 +43,9 @@ internal class DeviceAccess(private val context: Context, private val agent: Str
         else -> true
     }
     fun lastShared(key: String) = prefs.getLong("last-$key", 0L)
+    fun recordShared(key: String) {
+        prefs.edit().putLong("last-$key", System.currentTimeMillis()).apply()
+    }
     fun set(key: String, enabled: Boolean) {
         prefs.edit().putBoolean(key, enabled).apply()
         if (!enabled) {
@@ -93,7 +96,7 @@ internal class DeviceAccess(private val context: Context, private val agent: Str
                 val battery = safely { app.battery(routine = true) }
                 if (battery.has("percent") && battery.has("unplugged") && blocked("status", foreground()) == null) {
                     summary.put("battery_now", battery)
-                    prefs.edit().putLong("last-status", System.currentTimeMillis()).apply()
+                    recordShared("status")
                 }
             }
             if (!connected() || !RoutineLog.enabled(app)) return issue("session_changed")
@@ -139,7 +142,7 @@ internal class DeviceAccess(private val context: Context, private val agent: Str
             }
             if (!out.getJSONObject(section).has("error")) {
                 if (section == "screen" && image != null) out.put("screenshot_jpeg", image)
-                prefs.edit().putLong("last-$section", System.currentTimeMillis()).apply()
+                recordShared(section)
             }
         }
         if (requested.any { out.getJSONObject(it).optString("error") == "sharing_off" })

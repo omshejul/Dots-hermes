@@ -69,6 +69,7 @@ import app.dotshermes.device.SecretPrompt
 import app.dotshermes.device.secretName
 import app.dotshermes.device.ChatConsent
 import app.dotshermes.device.PhoneSend
+import app.dotshermes.device.phoneClock
 import app.dotshermes.device.planSchedule
 import app.dotshermes.device.MessageDraft
 import app.dotshermes.device.issue
@@ -985,6 +986,7 @@ class GatewayChatRepository(
             val hello = JSONObject(GatewayProtocol.hello(lastSeq, foreground, pushToken)).put("revision", revision)
             if (config?.url == app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) {
                 hello.put("browser_live", true).put("secret_input", true)
+                hello.put("phone_clock", true)
                 hello.put("places", true).put("profile_reminders", true).put("device_info", true).put("drafts", true).put("draft_files", true).put("one_time", true).put("chat_consent", true)
                 hello.put("routines", sharingRoutines()).put("timing", sharingTiming())
             }
@@ -1014,6 +1016,7 @@ class GatewayChatRepository(
                         // A fast tool request must see the preceding owner acknowledgement.
                         if (frame.optString("type") == "secret_request") return@launch secretPrompt(webSocket, frame)
                         if (frame.optString("type") == "draft_request") return@launch draftReview(webSocket, frame)
+                        if (type == "clock_request") return@launch clockRequest(webSocket, frame)
                         local?.record(frame)
                         handleFrame(frame)
                     } catch (e: Exception) {
@@ -1195,6 +1198,22 @@ class GatewayChatRepository(
         batteryCare.update(context, localAgent, foreground && context.inUse(), change) {
             socket === ws && sharingRoutines() && activeMainChat() && ws.send(it)
         }
+    }
+
+    private suspend fun clockRequest(origin: WebSocket, frame: JSONObject) {
+        val link = config ?: return
+        if (link.url != app.dotshermes.BuildConfig.DEFAULT_GATEWAY_URL) return
+        val ref = (frame.opt("ref") as? String)?.takeIf { it.matches(Regex("[0-9a-f]{32}")) } ?: return
+        val turn = (frame.opt("turn") as? String)?.takeIf { it.isNotBlank() } ?: return
+        fun current() = !retired && socket === origin && config == link && activeMainChat() &&
+            chats.value[MAIN_CHAT]?.messages?.lastOrNull { it.sender == Sender.User }?.remoteId == turn &&
+            (_connection.value as? ConnectionState.Connected)?.online == true &&
+            !app.dotshermes.AppContainer.chatRepository.isDemo &&
+            app.dotshermes.AppContainer.agents.store.get(localAgent)?.config == link
+        val result = context.phoneClock(DeviceAccess(context, localAgent), frame.optJSONObject("args"),
+            { foreground && context.inUse() }, ::current)
+        if (!retired && socket === origin && config == link) origin.send(JSONObject().put("type", "clock_result")
+            .put("ref", ref).put("result", result).toString())
     }
 
     private fun deviceInfo(origin: WebSocket, frame: JSONObject) {

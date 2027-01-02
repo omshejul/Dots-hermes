@@ -39,6 +39,68 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             finally:
                 bridge.close()
 
+    async def test_clock_from_private_phone_only_and_no_replay(self):
+        phone, other = Phone(), Phone()
+        client = dict(native=True, drafts=True, phone_clock=True, foreground=True)
+        event = dict(id="turn", seq=1, role="user", type="message", chat="owner", text="Timer")
+        history = SimpleNamespace(get=lambda key: event, reset_seq=0, after=lambda *args: [])
+        adapter = SimpleNamespace(_clients={phone: client, other: client.copy()}, _history=history,
+                                  _turns={"owner": "turn"}, _rooms={})
+        bridge = PlaceBridge(adapter)
+        bridge.owner_turn(phone, "turn")
+        sent = []
+
+        async def push(frame, ws):
+            self.assertIs(ws, phone)
+            self.assertEqual(frame["type"], "clock_request")
+            self.assertEqual(frame["turn"], "turn")
+            self.assertNotIn("owner_turn", frame["args"])
+            sent.append(frame["args"])
+            result = dict(type="clock_result", ref=frame["ref"], result={"status": "dispatched"})
+            bridge.receive(other, result)
+            bridge.receive(ws, dict(result, type="device_result"))
+            if "seconds" in frame["args"]:
+                bridge.disconnected(ws)
+            else:
+                if frame["args"]["action"] == "status":
+                    result["result"] = dict(local_time="2030-01-01T10:00:00+05:30",
+                                           time_zone="Asia/Kolkata", next_alarm=None)
+                bridge.receive(ws, result)
+
+        adapter._push = push
+        args = dict(tool="phone_clock", owner_turn="turn", action="status")
+        for changes in [dict(action="set_alarm", hour=24, minute=0),
+                        dict(action="set_timer", seconds=True), dict(action="set_timer", seconds=86401),
+                        dict(seconds=10), dict(owner_turn="stale"), dict(label="x"*101)]:
+            self.assertIn("error", await bridge.call(dict(args, **changes)))
+        for flag in ("native", "foreground", "phone_clock"):
+            client[flag] = False
+            self.assertIn("error", await bridge.call(args))
+            client[flag] = True
+        adapter._rooms["owner"] = "room"
+        self.assertIn("error", await bridge.call(args))
+        adapter._rooms.clear()
+        self.assertFalse(sent)
+        with tempfile.TemporaryDirectory(dir="/tmp") as root, patch.object(personal_tools, "HOME", Path(root)):
+            home = Path(root) / ".hermes"
+            home.mkdir()
+            await bridge.start(home)
+            try:
+                invoke = personal_tools.phone_clock
+                status = await asyncio.to_thread(invoke, "turn")
+                self.assertIsNone(status["next_alarm"])
+                alarm = await asyncio.to_thread(invoke, "turn", "set_alarm", hour=0, minute=0, label=" Test ")
+                self.assertEqual(alarm["status"], "dispatched")
+                self.assertEqual(sent[-1], dict(tool="phone_clock", action="set_alarm", hour=0, minute=0, label="Test"))
+                duplicate = await asyncio.to_thread(invoke, "turn", "set_alarm", hour=0, minute=0)
+                self.assertEqual(duplicate["status"], "unconfirmed")
+                timer = await asyncio.to_thread(invoke, "turn", "set_timer", seconds=600)
+                self.assertEqual(timer["status"], "unconfirmed")
+                self.assertEqual(len(sent), 3)
+                self.assertFalse(bridge.pending)
+            finally:
+                bridge.close()
+
     async def test_reconnect_before_dispatch_only(self):
         phone = Phone()
         adapter = SimpleNamespace(_clients={}, _turns={"owner": "turn"})

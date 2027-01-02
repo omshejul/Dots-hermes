@@ -10,6 +10,8 @@ Read this before changing Menaka. Each line cost a real failure. Add one when so
 - **An empty result is not an answer.** The Photos Library API lists only app-created items, and web results take seconds to appear. Wait, look again and check coverage before saying nothing was found.
 - **Give general controls, not one command per task.** The work browser has look, press, click, scroll and fill. Extend those before adding a command for one site.
 
+- **A Clock request has no save receipt.** Android can launch a chooser or open another app. Report dispatch, keep an uncertain timer from running twice and never use the next system alarm as proof of who set it.
+
 ## Releases
 
 - **New plugin files are dropped silently.** The installed release tool ships a fixed list from /opt/menaka. A new module passes every test, never reaches the server and breaks the import. Put code in a listed file, or have the administrator update the list first. Compare `server check` output with your diff before publishing.
